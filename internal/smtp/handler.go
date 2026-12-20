@@ -262,29 +262,18 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		})
 	}
 
-	// Broadcast to WebSocket
+	// Broadcast to WebSocket. Metadata only: clients fetch the full email by
+	// id. Publishing the stored email put whole bodies on Redis pub/sub.
+	event := realtime.Message{Type: "email.received", Data: realtime.NewEmailReceivedData(e)}
 	if h.publisher != nil {
 		h.publisher.PublishInboxEvent(ctx, inbox.ID, inbox.CreatedBy, inbox.OrgID, e.SizeBytes,
-			senderDomain, domainName, teamID, email.ReceivedAt.Hour(),
-			realtime.Message{
-				Type: "email.received",
-				Data: e,
-			})
+			senderDomain, domainName, teamID, email.ReceivedAt.Hour(), event)
 	} else {
 		if h.hub != nil {
-			h.hub.Broadcast(inbox.ID, realtime.Message{
-				Type: "email.received",
-				Data: e,
-			})
+			h.hub.Broadcast(inbox.ID, event)
 		}
 		if h.notifHub != nil {
-			h.notifHub.Notify(inbox.CreatedBy, realtime.Message{
-				Type: "email.received",
-				Data: map[string]any{
-					"inbox_id": inbox.ID, "email_id": e.ID,
-					"from": email.From, "subject": email.Subject,
-				},
-			})
+			h.notifHub.Notify(inbox.CreatedBy, event)
 		}
 	}
 

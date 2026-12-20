@@ -15,6 +15,12 @@ const (
 	ChannelNotif = "bb:notif"
 )
 
+// MaxPublishBytes is the largest event the publisher will put on Redis.
+// Events are metadata only and normally a few hundred bytes; anything this
+// large indicates a caller publishing a full object, which would risk the
+// subscriber output-buffer limit and disconnect every API instance.
+const MaxPublishBytes = 64 * 1024
+
 type InboxEvent struct {
 	InboxID      uuid.UUID `json:"inbox_id"`
 	UserID       uuid.UUID `json:"user_id"`
@@ -44,6 +50,11 @@ func (p *Publisher) PublishInboxEvent(ctx context.Context, inboxID, userID, orgI
 	}
 	data, err := json.Marshal(evt)
 	if err != nil {
+		slog.Error("redis: failed to marshal inbox event", "type", msg.Type, "error", err)
+		return
+	}
+	if len(data) > MaxPublishBytes {
+		slog.Error("redis: inbox event too large, not published", "type", msg.Type, "inbox_id", inboxID, "bytes", len(data))
 		return
 	}
 	if err := p.rdb.Publish(ctx, ChannelInbox, data).Err(); err != nil {
