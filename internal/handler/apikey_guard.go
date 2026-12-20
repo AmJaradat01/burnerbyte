@@ -23,17 +23,17 @@ const teamRoutePrefix = "/orgs/{orgId}/teams/{teamId}"
 // apiKeyRoutes are the non-team routes (pattern relative to /api/v1, method)
 // an API key may call. Team routes are matched by prefix separately.
 var apiKeyRoutes = map[string]map[string]bool{
-	"/auth/me":                                       {http.MethodGet: true},
-	"/my/domains":                                    {http.MethodGet: true},
-	"/inboxes":                                       {http.MethodGet: true, http.MethodPost: true},
-	"/inboxes/{inboxId}":                             {http.MethodGet: true, http.MethodDelete: true},
-	"/inboxes/{inboxId}/extend":                      {http.MethodPost: true},
-	"/inboxes/{inboxId}/emails":                      {http.MethodGet: true},
-	"/inboxes/{inboxId}/emails/mark-all-read":        {http.MethodPost: true},
-	"/emails/{emailId}":                              {http.MethodGet: true, http.MethodPatch: true, http.MethodDelete: true},
-	"/emails/{emailId}/attachments/{attachmentId}":   {http.MethodGet: true},
-	"/files":                                         {http.MethodGet: true},
-	"/ws/inboxes/{inboxId}":                          {http.MethodGet: true},
+	"/auth/me":                  {http.MethodGet: true},
+	"/my/domains":               {http.MethodGet: true},
+	"/inboxes":                  {http.MethodGet: true, http.MethodPost: true},
+	"/inboxes/{inboxId}":        {http.MethodGet: true, http.MethodDelete: true},
+	"/inboxes/{inboxId}/extend": {http.MethodPost: true},
+	"/inboxes/{inboxId}/emails": {http.MethodGet: true},
+	"/inboxes/{inboxId}/emails/mark-all-read":      {http.MethodPost: true},
+	"/emails/{emailId}":                            {http.MethodGet: true, http.MethodPatch: true, http.MethodDelete: true},
+	"/emails/{emailId}/attachments/{attachmentId}": {http.MethodGet: true},
+	"/files":                {http.MethodGet: true},
+	"/ws/inboxes/{inboxId}": {http.MethodGet: true},
 }
 
 // apiKeyTeamRouteDenied are team-prefixed routes that remain closed to keys:

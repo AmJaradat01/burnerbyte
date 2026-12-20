@@ -59,6 +59,7 @@ type AuthService struct {
 	revocationCache   revocationMarker
 	pendingLoginStore *auth.PendingLoginStore
 	ssoCodeStore      *auth.SSOCodeStore
+	ssoProviders      SSOProviderResolver
 }
 
 // revocationMarker records that a user's sessions were revoked so access
@@ -774,9 +775,64 @@ func (s *AuthService) ResetPassword(ctx context.Context, input domain.ResetPassw
 	return user.ID, user.Email, s.sessionRepo.RevokeAll(ctx, user.ID)
 }
 
+// SSOProviderResolver yields the effective configuration of an SSO provider,
+// merged from the database and the config file. *auth.SSOManager satisfies it.
+type SSOProviderResolver interface {
+	GetProviderConfig(name string) (*domain.SSOProvider, error)
+}
+
+// SetSSOProviderResolver wires the SSO manager's merged provider view. Without
+// it, provider settings are read from the database and the config file.
+func (s *AuthService) SetSSOProviderResolver(r SSOProviderResolver) {
+	s.ssoProviders = r
+}
+
+// resolveSSOProvider returns the effective configuration for a provider.
+//
+// allowed_domains and auto_provision used to be read with
+// ssoProviderRepo.GetByName, which never finds a provider defined only in the
+// config file, and any lookup error silently skipped the allowed-domains
+// check. The merged view is used now, and every failure is fatal for the
+// login: an unresolvable provider is never treated as "no restrictions".
+func (s *AuthService) resolveSSOProvider(ctx context.Context, name string) (*domain.SSOProvider, error) {
+	if s.ssoProviders != nil {
+		p, err := s.ssoProviders.GetProviderConfig(name)
+		if err != nil {
+			return nil, err
+		}
+		c := *p // never alias the manager's live configuration
+		return &c, nil
+	}
+	if s.ssoProviderRepo != nil {
+		p, err := s.ssoProviderRepo.GetByName(ctx, name)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, postgres.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if fc := s.cfg.SSO; fc.Provider != "" && fc.Provider == name {
+		return &domain.SSOProvider{
+			Name:            fc.Provider,
+			ProviderType:    fc.Provider,
+			AutoProvision:   fc.AutoProvision,
+			DefaultOrgRole:  fc.DefaultOrgRole,
+			DefaultTeamRole: fc.DefaultTeamRole,
+			AllowedDomains:  fc.AllowedDomains,
+			Enabled:         true,
+		}, nil
+	}
+	return nil, fmt.Errorf("SSO provider %q is not configured", name)
+}
+
+func ssoEmailNotVerifiedError(provider string) error {
+	return fmt.Errorf("this email address is not verified by %s, so it can't be used to sign in or create an account. Verify it with %s, or sign in to your existing account and link %s from your profile.", provider, provider, provider)
+}
+
 func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackResult, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
-	email := strings.ToLower(result.Email)
+	email := domain.NormalizeEmail(result.Email)
 
 	// Validate email format using net/mail (consistent with Register)
 	emailDomain, err := extractEmailDomain(email)
@@ -784,30 +840,29 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 		return nil, nil, fmt.Errorf("invalid email from SSO provider")
 	}
 
-	// Check allowed domains from provider config (if ssoProviderRepo is available)
-	if s.ssoProviderRepo != nil {
-		provCfg, err := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-		if err == nil && provCfg.AllowedDomains != "" {
-			if !isDomainAllowed(emailDomain, provCfg.AllowedDomains) {
-				return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
-			}
-		}
+	provCfg, err := s.resolveSSOProvider(ctx, result.Provider)
+	if err != nil {
+		slog.Error("SSO login refused: provider configuration unavailable", "provider", result.Provider, "error", err)
+		return nil, nil, fmt.Errorf("SSO provider %s is not available", result.Provider)
 	}
 
-	// Fallback: check global SSO config allowed domains
-	if s.ssoProviderRepo == nil {
-		ssoCfg := s.cfg.SSO
-		if ssoCfg.AllowedDomains != "" {
-			if !isDomainAllowed(emailDomain, ssoCfg.AllowedDomains) {
-				return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
-			}
+	// allowed_domains restricts who may sign in by the domain of their
+	// address, which is only meaningful when the provider vouches for it.
+	if provCfg.AllowedDomains != "" {
+		if !result.EmailVerified {
+			return nil, nil, ssoEmailNotVerifiedError(result.Provider)
+		}
+		if !isDomainAllowed(emailDomain, provCfg.AllowedDomains) {
+			return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
 		}
 	}
 
 	isNew := false
+	provisioned := false
 	var user *domain.User
 
-	// Look up identity via ssoIdentityRepo
+	// Look up identity via ssoIdentityRepo (matches by provider subject, not
+	// by email).
 	if s.ssoIdentityRepo != nil {
 		identity, err := s.ssoIdentityRepo.GetByProviderSubject(ctx, result.Provider, result.Subject)
 		if err == nil {
@@ -821,135 +876,65 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 			if err := checkAuthMethodLock(user, "sso"); err != nil {
 				return nil, nil, err
 			}
-			if !user.EmailVerified {
+			changed := false
+			// Only a provider-verified assertion of this very address
+			// verifies the local account. Marking it verified on any SSO
+			// sign-in let a squatter link their own IdP account to an
+			// unverified, pre-registered address, sign in once, and so make
+			// that account eligible for automatic linking.
+			if !user.EmailVerified && result.EmailVerified && email == domain.NormalizeEmail(user.Email) {
 				user.EmailVerified = true
-				_ = s.userRepo.Update(ctx, user)
+				changed = true
 			}
 			// Update legacy sso_provider field so admin UI shows correct auth method
 			if user.SSOProvider == nil || *user.SSOProvider != result.Provider {
 				user.SSOProvider = &result.Provider
-				_ = s.userRepo.Update(ctx, user)
+				changed = true
 			}
+			if changed {
+				if err := s.userRepo.Update(ctx, user); err != nil {
+					slog.Warn("failed to update SSO user", "user_id", user.ID, "error", err)
+				}
+			}
+		} else if !errors.Is(err, postgres.ErrNotFound) {
+			return nil, nil, fmt.Errorf("look up SSO identity: %w", err)
 		}
 	}
 
 	if user == nil {
-		// Try by email
-		var err error
-		user, err = s.userRepo.GetByEmail(ctx, email)
-		if err != nil {
-			// New user — apply invite-only checks before creating
-			isNew = true
-
-			// Invite-only mode enforcement for new SSO users
-			if !s.cfg.RuntimeDefaults().AllowRegistration {
-				// Step 1: Check domain mapping rules (bypass invite requirement)
-				var domainMappingMatched bool
-				if s.ssoProviderRepo != nil && s.domainMappingRepo != nil {
-					provCfg, provErr := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-					if provErr == nil && provCfg != nil {
-						mappings, mapErr := s.domainMappingRepo.FindMatchingRules(ctx, provCfg.ID, emailDomain)
-						if mapErr == nil && len(mappings) > 0 {
-							// Domain mapping found — auto-provision with ALL mapped teams
-							domainMappingMatched = true
-							provisionedUser, provErr := s.createAndProvisionFromMappings(ctx, result, mappings)
-							if provErr != nil {
-								return nil, nil, fmt.Errorf("domain mapping auto-provision failed: %w", provErr)
-							}
-							user = provisionedUser
-							slog.Info("SSO domain mapping: auto-provisioned user",
-								"email", email, "provider", result.Provider, "teams", len(mappings))
-						}
-					}
-				}
-
-				// Step 2: If no domain mapping match, check for pending invite
-				if !domainMappingMatched {
-					if s.orgRepo == nil {
-						slog.Info("invite-only SSO login rejected: no invite and no domain mapping",
-							"email", email, "provider", result.Provider)
-						return nil, nil, fmt.Errorf("registration requires an invite")
-					}
-					invite, invErr := s.orgRepo.GetPendingInviteByEmail(ctx, email)
-					if invErr != nil {
-						slog.Info("invite-only SSO login rejected: no pending invite and no domain mapping",
-							"email", email, "provider", result.Provider)
-						return nil, nil, fmt.Errorf("registration requires an invite")
-					}
-					providerKey := "sso:" + result.Provider
-					if !isAuthMethodAllowed(invite.AllowedAuth, providerKey) {
-						slog.Info("invite-only SSO login rejected: SSO provider not allowed by invite",
-							"email", email, "provider", result.Provider, "allowed_auth", invite.AllowedAuth)
-						return nil, nil, fmt.Errorf("SSO provider %s is not allowed for this invite; allowed methods: %v",
-							result.Provider, invite.AllowedAuth)
-					}
-				}
-			}
-
-			// Create user if not already provisioned via domain mapping
-			if user == nil {
-				provider := result.Provider
-				user = &domain.User{
-					ID: uuid.New(), Email: email, DisplayName: result.DisplayName,
-					SSOProvider:   &provider,
-					IsSystemAdmin: false, EmailVerified: true,
-					PasswordChangedAt: func() *time.Time { t := time.Now(); return &t }(),
-				}
-				if err := s.userRepo.Create(ctx, user); err != nil {
-					return nil, nil, fmt.Errorf("create SSO user: %w", err)
-				}
-			}
-		} else {
-			// Existing account with this email. Only auto-link the SSO identity
-			// when the provider asserted the email is verified — otherwise an
-			// unverified-email assertion (e.g. a permissive OIDC provider, or a
-			// secondary GitHub email) could take over an existing password
-			// account. Explicit linking from the profile, where the user has
-			// already authenticated, is unaffected and matches by subject.
-			if !result.EmailVerified {
-				return nil, nil, fmt.Errorf("this email address is not verified by %s, so it can't be linked to an existing account automatically. Sign in to that account, then link %s from your profile.", result.Provider, result.Provider)
-			}
-			// Check auth method lock for existing users
-			if err := checkAuthMethodLock(user, "sso"); err != nil {
-				return nil, nil, err
-			}
-			user.EmailVerified = true
-			user.SSOProvider = &result.Provider
-			if err := s.userRepo.Update(ctx, user); err != nil {
-				return nil, nil, fmt.Errorf("link SSO: %w", err)
-			}
+		// Everything from here on matches the provider's assertion to an
+		// account by email address — finding an existing account, matching an
+		// invite, applying domain mappings, creating a user marked verified.
+		// None of it is sound for an address the provider has not verified.
+		if !result.EmailVerified {
+			return nil, nil, ssoEmailNotVerifiedError(result.Provider)
 		}
 
-		// Create identity record if ssoIdentityRepo is available
-		if s.ssoIdentityRepo != nil {
-			identity := &domain.SSOIdentity{
-				ID:          uuid.New(),
-				UserID:      user.ID,
-				Provider:    result.Provider,
-				Subject:     result.Subject,
-				Email:       email,
-				DisplayName: result.DisplayName,
-				Metadata:    result.Claims,
+		existing, err := s.userRepo.GetByEmail(ctx, email)
+		switch {
+		case err == nil:
+			if err := s.linkSSOToExistingAccount(ctx, existing, result, email); err != nil {
+				return nil, nil, err
 			}
-			// Ignore conflict — identity may already exist from migration
-			_ = s.ssoIdentityRepo.Create(ctx, identity)
+			user = existing
+		case errors.Is(err, postgres.ErrNotFound):
+			isNew = true
+			user, provisioned, err = s.provisionSSOUser(ctx, result, provCfg, email, emailDomain)
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
+			return nil, nil, fmt.Errorf("look up user by email: %w", err)
 		}
 	}
 
-	// Auto-provision into org
-	if isNew && s.orgRepo != nil {
-		// Check provider-level auto-provision first
-		if s.ssoProviderRepo != nil {
-			provCfg, err := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-			if err == nil && provCfg.AutoProvision {
-				s.autoProvisionSSOFromProvider(ctx, user, provCfg)
-				// Apply claim mappings
-				if len(provCfg.ClaimMappings) > 0 && result.Claims != nil {
-					s.applyClaimMappings(ctx, user.ID, result.Provider, result.Claims, provCfg.ClaimMappings)
-				}
-			}
-		} else if s.cfg.SSO.AutoProvision {
-			s.autoProvisionSSO(ctx, user, s.cfg.SSO)
+	// Auto-provision into org (users created through a domain mapping were
+	// already provisioned inside that transaction).
+	if isNew && !provisioned && s.orgRepo != nil && provCfg.AutoProvision {
+		s.autoProvisionSSOFromProvider(ctx, user, provCfg)
+		// Apply claim mappings
+		if len(provCfg.ClaimMappings) > 0 && result.Claims != nil {
+			s.applyClaimMappings(ctx, user.ID, result.Provider, result.Claims, provCfg.ClaimMappings)
 		}
 	}
 
@@ -970,6 +955,158 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 	return user, tokenPair, nil
 }
 
+// linkSSOToExistingAccount attaches a provider identity to the local account
+// that owns the same (provider-verified) email address.
+//
+// Account pre-hijacking: anyone can register a password account for an
+// address they do not own. If such an account were linked automatically when
+// the real owner later signed in with SSO, the squatter's password would
+// keep working on an account the victim now uses. Automatic linking is
+// therefore limited to accounts nobody else can hold a credential for:
+//
+//   - the local account has verified its email address, or
+//   - it has no password and no SSO identity linked yet.
+//
+// Anything else is refused with an explanation; the owner can sign in to the
+// account (or reset its password, which proves the address) and link the
+// provider from the profile page.
+func (s *AuthService) linkSSOToExistingAccount(ctx context.Context, user *domain.User, result *domain.SSOCallbackResult, email string) error {
+	if err := checkAuthMethodLock(user, "sso"); err != nil {
+		return err
+	}
+
+	safe := user.EmailVerified
+	if !safe && user.PasswordHash == nil && s.ssoIdentityRepo != nil {
+		identities, err := s.ssoIdentityRepo.ListByUser(ctx, user.ID)
+		safe = err == nil && len(identities) == 0
+	}
+	if !safe {
+		slog.Warn("SSO auto-link refused: existing account has not verified its email",
+			"user_id", user.ID, "provider", result.Provider)
+		return fmt.Errorf("an account with this email address already exists but its email address has not been verified, so %s can't be linked to it automatically. Sign in with your password (or reset it) and link %s from your profile.", result.Provider, result.Provider)
+	}
+
+	if s.ssoIdentityRepo != nil {
+		identity := &domain.SSOIdentity{
+			ID:          uuid.New(),
+			UserID:      user.ID,
+			Provider:    result.Provider,
+			Subject:     result.Subject,
+			Email:       email,
+			DisplayName: result.DisplayName,
+			Metadata:    result.Claims,
+		}
+		if err := s.ssoIdentityRepo.Create(ctx, identity); err != nil && !errors.Is(err, postgres.ErrConflict) {
+			return fmt.Errorf("link SSO identity: %w", err)
+		}
+	}
+
+	user.EmailVerified = true
+	user.SSOProvider = &result.Provider
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return fmt.Errorf("link SSO: %w", err)
+	}
+	return nil
+}
+
+// provisionSSOUser creates the account for a first-time SSO sign-in whose
+// (verified) address matches no existing user. provisioned reports whether
+// org/team memberships were already created (domain-mapping path).
+func (s *AuthService) provisionSSOUser(ctx context.Context, result *domain.SSOCallbackResult, provCfg *domain.SSOProvider, email, emailDomain string) (user *domain.User, provisioned bool, err error) {
+	// Invite-only mode enforcement for new SSO users
+	if !s.cfg.RuntimeDefaults().AllowRegistration {
+		// Step 1: domain mapping rules (bypass the invite requirement)
+		if provCfg.ID != uuid.Nil && s.domainMappingRepo != nil {
+			mappings, mapErr := s.domainMappingRepo.FindMatchingRules(ctx, provCfg.ID, emailDomain)
+			if mapErr != nil {
+				return nil, false, fmt.Errorf("domain mapping lookup failed: %w", mapErr)
+			}
+			if len(mappings) > 0 {
+				u, provErr := s.createAndProvisionFromMappings(ctx, result, mappings)
+				if provErr != nil {
+					return nil, false, fmt.Errorf("domain mapping auto-provision failed: %w", provErr)
+				}
+				slog.Info("SSO domain mapping: auto-provisioned user",
+					"email", email, "provider", result.Provider, "teams", len(mappings))
+				return u, true, nil
+			}
+		}
+
+		// Step 2: no domain mapping matched, require a pending invite
+		if s.orgRepo == nil {
+			slog.Info("invite-only SSO login rejected: no invite and no domain mapping",
+				"email", email, "provider", result.Provider)
+			return nil, false, fmt.Errorf("registration requires an invite")
+		}
+		invite, invErr := s.orgRepo.GetPendingInviteByEmail(ctx, email)
+		if invErr != nil {
+			slog.Info("invite-only SSO login rejected: no pending invite and no domain mapping",
+				"email", email, "provider", result.Provider)
+			return nil, false, fmt.Errorf("registration requires an invite")
+		}
+		providerKey := "sso:" + result.Provider
+		if !isAuthMethodAllowed(invite.AllowedAuth, providerKey) {
+			slog.Info("invite-only SSO login rejected: SSO provider not allowed by invite",
+				"email", email, "provider", result.Provider, "allowed_auth", invite.AllowedAuth)
+			return nil, false, fmt.Errorf("SSO provider %s is not allowed for this invite; allowed methods: %v",
+				result.Provider, invite.AllowedAuth)
+		}
+	}
+
+	provider := result.Provider
+	now := time.Now()
+	user = &domain.User{
+		ID: uuid.New(), Email: email, DisplayName: result.DisplayName,
+		SSOProvider:   &provider,
+		IsSystemAdmin: false, EmailVerified: true,
+		PasswordChangedAt: &now,
+	}
+
+	// The user row and its identity are created together: an account whose
+	// identity insert failed could never be signed in to by subject again.
+	if s.pool == nil {
+		if err := s.userRepo.Create(ctx, user); err != nil {
+			return nil, false, fmt.Errorf("create SSO user: %w", err)
+		}
+		if s.ssoIdentityRepo != nil {
+			if err := s.ssoIdentityRepo.Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil && !errors.Is(err, postgres.ErrConflict) {
+				return nil, false, fmt.Errorf("create SSO identity: %w", err)
+			}
+		}
+		return user, false, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := s.userRepo.WithTx(tx).Create(ctx, user); err != nil {
+		return nil, false, fmt.Errorf("create SSO user: %w", err)
+	}
+	if s.ssoIdentityRepo != nil {
+		if err := s.ssoIdentityRepo.WithTx(tx).Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil {
+			return nil, false, fmt.Errorf("create SSO identity: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, false, fmt.Errorf("commit SSO user: %w", err)
+	}
+	return user, false, nil
+}
+
+func newSSOIdentity(userID uuid.UUID, result *domain.SSOCallbackResult, email string) *domain.SSOIdentity {
+	return &domain.SSOIdentity{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Provider:    result.Provider,
+		Subject:     result.Subject,
+		Email:       email,
+		DisplayName: result.DisplayName,
+		Metadata:    result.Claims,
+	}
+}
+
 func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *domain.User, provCfg *domain.SSOProvider) {
 	orgs, _, err := s.orgRepo.ListAll(ctx, 1, 1)
 	if err != nil || len(orgs) == 0 {
@@ -979,9 +1116,12 @@ func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *do
 	if role == "" {
 		role = "member"
 	}
-	_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
+	if err := s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
 		ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: role,
-	})
+	}); err != nil {
+		slog.Warn("SSO auto-provision: failed to add user to org", "user_id", user.ID, "org_id", orgs[0].ID, "error", err)
+		return
+	}
 	slog.Info("SSO auto-provisioned user into org", "user", user.Email, "org", orgs[0].Name, "role", role)
 
 	// Assign to default team if configured
@@ -990,29 +1130,17 @@ func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *do
 		if teamRole == "" {
 			teamRole = "member"
 		}
-		_ = s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
+		if err := s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
 			ID:     uuid.New(),
 			UserID: user.ID,
 			TeamID: *provCfg.DefaultTeamID,
 			Role:   teamRole,
-		})
+		}); err != nil {
+			slog.Warn("SSO auto-provision: failed to add user to default team", "user_id", user.ID, "team_id", provCfg.DefaultTeamID.String(), "error", err)
+			return
+		}
 		slog.Info("SSO auto-provisioned user into default team", "user", user.Email, "team_id", provCfg.DefaultTeamID.String(), "role", teamRole)
 	}
-}
-
-func (s *AuthService) autoProvisionSSO(ctx context.Context, user *domain.User, ssoCfg config.SSOConfig) {
-	orgs, _, err := s.orgRepo.ListAll(ctx, 1, 1)
-	if err != nil || len(orgs) == 0 {
-		return
-	}
-	role := ssoCfg.DefaultOrgRole
-	if role == "" {
-		role = "member"
-	}
-	_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
-		ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: role,
-	})
-	slog.Info("SSO auto-provisioned user into org", "user", user.Email, "org", orgs[0].Name, "role", role)
 }
 
 func (s *AuthService) VerifyEmail(ctx context.Context, token string) (uuid.UUID, string, error) {
@@ -1473,7 +1601,7 @@ func isAuthMethodAllowed(allowedAuth []string, method string) bool {
 // all matching rules; archived teams are skipped with a warning log.
 // All operations run inside a single transaction for atomicity.
 func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result *domain.SSOCallbackResult, mappings []domain.SSODomainMapping) (*domain.User, error) {
-	email := strings.ToLower(result.Email)
+	email := domain.NormalizeEmail(result.Email)
 	provider := result.Provider
 
 	tx, err := s.pool.Begin(ctx)
@@ -1482,6 +1610,11 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 	}
 	defer tx.Rollback(ctx)
 
+	// Every write below goes through the transaction. The identity and the
+	// memberships used to be written with the pool-bound repositories while
+	// the user row was still uncommitted inside tx, so their foreign keys
+	// failed — and the errors were discarded, leaving a user with no
+	// identity and no team.
 	userRepoTx := s.userRepo.WithTx(tx)
 
 	user := &domain.User{
@@ -1498,18 +1631,10 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 		return nil, fmt.Errorf("create domain-mapped SSO user: %w", err)
 	}
 
-	// Create SSO identity record
 	if s.ssoIdentityRepo != nil {
-		identity := &domain.SSOIdentity{
-			ID:          uuid.New(),
-			UserID:      user.ID,
-			Provider:    result.Provider,
-			Subject:     result.Subject,
-			Email:       email,
-			DisplayName: result.DisplayName,
-			Metadata:    result.Claims,
+		if err := s.ssoIdentityRepo.WithTx(tx).Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil {
+			return nil, fmt.Errorf("create SSO identity: %w", err)
 		}
-		_ = s.ssoIdentityRepo.Create(ctx, identity)
 	}
 
 	// Use org_role from the first mapping
@@ -1520,11 +1645,17 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 
 	// Find the org to provision into (first org, same as existing auto-provision logic)
 	if s.orgRepo != nil {
-		orgs, _, err := s.orgRepo.ListAll(ctx, 1, 1)
-		if err == nil && len(orgs) > 0 {
-			_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		orgs, _, err := orgRepoTx.ListAll(ctx, 1, 1)
+		if err != nil {
+			return nil, fmt.Errorf("list organizations: %w", err)
+		}
+		if len(orgs) > 0 {
+			if err := orgRepoTx.CreateMembership(ctx, &domain.OrgMembership{
 				ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: orgRole,
-			})
+			}); err != nil {
+				return nil, fmt.Errorf("create org membership: %w", err)
+			}
 			slog.Info("domain mapping: provisioned user into org",
 				"user", email, "org", orgs[0].Name, "role", orgRole)
 		}
@@ -1532,12 +1663,16 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 
 	// Create team memberships for ALL matching rules
 	if s.teamRepo != nil {
+		teamRepoTx := s.teamRepo.WithTx(tx)
 		for _, m := range mappings {
-			team, err := s.teamRepo.GetByID(ctx, m.TeamID)
+			team, err := teamRepoTx.GetByID(ctx, m.TeamID)
 			if err != nil {
-				slog.Warn("domain mapping: team not found, skipping",
-					"team_id", m.TeamID, "user", email)
-				continue
+				if errors.Is(err, postgres.ErrNotFound) {
+					slog.Warn("domain mapping: team not found, skipping",
+						"team_id", m.TeamID, "user", email)
+					continue
+				}
+				return nil, fmt.Errorf("load mapped team %s: %w", m.TeamID, err)
 			}
 			if team.IsArchived {
 				slog.Warn("domain mapping: team is archived, skipping",
@@ -1548,12 +1683,10 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 			if teamRole == "" {
 				teamRole = "member"
 			}
-			if err := s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
+			if err := teamRepoTx.CreateMembership(ctx, &domain.TeamMembership{
 				ID: uuid.New(), UserID: user.ID, TeamID: m.TeamID, Role: teamRole,
 			}); err != nil {
-				slog.Warn("domain mapping: failed to create team membership",
-					"team_id", m.TeamID, "user", email, "error", err)
-				continue
+				return nil, fmt.Errorf("create team membership for %s: %w", m.TeamID, err)
 			}
 			slog.Info("domain mapping: provisioned user into team",
 				"user", email, "team", team.Name, "role", teamRole)

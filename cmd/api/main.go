@@ -255,6 +255,9 @@ func main() {
 		slog.Warn("failed to load SSO providers from database", "error", err)
 		ssoMgr.LoadProviders(ctx, nil)
 	}
+	// SSO logins read allowed_domains / auto_provision from the same merged
+	// (database + config file) view the manager authenticates against.
+	authSvc.SetSSOProviderResolver(ssoMgr)
 	// The SSO link intent is held server-side against the state value rather
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)

@@ -301,11 +301,14 @@ func TestProperty_BugCondition_SSOIdentityLookupSetsEmailVerified(t *testing.T) 
 		)
 
 		// Execute SSOLogin
+		svc.SetSSOProviderResolver(stubSSOProviders{})
+
 		callbackResult := &domain.SSOCallbackResult{
-			Email:       email,
-			DisplayName: displayName,
-			Provider:    provider,
-			Subject:     subject,
+			Email:         email,
+			EmailVerified: true,
+			DisplayName:   displayName,
+			Provider:      provider,
+			Subject:       subject,
 		}
 
 		user, tokenPair, err := svc.SSOLogin(context.Background(), callbackResult, "127.0.0.1", "test-agent")
@@ -429,11 +432,14 @@ func TestProperty_Preservation_AlreadyVerifiedIdentityLookup(t *testing.T) {
 			tokens, nil, nil, cfg, nil, nil, nil,
 		)
 
+		svc.SetSSOProviderResolver(stubSSOProviders{})
+
 		callbackResult := &domain.SSOCallbackResult{
-			Email:       email,
-			DisplayName: displayName,
-			Provider:    provider,
-			Subject:     subject,
+			Email:         email,
+			EmailVerified: true,
+			DisplayName:   displayName,
+			Provider:      provider,
+			Subject:       subject,
 		}
 
 		user, tokenPair, err := svc.SSOLogin(context.Background(), callbackResult, "127.0.0.1", "test-agent")
@@ -526,11 +532,14 @@ func TestProperty_Preservation_NewSSOUser(t *testing.T) {
 			tokens, nil, nil, cfg, nil, nil, nil,
 		)
 
+		svc.SetSSOProviderResolver(stubSSOProviders{})
+
 		callbackResult := &domain.SSOCallbackResult{
-			Email:       email,
-			DisplayName: displayName,
-			Provider:    provider,
-			Subject:     subject,
+			Email:         email,
+			EmailVerified: true,
+			DisplayName:   displayName,
+			Provider:      provider,
+			Subject:       subject,
 		}
 
 		user, tokenPair, err := svc.SSOLogin(context.Background(), callbackResult, "127.0.0.1", "test-agent")
@@ -626,6 +635,11 @@ func TestProperty_Preservation_EmailLookupSSO(t *testing.T) {
 				}
 				return pgconn.NewCommandTag("UPDATE 1"), nil
 			},
+			// The account has no password and no linked identity, so
+			// nobody else can hold a credential for it: linking is safe.
+			queryHandler: func(sql string, args ...any) (pgx.Rows, error) {
+				return &mockRows{}, nil
+			},
 		}
 
 		userRepo := postgres.NewUserRepo(db)
@@ -647,6 +661,8 @@ func TestProperty_Preservation_EmailLookupSSO(t *testing.T) {
 			ssoIdentityRepo, ssoProviderRepo, nil, nil,
 			tokens, nil, nil, cfg, nil, nil, nil,
 		)
+
+		svc.SetSSOProviderResolver(stubSSOProviders{})
 
 		callbackResult := &domain.SSOCallbackResult{
 			Email:         email,
@@ -757,6 +773,8 @@ func TestProperty_Security_UnverifiedEmailNoAutoLink(t *testing.T) {
 		)
 
 		// Unverified provider email for an address that already has an account.
+		svc.SetSSOProviderResolver(stubSSOProviders{})
+
 		callbackResult := &domain.SSOCallbackResult{
 			Email:         email,
 			EmailVerified: false,
@@ -1420,4 +1438,22 @@ func TestProperty_Migration_Preconditions(t *testing.T) {
 			rt.Fatalf("which=%q: a rejected migration must not revoke sessions", which)
 		}
 	})
+}
+
+// stubSSOProviders resolves every provider to an enabled, unrestricted
+// configuration, standing in for the SSO manager's merged view.
+type stubSSOProviders struct {
+	cfg *domain.SSOProvider
+	err error
+}
+
+func (s stubSSOProviders) GetProviderConfig(name string) (*domain.SSOProvider, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if s.cfg != nil {
+		c := *s.cfg
+		return &c, nil
+	}
+	return &domain.SSOProvider{Name: name, ProviderType: name, Enabled: true}, nil
 }

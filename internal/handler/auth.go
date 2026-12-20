@@ -828,6 +828,9 @@ func ssoLoginErrorMessage(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "is not verified by"),
+		strings.Contains(msg, "has not been verified"),
+		strings.Contains(msg, "is not allowed for SSO"),
+		strings.Contains(msg, "is not available"),
 		strings.Contains(msg, "requires an invite"),
 		strings.Contains(msg, "is not allowed for this invite"),
 		strings.Contains(msg, "locked to SSO"),
