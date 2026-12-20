@@ -63,3 +63,13 @@ describe("ssoSummaryStats", () => {
     expect(ssoSummaryStats([])).toEqual({ enabledCount: 0, totalLinkedUsers: 0 });
   });
 });
+
+describe("ssoStartUrl", () => {
+  it("builds an absolute API URL with an encoded provider", async () => {
+    const { ssoStartUrl } = await import("./sso");
+    expect(ssoStartUrl("https://api.example.com/api/v1", "okta")).toBe("https://api.example.com/api/v1/auth/sso/okta");
+    expect(ssoStartUrl("https://api.example.com/api/v1/", "a b/../c", "link")).toBe(
+      "https://api.example.com/api/v1/auth/sso/a%20b%2F..%2Fc?intent=link"
+    );
+  });
+});

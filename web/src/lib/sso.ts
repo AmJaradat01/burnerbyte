@@ -49,3 +49,15 @@ export function ssoSummaryStats(providers: SSOSummarySource[]): {
     totalLinkedUsers: providers.reduce((sum, p) => sum + (p.linked_user_count ?? 0), 0),
   };
 }
+
+/**
+ * The absolute URL that starts an SSO sign-in (or account link) with the
+ * named provider. SSO begins with a full-page navigation to the API server,
+ * which then redirects to the identity provider — it is not an in-app route,
+ * so the router cannot be used for it.
+ */
+export function ssoStartUrl(apiBase: string, provider: string, intent?: "link"): string {
+  const url = new URL(`${apiBase.replace(/\/+$/, "")}/auth/sso/${encodeURIComponent(provider)}`);
+  if (intent) url.searchParams.set("intent", intent);
+  return url.href;
+}

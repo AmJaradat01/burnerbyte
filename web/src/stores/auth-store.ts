@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, onSessionExpired, API_BASE } from "@/lib/api";
 import { clearClientCaches } from "@/lib/client-cache";
+import { safeRedirect } from "@/lib/safe-redirect";
 import type { User, TokenPair, Session } from "@/types";
 
 export interface SessionConflictState {
@@ -21,7 +22,9 @@ interface AuthState {
   sessionConflict: SessionConflictState | null;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<void>;
-  logout: () => Promise<void>;
+  /** Signs out and reloads at /login, or at `redirectTo` (an in-app path,
+   *  validated with safeRedirect). */
+  logout: (opts?: { redirectTo?: string }) => Promise<void>;
   fetchMe: () => Promise<void>;
   clearSessionConflict: () => void;
 }
@@ -62,7 +65,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ user: res.user, loading: false });
   },
 
-  logout: async () => {
+  logout: async (opts) => {
     // POST /auth/logout revokes this device's session chain via the httpOnly
     // cookie and expires it server-side (scripts can't clear the cookie). It
     // needs no access token, so sign-out works even with a long-dead session.
@@ -96,7 +99,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     // own reset path. replace() rather than assign() so Back cannot return to
     // an authenticated page. The destination is built as an absolute URL on
     // this origin.
-    window.location.replace(new URL("/login", window.location.origin).href);
+    const target = opts?.redirectTo ? safeRedirect(opts.redirectTo) : "/login";
+    window.location.replace(new URL(target, window.location.origin).href);
   },
 
   fetchMe: async () => {
