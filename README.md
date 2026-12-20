@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/AmJaradat01/burnerbyte/actions/workflows/ci.yml/badge.svg)](https://github.com/AmJaradat01/burnerbyte/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Docker](https://img.shields.io/badge/self--hosted-docker-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
@@ -54,36 +54,81 @@ docker compose up -d
 Open <http://localhost:3000> and the setup wizard walks you through creating the
 platform owner account, the organization, outbound SMTP, and your first domain.
 
-That works on a clean checkout with no configuration at all — every value has a
-working default, Postgres/Redis/MinIO come up alongside the app, schema
-migrations run automatically, and the object-storage bucket is created on first
-boot. The defaults are development-grade, so before putting this anywhere other
-than localhost:
+That works on a clean checkout with no `.env` at all (Docker Compose v2.24 or
+newer). On first boot a one-shot `init-secrets` container generates every secret
+the stack needs — the JWT signing key, the encryption key for stored
+credentials, and the Postgres, Redis and MinIO passwords — into a `secrets`
+volume, where they persist across restarts and rebuilds. Postgres, Redis and
+MinIO come up alongside the app, schema migrations run automatically, and
+`minio-init` creates the attachments bucket plus an application user whose
+access is limited to that bucket. Nothing secret appears in `docker inspect` or
+in a process list: services read their secrets from files (`*_FILE`).
+
+To choose a value yourself, put it in `.env`; it always wins over the generated
+one, and changing it later rotates it on the next `docker compose up -d`
+(running Postgres and Redis are re-keyed in place; MinIO's root password applies
+when its container is recreated). To read a generated value — for example the
+MinIO console login:
 
 ```bash
-cp .env.example .env
-# then set at least:
-#   JWT_SECRET=$(openssl rand -hex 32)      # < 32 chars and the API refuses to boot
-#   ENCRYPTION_KEY=$(openssl rand -hex 32)  # without it, stored secrets are plaintext
-docker compose up -d --build
+docker compose run --rm --no-deps --entrypoint cat init-secrets \
+  /run/secrets/burnerbyte/minio_root_password
 ```
+
+Back up the `secrets` volume together with the database: without
+`encryption_key`, stored SSO, SMTP and storage credentials cannot be decrypted.
 
 To receive real mail from the internet, point a domain's MX record at the host
 and set `SMTPD_PORT=25` in `.env` (binding port 25 may require root).
 
+### Production hardening
+
+The generated defaults are safe to expose; what remains is deployment-specific:
+
+- **TLS.** Terminate HTTPS in front of the API and frontend, then set
+  `FRONTEND_URL`, `API_BASE_URL` and `WS_BASE_URL` (`wss://…`) in `.env` and
+  rebuild the frontend (`docker compose up -d --build`).
+  `BB_RATE_LIMIT_TRUSTED_PROXIES` must list your proxy's address, or every
+  client shares the proxy's rate-limit bucket.
+- **SMTP STARTTLS.** Set `SMTPD_TLS_DIR` to the host directory holding your
+  certificate (mounted read-only at `/certs`), and `BB_SMTP_TLS_CERT` /
+  `BB_SMTP_TLS_KEY` to the paths under `/certs`; the files must be readable by
+  uid 1000.
+- **Metrics.** Set `BB_METRICS_TOKEN` so `/metrics` needs a bearer token rather
+  than relying on proxy header hygiene.
+- **Credentials.** Do not copy the development credentials in `.env.example`
+  into a real deployment — delete those lines and let them be generated. The
+  API logs a warning at startup while Postgres, Redis or MinIO use a published
+  default password.
+- **Upgrading from a release before generated secrets.** The first `up` after
+  upgrading generates new Postgres/Redis/MinIO passwords and applies them to the
+  existing volumes. It does *not* generate an encryption key for an existing
+  database (one could not decrypt values already stored in plaintext); set
+  `ENCRYPTION_KEY` in `.env` and re-save SSO, SMTP and storage settings to
+  encrypt them.
+- **Network.** Postgres, Redis and MinIO publish no host ports in
+  `docker-compose.yml`; the dev overlay publishes them on `127.0.0.1` only.
+
+Every `BB_*` setting in `.env` (lockout, password policy, mailer, SSO, security
+switches) is passed to the api and smtpd containers.
+
 ### Running from source
 
 ```bash
-make docker-infra   # postgres + redis + minio, ports published to the host
-cp .env.example .env
-make migrate-up     # needs the golang-migrate CLI
+make dev-env        # .env from .env.example, with a generated JWT_SECRET
+make docker-infra   # postgres + redis + minio on 127.0.0.1, dev credentials from .env
+make migrate-up     # needs the golang-migrate CLI; reads DATABASE_URL from .env
 
 make run-api                          # :8080
 make run-smtp                         # :2525   (separate terminal)
 cd web && pnpm install && pnpm dev    # :3000   (separate terminal)
 ```
 
-Prerequisites: Go 1.25+, Node 20.9+ with pnpm, Docker, and
+`.env.example` carries fixed development credentials for Postgres, Redis and
+MinIO so the host-mode URLs in it match what `make docker-infra` creates.
+
+Prerequisites: Go 1.26.8+ (the `go` directive in `go.mod`), Node 20.9+ with pnpm,
+Docker with Compose v2.24+, and
 [golang-migrate](https://github.com/golang-migrate/migrate) for the `migrate-*`
 targets.
 
@@ -102,7 +147,8 @@ make build
 `BB_CONFIG_PATH` changes where `config.yaml` is written. Database and Redis are
 the only settings that must be supplied this way — everything else is configured
 from inside the app. Docker and systemd deployments set `DATABASE_URL` and
-`REDIS_URL` in the environment, which skips the installer entirely.
+`REDIS_URL` (or `DATABASE_URL_FILE` / `REDIS_URL_FILE`) in the environment, which
+skips the installer entirely.
 
 ## Features
 
@@ -234,7 +280,7 @@ per-endpoint reference.
 
 ## Tech stack
 
-- **Backend** — Go 1.25, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
+- **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
 - **Frontend** — Next.js 16.1, React 19.2, Tailwind CSS 4, shadcn/ui, Zustand,
   TanStack Query, Recharts, next-intl
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
@@ -269,7 +315,12 @@ environment variables → values stored in the database by the admin UI.
 
 Every key can be set from the environment: `BB_`-prefixed variables map onto the
 config tree (`BB_SMTP_HOSTNAME` → `smtp.hostname`), and `DATABASE_URL`,
-`REDIS_URL`, `JWT_SECRET` and `ENCRYPTION_KEY` are read unprefixed. See
+`REDIS_URL`, `JWT_SECRET` and `ENCRYPTION_KEY` are read unprefixed. Secret-bearing
+variables also accept a `<NAME>_FILE` form naming a file that holds the value
+(`JWT_SECRET_FILE`, `DATABASE_URL_FILE`, `ENCRYPTION_KEY_FILE`, `REDIS_URL_FILE`,
+`BB_MINIO_ACCESS_KEY_FILE`, `BB_MINIO_SECRET_KEY_FILE`, `BB_MAILER_USERNAME_FILE`,
+`BB_MAILER_PASSWORD_FILE`, `BB_SSO_CLIENT_SECRET_FILE`, `BB_METRICS_TOKEN_FILE`),
+for Docker and Kubernetes secrets; a non-empty `<NAME>` wins over it. See
 [`.env.example`](.env.example) for the full list and
 [`config.example.yaml`](config.example.yaml) for the file form. Mailer, storage,
 SSO and platform settings can also be changed at runtime from the admin UI and

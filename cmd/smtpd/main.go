@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -24,10 +26,28 @@ import (
 var Version = "dev"
 
 func main() {
+	// -healthcheck turns the binary into its own container probe: the runtime
+	// image has no SMTP client, and a bare TCP check passes even when the
+	// listener accepts but never greets. Exit 0 healthy, 1 otherwise.
+	healthcheck := flag.Bool("healthcheck", false, "probe the local SMTP listener for a 220 greeting and exit")
+	flag.Parse()
+
 	cfg, err := config.Load()
 	if err != nil {
 		slog.Error("failed to load config", "error", err)
 		os.Exit(1)
+	}
+
+	if *healthcheck {
+		addr, err := healthcheckAddr(cfg.SMTP.Listen)
+		if err == nil {
+			err = probeSMTP(addr, healthcheckTimeout)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	}
 
 	// Logger

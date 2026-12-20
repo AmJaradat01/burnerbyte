@@ -1,97 +1,267 @@
-# BurnerByte — full self-hosted stack.
+# BurnerByte — full self-hosted stack. Requires Docker Compose v2.24 or newer.
 #
-#   docker compose up -d          everything (postgres, redis, minio, migrate,
-#                                 api, smtpd, frontend) — then open :3000
+#   docker compose up -d          everything — then open :3000. No .env needed.
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d \
-#       postgres redis minio      infra only, ports published to the host, for
+#       postgres redis minio minio-init
+#                                 infra only, ports published on 127.0.0.1, for
 #                                 running the app from source (make docker-infra)
+#
+# Secrets: the one-shot init-secrets service generates every secret the stack
+# needs on first boot (JWT signing key, encryption key, Postgres, Redis and
+# MinIO passwords) into the `secrets` volume, and keeps them across restarts
+# and rebuilds. Nothing secret is placed in a container's environment: postgres
+# and minio read *_FILE paths, redis renders its config from the file, and
+# api/smtpd read DATABASE_URL_FILE, JWT_SECRET_FILE and friends. To choose a
+# value yourself, set it in .env (JWT_SECRET, ENCRYPTION_KEY, POSTGRES_PASSWORD,
+# REDIS_PASSWORD, MINIO_ROOT_PASSWORD, MINIO_APP_PASSWORD); .env always wins
+# and changing it there rotates the secret on the next `up`. Read a generated
+# value with e.g.
+#   docker compose run --rm --no-deps --entrypoint cat init-secrets \
+#       /run/secrets/burnerbyte/minio_root_password
+#
+# Object storage: minio-init creates the bucket and an application user whose
+# policy is limited to that bucket. api and smtpd use that user; the MinIO root
+# credential never leaves the minio containers.
 #
 # Postgres, Redis and MinIO deliberately publish no host ports here: api and
 # smtpd reach them over the compose network, and binding 5432/6379/9000 on the
 # host makes `up` fail for anyone already running those locally. Use the dev
 # overlay above when you need them reachable from the host.
 #
-# Every setting below has a working default, so a clean checkout runs with no
-# .env at all. Copy .env.example to .env and set at least JWT_SECRET and
-# ENCRYPTION_KEY before exposing this to anything but localhost.
+# .env is optional. When present it is used both for the ${...} substitutions
+# below and as an env_file for api and smtpd, so every BB_* setting in it
+# (metrics token, trusted proxies, SMTP TLS, lockout, password policy, mailer,
+# SSO, security switches) reaches the containers. The connection settings that
+# must point inside the compose network — DATABASE_URL, REDIS_URL, the MinIO
+# endpoint and credentials, the listen ports — are set under `environment:`,
+# which takes precedence over env_file, so the host-mode values in .env (which
+# point at localhost) cannot leak in.
 #
 # To use a managed database instead of the bundled containers, set
 # EXTERNAL_DATABASE_URL and/or EXTERNAL_REDIS_URL in .env — api, smtpd and the
 # migrate job all honour them. They are deliberately NOT named DATABASE_URL /
 # REDIS_URL: .env is shared with host-mode `make run-api`, where those point at
 # localhost, and localhost inside a container is the container itself.
-# The bundled postgres/redis then sit idle; skip them with
-#   docker compose up -d api smtpd frontend
+# The bundled postgres/redis then sit idle.
+#
+# Image references are pinned by digest; Dependabot (docker-compose ecosystem)
+# proposes updates. The tag beside each digest is informational only.
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+
+x-secrets-ro: &secrets-ro secrets:/run/secrets/burnerbyte:ro
+x-deploy-ro: &deploy-ro ./deploy:/deploy:ro
 
 services:
+  # One-shot: generate or refresh the secrets volume, then exit. Every other
+  # service waits for it. Has no network: it needs none.
+  init-secrets:
+    image: alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+    entrypoint: ["/bin/sh", "/deploy/init-secrets.sh"]
+    environment:
+      # Operator overrides from .env; empty means "generate or keep".
+      JWT_SECRET: ${JWT_SECRET:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      POSTGRES_USER: ${POSTGRES_USER:-burnerbyte}
+      POSTGRES_DB: ${POSTGRES_DB:-burnerbyte}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      MINIO_APP_PASSWORD: ${MINIO_APP_PASSWORD:-}
+      EXTERNAL_DATABASE_URL: ${EXTERNAL_DATABASE_URL:-}
+      EXTERNAL_REDIS_URL: ${EXTERNAL_REDIS_URL:-}
+    volumes:
+      - *deploy-ro
+      - secrets:/run/secrets/burnerbyte
+      # Read-only, only to tell a brand-new database from an existing one (an
+      # encryption key is generated for the former only; see the script).
+      - pgdata:/probe/pgdata:ro
+    network_mode: none
+    restart: "no"
+    <<: *hardening
+    cap_drop:
+      - ALL
+    cap_add:
+      # chown the secret files to each consumer's uid, and read them back
+      # (and the pgdata probe) regardless of owner.
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-burnerbyte}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-burnerbyte}
       POSTGRES_DB: ${POSTGRES_DB:-burnerbyte}
+      POSTGRES_PASSWORD_FILE: /run/secrets/burnerbyte/postgres_password
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Shared with postgres-sync-password, which sets the role password over
+      # the unix socket.
+      - pgsocket:/var/run/postgresql
+      - *secrets-ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-burnerbyte}"]
+      # Over TCP on purpose: during first-boot initialisation the image runs a
+      # temporary server on the unix socket only, which a socket check would
+      # report as ready moments before it is shut down again.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    <<: *hardening
+
+  # One-shot: make the role password match the secrets volume. Needed because
+  # POSTGRES_PASSWORD_FILE is applied only when the data directory is created,
+  # so a volume from an older release, or a password changed in .env later,
+  # would otherwise lock api, smtpd and migrate out.
+  postgres-sync-password:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    entrypoint: ["/bin/sh", "/deploy/postgres-sync-password.sh"]
+    # The postgres user of the alpine image, which owns the password file.
+    user: "70:70"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-burnerbyte}
+      POSTGRES_DB: ${POSTGRES_DB:-burnerbyte}
+    volumes:
+      - *deploy-ro
+      - *secrets-ro
+      - pgsocket:/var/run/postgresql
+    depends_on:
+      postgres:
+        condition: service_healthy
+    network_mode: none
+    restart: "no"
+    <<: *hardening
+    cap_drop:
+      - ALL
 
   redis:
-    image: redis:7-alpine
-    command: redis-server --requirepass ${REDIS_PASSWORD:-burnerbyte-redis}
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # Writes redis.conf (with requirepass) from the secret file, then hands
+    # over to the image's own entrypoint. The password is never on a command
+    # line, so neither `ps` nor `docker inspect` shows it.
+    entrypoint: ["/bin/sh", "/deploy/redis-entrypoint.sh"]
+    environment:
+      REDIS_PASSWORD_FILE: /run/secrets/burnerbyte/redis_password
     volumes:
       - redisdata:/data
+      - *deploy-ro
+      - *secrets-ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-burnerbyte-redis}", "ping"]
+      # Liveness only, deliberately without the password: NOAUTH proves the
+      # server is up and serving. Authenticating here with the file's value
+      # would mark redis unhealthy after a rotation and deadlock the
+      # redis-sync-password job that waits on it to apply the new password.
+      test: ["CMD-SHELL", "redis-cli ping 2>&1 | grep -qE 'PONG|NOAUTH'"]
       interval: 5s
       timeout: 5s
       retries: 5
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    <<: *hardening
+
+  # One-shot: apply a password rotated in .env to the running redis (which
+  # only reads the file at start), using the previous password once.
+  redis-sync-password:
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    entrypoint: ["/bin/sh", "/deploy/redis-sync-password.sh"]
+    environment:
+      REDIS_HOST: redis
+      REDIS_PASSWORD_FILE: /run/secrets/burnerbyte/redis_password
+    volumes:
+      - *deploy-ro
+      - *secrets-ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: "no"
+    <<: *hardening
+    cap_drop:
+      - ALL
 
   minio:
     # MinIO no longer publishes to Docker Hub; quay.io is the official
     # registry. Pinned to a release so a clean checkout builds reproducibly.
+    # Not digest-pinned: quay.io was unreachable when the other images were
+    # pinned, and a digest that was not read from the registry is worse than
+    # none. Pin it with
+    #   docker buildx imagetools inspect quay.io/minio/minio:<tag>
     image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/burnerbyte/minio_root_password
     volumes:
       - miniodata:/data
+      - *secrets-ro
+    depends_on:
+      init-secrets:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 5s
       timeout: 5s
       retries: 5
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    <<: *hardening
+
+  # One-shot: create the bucket, a policy limited to it, and the application
+  # user api/smtpd sign in as. Uses the server image, which ships `mc`, so the
+  # stack pulls no extra image for it.
+  minio-init:
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    entrypoint: ["/bin/sh", "/deploy/minio-init.sh"]
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
+      MINIO_APP_USER: ${MINIO_APP_USER:-burnerbyte-app}
+      MINIO_BUCKET: ${MINIO_BUCKET:-burnerbyte}
+    volumes:
+      - *deploy-ro
+      - *secrets-ro
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    <<: *hardening
+    cap_drop:
+      - ALL
+    cap_add:
+      # Root in this container reads secret files owned by other uids.
+      - DAC_OVERRIDE
 
   # One-shot schema migration. Runs golang-migrate against postgres and exits;
   # api and smtpd wait for it to complete successfully. "up" is idempotent (a
   # no-op when already current), so re-running the stack is safe. The version
   # is pinned so every environment applies migrations with the same tool.
   migrate:
-    image: migrate/migrate:v4.18.3
+    image: migrate/migrate:v4.18.3@sha256:39b59b389634e43bb3f2d4e94bc1edef0775ec2a9a3540ce6a2cf330e5daae55
+    # The DSN (with its password) comes from the secrets volume, so it is in
+    # neither this file nor `docker inspect`.
+    entrypoint: ["/bin/sh", "-c", "exec migrate -path /migrations -database \"$$(cat /run/secrets/burnerbyte/database_url)\" up"]
+    # appuser's uid, which owns database_url.
+    user: "1000:1000"
     volumes:
       - ./migrations:/migrations:ro
-    command:
-      - "-path"
-      - "/migrations"
-      - "-database"
-      - "${EXTERNAL_DATABASE_URL:-postgres://${POSTGRES_USER:-burnerbyte}:${POSTGRES_PASSWORD:-burnerbyte}@postgres:5432/${POSTGRES_DB:-burnerbyte}?sslmode=disable}"
-      - "up"
+      - *secrets-ro
     depends_on:
       postgres:
         condition: service_healthy
+      postgres-sync-password:
+        condition: service_completed_successfully
     restart: on-failure
+    <<: *hardening
+    cap_drop:
+      - ALL
 
   api:
     build:
@@ -104,19 +274,27 @@ services:
         VERSION: ${VERSION:-dev}
     ports:
       - "${API_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
     environment:
-      # For production, change sslmode=disable to sslmode=require or sslmode=verify-full
-      DATABASE_URL: ${EXTERNAL_DATABASE_URL:-postgres://${POSTGRES_USER:-burnerbyte}:${POSTGRES_PASSWORD:-burnerbyte}@postgres:5432/${POSTGRES_DB:-burnerbyte}?sslmode=disable}
-      REDIS_URL: ${EXTERNAL_REDIS_URL:-redis://:${REDIS_PASSWORD:-burnerbyte-redis}@redis:6379}
-      # Must be >= 32 chars or the API refuses to start. This default is for a
-      # local stack only: generate a real one (openssl rand -hex 32) and set
-      # JWT_SECRET in .env before exposing this anywhere. The API refuses to
-      # start on the placeholder below, so this fails loudly rather than
-      # quietly running a signing key that is published in this repository.
-      JWT_SECRET: ${JWT_SECRET:-dev-insecure-jwt-secret-change-me-min-32-chars}
-      # Optional but strongly recommended: encrypts SSO/SMTP/storage secrets at
-      # rest. When empty they are stored in plaintext. Generate: openssl rand -hex 32
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      # Connection strings and secrets come from the secrets volume. The
+      # direct variables are blanked so .env's host-mode values (localhost)
+      # cannot shadow them; a non-empty JWT_SECRET / ENCRYPTION_KEY in .env
+      # still wins, and init-secrets has already written the same value.
+      # For a remote database, put sslmode=require or verify-full in
+      # EXTERNAL_DATABASE_URL.
+      DATABASE_URL: ""
+      DATABASE_URL_FILE: /run/secrets/burnerbyte/database_url
+      REDIS_URL: ""
+      REDIS_URL_FILE: /run/secrets/burnerbyte/redis_url
+      JWT_SECRET_FILE: /run/secrets/burnerbyte/jwt_secret
+      # Encrypts SSO/SMTP/storage secrets at rest. Generated on a fresh
+      # install; on an upgrade it is left empty (see deploy/init-secrets.sh).
+      ENCRYPTION_KEY_FILE: /run/secrets/burnerbyte/encryption_key
+      # The container always listens on 8080; API_PORT in .env moves only the
+      # published host port above.
+      API_PORT: "8080"
       # These fall through FRONTEND_PORT / API_PORT for the same reason the
       # frontend build args do: setting a port alone used to leave these on
       # 3000/8080, and since CORS derives from FRONTEND_URL, changing the
@@ -131,21 +309,24 @@ services:
       # SPF records against this exact hostname. Setting it only on smtpd left
       # the API on the "localhost" default, so no domain could ever verify.
       BB_SMTP_HOSTNAME: ${SMTP_HOSTNAME:-mail.burnerbyte.local}
+      # The bucket-scoped application user minio-init creates — not root.
       BB_MINIO_ENDPOINT: minio:9000
-      BB_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      BB_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      BB_MINIO_ACCESS_KEY: ${MINIO_APP_USER:-burnerbyte-app}
+      BB_MINIO_SECRET_KEY: ""
+      BB_MINIO_SECRET_KEY_FILE: /run/secrets/burnerbyte/minio_app_password
       BB_MINIO_BUCKET: ${MINIO_BUCKET:-burnerbyte}
       BB_MINIO_USE_SSL: "false"
     volumes:
       # Fallback storage: api/smtpd write here if MinIO is unreachable at boot.
       - attachments:/data/attachments
+      - *secrets-ro
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      redis-sync-password:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
     healthcheck:
@@ -155,10 +336,9 @@ services:
       retries: 5
       start_period: 20s
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    <<: *hardening
     # A single static binary running as a non-root user: no capability is
-    # needed. (smtpd listens on 2525, so not even NET_BIND_SERVICE.)
+    # needed.
     cap_drop:
       - ALL
 
@@ -176,33 +356,53 @@ services:
       # the privileged port 25 on the host may require root). 2525 is fine for
       # local testing and behind an MTA/relay that forwards to it.
       - "${SMTPD_PORT:-2525}:2525"
+    env_file:
+      - path: .env
+        required: false
     environment:
-      # For production, change sslmode=disable to sslmode=require or sslmode=verify-full
-      DATABASE_URL: ${EXTERNAL_DATABASE_URL:-postgres://${POSTGRES_USER:-burnerbyte}:${POSTGRES_PASSWORD:-burnerbyte}@postgres:5432/${POSTGRES_DB:-burnerbyte}?sslmode=disable}
-      REDIS_URL: ${EXTERNAL_REDIS_URL:-redis://:${REDIS_PASSWORD:-burnerbyte-redis}@redis:6379}
-      # Share the same key as the api so encrypted-at-rest values round-trip.
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      DATABASE_URL: ""
+      DATABASE_URL_FILE: /run/secrets/burnerbyte/database_url
+      REDIS_URL: ""
+      REDIS_URL_FILE: /run/secrets/burnerbyte/redis_url
+      # Same key as the api, so encrypted-at-rest values round-trip.
+      ENCRYPTION_KEY_FILE: /run/secrets/burnerbyte/encryption_key
       BB_SMTP_LISTEN: ":2525"
       BB_SMTP_HOSTNAME: ${SMTP_HOSTNAME:-mail.burnerbyte.local}
       BB_MINIO_ENDPOINT: minio:9000
-      BB_MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      BB_MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      BB_MINIO_ACCESS_KEY: ${MINIO_APP_USER:-burnerbyte-app}
+      BB_MINIO_SECRET_KEY: ""
+      BB_MINIO_SECRET_KEY_FILE: /run/secrets/burnerbyte/minio_app_password
       BB_MINIO_BUCKET: ${MINIO_BUCKET:-burnerbyte}
       BB_MINIO_USE_SSL: "false"
+      # STARTTLS: mount your certificate directory at /certs (see the volume
+      # below) and set, in .env,
+      #   BB_SMTP_TLS_CERT=/certs/fullchain.pem
+      #   BB_SMTP_TLS_KEY=/certs/privkey.pem
+      # Both files must be readable by uid 1000.
     volumes:
       - attachments:/data/attachments
+      - *secrets-ro
+      # SMTPD_TLS_DIR=./certs (or any host path) bind-mounts that directory;
+      # unset, an empty named volume stands in so the mount always resolves.
+      - ${SMTPD_TLS_DIR:-smtpd-tls}:/certs:ro
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      redis-sync-password:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      # Dials the listener and requires the 220 greeting (cmd/smtpd).
+      test: ["CMD", "smtpd", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    <<: *hardening
     # A single static binary running as a non-root user: no capability is
     # needed. (smtpd listens on 2525, so not even NET_BIND_SERVICE.)
     cap_drop:
@@ -233,15 +433,20 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    # A single static binary running as a non-root user: no capability is
-    # needed. (smtpd listens on 2525, so not even NET_BIND_SERVICE.)
+    <<: *hardening
+    # The Next.js standalone server runs as the unprivileged nextjs user and
+    # listens on 3000: it needs no capability at all.
     cap_drop:
       - ALL
 
 volumes:
   pgdata:
+  pgsocket:
   redisdata:
   miniodata:
   attachments:
+  # Generated secrets (init-secrets). Back this up with the database: losing
+  # encryption_key makes encrypted SSO/SMTP/storage settings unreadable.
+  secrets:
+  # Empty placeholder mounted at /certs in smtpd when SMTPD_TLS_DIR is unset.
+  smtpd-tls:
