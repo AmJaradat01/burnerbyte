@@ -94,6 +94,19 @@ function SocketIndicator({ status }: { status: SocketStatus }) {
       </span>
     );
   }
+  if (status === "closed") {
+    return (
+      <span
+        className="flex items-center gap-1 text-xs text-muted-foreground"
+        title="Live updates unavailable — reload the page to try again"
+        role="status"
+        aria-label="Live updates unavailable"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-destructive/70" aria-hidden="true" />
+        <WifiOff className="h-3 w-3 opacity-60" aria-hidden="true" />
+      </span>
+    );
+  }
   return (
     <span
       className="flex items-center gap-1 text-xs text-muted-foreground"
@@ -202,7 +215,14 @@ export default function InboxDetailPage() {
     toast.success("New email received");
   }, [qc, id]);
 
-  const socketStatus = useInboxSocket(id, onNewEmail);
+  // Only listen while the inbox is known to be live. A refused handshake
+  // usually means it was deleted or expired since it loaded: re-check it, and
+  // the inboxError / is_active handling above takes the reader away and
+  // disables the socket instead of it retrying forever.
+  const socketStatus = useInboxSocket(id, onNewEmail, {
+    enabled: !!inbox?.is_active && !inboxError,
+    onConnectFailed: () => qc.invalidateQueries({ queryKey: ["inbox", id] }),
+  });
 
   /* Keyboard navigation */
   useEffect(() => {
