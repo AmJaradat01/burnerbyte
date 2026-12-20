@@ -110,7 +110,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - The documentation site should be updated for the SSO linking endpoint, the email-verification behaviour, the new `lockout.*` and `rate_limit.*` settings, and the automatic-linking rules.
 - Sessions are global, so deactivating a user revokes their sessions only when they belong to no other org.
 - `inboxes.domain_assignment_id` cascades on delete, so unassigning with force and transfers remove the expired inbox rows with the assignment.
-- The spool falls back to a temporary directory when `smtp.spool_dir` is not writable. Container deployments should mount a persistent, writable volume at the configured path (default `./data/spool`). The fallback directory does not survive a container restart.
+- The spool falls back to a temporary directory when `smtp.spool_dir` is not writable, and that directory does not survive a restart. Docker Compose deployments get a persistent `smtpd-spool` volume at `/data/spool`; other container deployments should mount a writable volume at the configured path (default `./data/spool`).
 
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 

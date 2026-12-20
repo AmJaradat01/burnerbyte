@@ -368,6 +368,9 @@ services:
       ENCRYPTION_KEY_FILE: /run/secrets/burnerbyte/encryption_key
       BB_SMTP_LISTEN: ":2525"
       BB_SMTP_HOSTNAME: ${SMTP_HOSTNAME:-mail.burnerbyte.local}
+      # Accepted mail is fsynced here before the 250 reply and removed once it
+      # is stored. Fixed here (not from .env) so it always points at the volume.
+      BB_SMTP_SPOOL_DIR: /data/spool
       BB_MINIO_ENDPOINT: minio:9000
       BB_MINIO_ACCESS_KEY: ${MINIO_APP_USER:-burnerbyte-app}
       BB_MINIO_SECRET_KEY: ""
@@ -381,6 +384,7 @@ services:
       # Both files must be readable by uid 1000.
     volumes:
       - attachments:/data/attachments
+      - smtpd-spool:/data/spool
       - *secrets-ro
       # SMTPD_TLS_DIR=./certs (or any host path) bind-mounts that directory;
       # unset, an empty named volume stands in so the mount always resolves.
@@ -450,3 +454,6 @@ volumes:
   secrets:
   # Empty placeholder mounted at /certs in smtpd when SMTPD_TLS_DIR is unset.
   smtpd-tls:
+  # smtpd's durable spool: mail that was acknowledged (250) but not yet stored.
+  # Removing this volume while smtpd has a backlog loses that mail.
+  smtpd-spool:
