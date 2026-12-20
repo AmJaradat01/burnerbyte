@@ -187,3 +187,4 @@ demo:
   assignment_id: ""        # DEMO_ASSIGNMENT_ID — a domain assignment the demo user's team owns
   user_id: ""              # DEMO_USER_ID — the demo account that owns created inboxes
   ttl: 10m                 # DEMO_TTL — how long each demo inbox lives
+  max_inboxes: 200         # DEMO_MAX_INBOXES — cap on live demo inboxes; the oldest is expired to make room

@@ -177,8 +177,8 @@ func (r *SettingsResolver) ResolveMaxAttachmentSize(ctx context.Context, assignm
 	return mb * 1024 * 1024
 }
 
-// ResolveMaxInboxesPerDomain returns the max inboxes per domain.
-// Cascade: domain → org → system default.
+// ResolveMaxInboxesPerDomain returns the max inboxes per domain: the domain
+// setting, capped by the org setting (or the system default).
 func (r *SettingsResolver) ResolveMaxInboxesPerDomain(ctx context.Context, assignmentID uuid.UUID) int {
 	assignment, err := r.assignmentRepo.GetByID(ctx, assignmentID)
 	if err != nil {
@@ -192,14 +192,18 @@ func (r *SettingsResolver) ResolveMaxInboxesPerDomain(ctx context.Context, assig
 }
 
 // maxInboxesForDomain resolves max_inboxes_per_domain for an already-loaded
-// domain: domain → org → system default. Non-positive values are ignored.
+// domain. The org value (or the system default) is the quota ceiling, which
+// only system admins can change; a domain-level value can tighten it but not
+// exceed it. Non-positive values are ignored.
 func (r *SettingsResolver) maxInboxesForDomain(ctx context.Context, dom *domain.Domain) int {
-	if dom.Settings.MaxInboxesPerDomain != nil && *dom.Settings.MaxInboxesPerDomain > 0 {
-		return *dom.Settings.MaxInboxesPerDomain
-	}
+	ceiling := r.defaults.MaxInboxesPerDomain
 	org, _ := r.orgRepo.GetByID(ctx, dom.OrgID)
 	if org != nil && org.Settings.MaxInboxesPerDomain != nil && *org.Settings.MaxInboxesPerDomain > 0 {
-		return *org.Settings.MaxInboxesPerDomain
+		ceiling = *org.Settings.MaxInboxesPerDomain
 	}
-	return r.defaults.MaxInboxesPerDomain
+	if dom.Settings.MaxInboxesPerDomain != nil && *dom.Settings.MaxInboxesPerDomain > 0 &&
+		(ceiling <= 0 || *dom.Settings.MaxInboxesPerDomain < ceiling) {
+		return *dom.Settings.MaxInboxesPerDomain
+	}
+	return ceiling
 }

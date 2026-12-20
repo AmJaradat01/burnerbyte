@@ -214,7 +214,7 @@ func main() {
 	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
 	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
-	inboxSvc := service.NewInboxService(inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
+	inboxSvc := service.NewInboxService(pool, inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
 	// Pass explicit nil interface when attachments are disabled to avoid
 	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
 	var emailAttachmentCleaner service.AttachmentCleaner

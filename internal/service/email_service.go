@@ -27,19 +27,28 @@ func NewEmailService(emailRepo *postgres.EmailRepo, inboxRepo *postgres.InboxRep
 	return &EmailService{emailRepo: emailRepo, inboxRepo: inboxRepo, attachmentRepo: attachmentRepo, attachmentSvc: attachmentSvc}
 }
 
+// checkInboxAccess allows access only when userID created the inbox and is
+// still a member of the team that holds its domain assignment. Anything else
+// is reported as not found (with notFoundMsg), so ids of other users' inboxes
+// and emails can't be probed and former members lose access immediately.
+func (s *EmailService) checkInboxAccess(ctx context.Context, inboxID, userID uuid.UUID, notFoundMsg string) error {
+	if _, err := s.inboxRepo.GetAccessibleByID(ctx, inboxID, userID); err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return notFound(notFoundMsg)
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) (*domain.Email, error) {
 	email, err := s.emailRepo.GetByID(ctx, emailID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Ownership check via inbox
-	inbox, err := s.inboxRepo.GetByID(ctx, email.InboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
 		return nil, err
-	}
-	if inbox.CreatedBy != userID {
-		return nil, fmt.Errorf("forbidden: not your email")
 	}
 
 	// Auto-mark as read on preview
@@ -58,12 +67,8 @@ func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) 
 }
 
 func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUID, page, perPage int) ([]domain.EmailSummary, int, error) {
-	inbox, err := s.inboxRepo.GetByID(ctx, inboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
 		return nil, 0, err
-	}
-	if inbox.CreatedBy != userID {
-		return nil, 0, fmt.Errorf("forbidden: not your inbox")
 	}
 	if page < 1 {
 		page = 1
@@ -75,12 +80,8 @@ func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUI
 }
 
 func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, query string, page, perPage int) ([]domain.EmailSummary, int, error) {
-	inbox, err := s.inboxRepo.GetByID(ctx, inboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
 		return nil, 0, err
-	}
-	if inbox.CreatedBy != userID {
-		return nil, 0, fmt.Errorf("forbidden: not your inbox")
 	}
 	if page < 1 {
 		page = 1
@@ -96,23 +97,15 @@ func (s *EmailService) MarkReadUnread(ctx context.Context, emailID, userID uuid.
 	if err != nil {
 		return err
 	}
-	inbox, err := s.inboxRepo.GetByID(ctx, email.InboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
 		return err
-	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your email")
 	}
 	return s.emailRepo.MarkRead(ctx, emailID, isRead)
 }
 
 func (s *EmailService) MarkAllRead(ctx context.Context, inboxID, userID uuid.UUID) (int64, error) {
-	inbox, err := s.inboxRepo.GetByID(ctx, inboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
 		return 0, err
-	}
-	if inbox.CreatedBy != userID {
-		return 0, fmt.Errorf("forbidden: not your inbox")
 	}
 	return s.emailRepo.MarkAllRead(ctx, inboxID)
 }
@@ -125,12 +118,8 @@ func (s *EmailService) DeleteEmail(ctx context.Context, emailID, userID uuid.UUI
 		}
 		return err
 	}
-	inbox, err := s.inboxRepo.GetByID(ctx, email.InboxID)
-	if err != nil {
+	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
 		return err
-	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your email")
 	}
 	// Clean up S3 attachments
 	if s.attachmentSvc != nil {

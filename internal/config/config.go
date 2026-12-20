@@ -107,6 +107,9 @@ type DemoConfig struct {
 	AssignmentID string        `mapstructure:"assignment_id"`
 	UserID       string        `mapstructure:"user_id"`
 	TTL          time.Duration `mapstructure:"ttl"`
+	// MaxInboxes caps the demo user's active inboxes; creating one past the
+	// cap expires the oldest. The demo user is exempt from the per-user cap.
+	MaxInboxes int `mapstructure:"max_inboxes"`
 }
 
 type ServerConfig struct {
@@ -497,6 +500,7 @@ func Load() (*Config, error) {
 	v.BindEnv("demo.assignment_id", "DEMO_ASSIGNMENT_ID")
 	v.BindEnv("demo.user_id", "DEMO_USER_ID")
 	v.BindEnv("demo.ttl", "DEMO_TTL")
+	v.BindEnv("demo.max_inboxes", "DEMO_MAX_INBOXES")
 	v.BindEnv("server.port", "API_PORT")
 	v.BindEnv("server.base_url", "API_BASE_URL")
 	v.BindEnv("server.frontend_url", "FRONTEND_URL")

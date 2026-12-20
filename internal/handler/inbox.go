@@ -54,11 +54,7 @@ func (h *InboxHandler) CreateInboxFlat(w http.ResponseWriter, r *http.Request) {
 		TTL:         strPtr(input.TTL),
 	})
 	if err != nil {
-		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "already taken") {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err.Error())
+		writeServiceError(w, err)
 		return
 	}
 	if WebhookDispatch != nil {
@@ -84,11 +80,7 @@ func (h *InboxHandler) ListMyInboxes(w http.ResponseWriter, r *http.Request) {
 	search := strings.TrimSpace(r.URL.Query().Get("search"))
 	inboxes, total, err := h.svc.ListByUserWithStatus(r.Context(), uc.UserID, status, search, page, perPage)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to list inboxes")
-		}
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(inboxes, total, page, perPage))
@@ -116,11 +108,7 @@ func (h *InboxHandler) ListInboxes(w http.ResponseWriter, r *http.Request) {
 	}
 	inboxes, total, err := h.svc.ListByTeamWithStatus(r.Context(), teamID, uc.UserID, status, page, perPage)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to list inboxes")
-		}
+		writeInternalError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(inboxes, total, page, perPage))
@@ -139,11 +127,7 @@ func (h *InboxHandler) GetInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	inbox, err := h.svc.GetInbox(r.Context(), id, uc.UserID)
 	if err != nil {
-		if err.Error() == "forbidden: not your inbox" {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		writeError(w, http.StatusNotFound, "inbox not found")
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, inbox)
@@ -169,13 +153,7 @@ func (h *InboxHandler) ExtendTTL(w http.ResponseWriter, r *http.Request) {
 	}
 	inbox, err := h.svc.ExtendTTL(r.Context(), id, uc.UserID, body.Duration)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else if strings.Contains(err.Error(), "not found") {
-			writeError(w, http.StatusNotFound, err.Error())
-		} else {
-			writeError(w, http.StatusBadRequest, err.Error())
-		}
+		writeServiceError(w, err)
 		return
 	}
 	auditRecordEnhanced(r, inbox.OrgID, "inbox.extended", "inbox", id, inbox.FullAddress, map[string]any{"address": inbox.FullAddress, "new_expires_at": inbox.ExpiresAt.Format(time.RFC3339)})
@@ -195,19 +173,11 @@ func (h *InboxHandler) DeleteInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	inbox, err := h.svc.GetInbox(r.Context(), id, uc.UserID)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusNotFound, "inbox not found")
-		}
+		writeServiceError(w, err)
 		return
 	}
 	if err := h.svc.DeleteInbox(r.Context(), id, uc.UserID); err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to delete inbox")
-		}
+		writeServiceError(w, err)
 		return
 	}
 	auditRecordEnhanced(r, inbox.OrgID, "inbox.deleted", "inbox", id, inbox.FullAddress, map[string]any{"address": inbox.FullAddress, "email_count": inbox.EmailCount})

@@ -230,8 +230,9 @@ func TestProperty_UpdateDomain_DefaultNotExceedMax(t *testing.T) {
 	})
 }
 
-// Property 7: Settings cascade returns the first non-nil value in priority
-// order (domain → org → system default).
+// Property 7: max_inboxes_per_domain is the domain value capped by the org
+// value (or, without one, the system default): the org-level quota is the
+// ceiling and a domain setting can only tighten it.
 //
 // Validates: Requirements 2.8, 2.9, 2.10
 func TestProperty_SettingsCascade_MaxInboxesPerDomain(t *testing.T) {
@@ -241,12 +242,12 @@ func TestProperty_SettingsCascade_MaxInboxesPerDomain(t *testing.T) {
 
 		var domainVal *int
 		if rapid.Bool().Draw(rt, "hasDomainVal") {
-			v := rapid.IntRange(101, 200).Draw(rt, "domainVal")
+			v := rapid.IntRange(1, 300).Draw(rt, "domainVal")
 			domainVal = &v
 		}
 		var orgVal *int
 		if rapid.Bool().Draw(rt, "hasOrgVal") {
-			v := rapid.IntRange(201, 300).Draw(rt, "orgVal")
+			v := rapid.IntRange(1, 300).Draw(rt, "orgVal")
 			orgVal = &v
 		}
 
@@ -280,7 +281,7 @@ func TestProperty_SettingsCascade_MaxInboxesPerDomain(t *testing.T) {
 		if orgVal != nil {
 			want = *orgVal
 		}
-		if domainVal != nil {
+		if domainVal != nil && *domainVal < want {
 			want = *domainVal
 		}
 
