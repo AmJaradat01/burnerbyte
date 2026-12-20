@@ -36,7 +36,14 @@ const publicPaths = [
   "/invite",
   "/setup",
   "/onboarding",
+  "/try",
 ];
+
+/**
+ * Public pages that render their own complete layout (header, footer) and
+ * must not get any app chrome for anonymous visitors, like the landing page.
+ */
+const barePublicPaths = ["/try"];
 
 /** Exact match or a sub-path: "/invite" and "/invite/x", never "/invitee". */
 function matchesPath(pathname: string, base: string): boolean {
@@ -64,6 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
+  const isBarePublic = barePublicPaths.some((p) => matchesPath(pathname, p));
   const isLanding = pathname === "/";
   const shouldBounceAuth = authBouncePaths.some((p) => matchesPath(pathname, p));
   const [setupChecked, setSetupChecked] = useState(false);
@@ -151,8 +159,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Setup not completed — minimal layout
   if (!setupCompleted) return <main className="min-h-screen">{children}</main>;
 
-  // Landing page — has its own header/footer
-  if (isLanding && !user) return <main className="min-h-screen">{children}</main>;
+  // Landing page and the public /try demo — they bring their own header/footer.
+  if ((isLanding || isBarePublic) && !user) return <main className="min-h-screen">{children}</main>;
 
   // Auth funnel (login/register/forgot/reset/verify) for unauthenticated users —
   // the split-screen AuthShell owns its own chrome.
