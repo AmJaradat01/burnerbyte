@@ -238,3 +238,24 @@ func TestIntegration_Invite_ExistingMember(t *testing.T) {
 		t.Fatalf("team memberships = %d", n)
 	}
 }
+
+// Deleting an org keeps its audit history, detached and stamped with the org.
+func TestIntegration_DeleteOrg_KeepsAuditLogs(t *testing.T) {
+	pool := svcTestPool(t)
+	ctx := context.Background()
+	org := seedOrg2(t, pool)
+	entry := uuid.New()
+	mustExec(t, pool, `INSERT INTO audit_logs (id, org_id, action, resource_type, resource_id) VALUES ($1,$2,'team.created','team',$1)`, entry, org)
+
+	if err := newOrgSvcDB(pool).DeleteOrg(ctx, org); err != nil {
+		t.Fatalf("delete org: %v", err)
+	}
+	var orgID *uuid.UUID
+	var deletedOrg string
+	if err := pool.QueryRow(ctx, `SELECT org_id, metadata->>'deleted_org_id' FROM audit_logs WHERE id=$1`, entry).Scan(&orgID, &deletedOrg); err != nil {
+		t.Fatalf("audit row gone: %v", err)
+	}
+	if orgID != nil || deletedOrg != org.String() {
+		t.Fatalf("org_id=%v deleted_org_id=%q", orgID, deletedOrg)
+	}
+}

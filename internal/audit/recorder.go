@@ -43,6 +43,7 @@ var SeverityMap = map[string]string{
 	"team.members_bulk_added":   "info",
 	"team.members_bulk_removed": "warning",
 	"domain.deleted":            "warning",
+	"domain.released":           "warning",
 	"domain.unassigned":         "warning",
 	"webhook.deleted":           "warning",
 	"apikey.revoked":            "warning",
@@ -117,6 +118,7 @@ var CategoryMap = map[string]string{
 	"domain.created":            "domain",
 	"domain.updated":            "domain",
 	"domain.deleted":            "domain",
+	"domain.released":           "domain",
 	"domain.verified":           "domain",
 	"domain.assigned":           "domain",
 	"domain.unassigned":         "domain",
@@ -187,6 +189,55 @@ func GetCategory(action string) string {
 	return ""
 }
 
+// redactedMetadataKeys lists metadata keys that must never be persisted for
+// an action. Audit logs outlive the data they describe (they are retained
+// long after an inbox and its mail are gone) and are visible to org admins,
+// so message content such as an email's subject stays out of them.
+var redactedMetadataKeys = map[string][]string{
+	"email.received": {"subject"},
+}
+
+// redactMetadata returns metadata without the keys redacted for action. The
+// caller's map is never modified; a copy is made only when a key is dropped.
+func redactMetadata(action string, metadata any) any {
+	keys := redactedMetadataKeys[action]
+	if len(keys) == 0 {
+		return metadata
+	}
+	switch m := metadata.(type) {
+	case map[string]any:
+		return dropKeys(m, keys)
+	case map[string]string:
+		out := make(map[string]any, len(m))
+		for k, v := range m {
+			out[k] = v
+		}
+		return dropKeys(out, keys)
+	}
+	return metadata
+}
+
+func dropKeys(m map[string]any, keys []string) map[string]any {
+	found := false
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return m
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
+}
+
 type Recorder struct {
 	svc *service.AuditService
 }
@@ -204,7 +255,7 @@ func (rec *Recorder) Record(ctx context.Context, orgID uuid.UUID, actorID *uuid.
 	entry := &domain.AuditEntry{
 		OrgID: orgID, ActorID: actorID, Action: action,
 		ResourceType: resourceType, ResourceID: resourceID,
-		Metadata: metadata, IPAddress: ipPtr,
+		Metadata: redactMetadata(action, metadata), IPAddress: ipPtr,
 	}
 	if err := rec.svc.Record(ctx, entry); err != nil {
 		slog.Error("audit record failed", "error", err, "action", action)
@@ -221,7 +272,7 @@ func (rec *Recorder) RecordWithName(ctx context.Context, orgID uuid.UUID, actorI
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
 		ResourceName: resourceName,
-		Metadata:     metadata,
+		Metadata:     redactMetadata(action, metadata),
 		Severity:     GetSeverity(action),
 		Category:     GetCategory(action),
 	}
@@ -266,7 +317,7 @@ func (rec *Recorder) RecordEnhanced(r *http.Request, orgID uuid.UUID, action, re
 		ResourceType:     resourceType,
 		ResourceID:       resourceID,
 		ResourceName:     resourceName,
-		Metadata:         metadata,
+		Metadata:         redactMetadata(action, metadata),
 		IPAddress:        ipPtr,
 		UserAgent:        userAgent,
 		ActorDisplayName: actorDisplayName,
