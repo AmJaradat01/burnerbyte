@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { api, setAccessToken, getAccessToken, setSessionHint, hasSession, ApiError } from "./api";
+import { api, setAccessToken, getAccessToken, setSessionHint, hasSession, ApiError, isCredentialEndpoint, onSessionExpired } from "./api";
 
 type MockResp = { status?: number; ok?: boolean; json?: unknown };
 
@@ -129,5 +129,78 @@ describe("api request / token refresh", () => {
     await api.get("/auth/sessions");
     expect(credentialsOf(fetchMock.mock.calls[0])).toBeUndefined();
     expect(credentialsOf(fetchMock.mock.calls[1])).toBe("include");
+  });
+});
+
+describe("credential endpoints", () => {
+  beforeEach(() => {
+    setAccessToken(null);
+    localStorage.clear();
+    window.history.pushState({}, "", "/login");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("classifies credential-exchange endpoints", () => {
+    for (const p of [
+      "/auth/login",
+      "/auth/login/resolve",
+      "/auth/login/pending-sessions",
+      "/auth/sso/exchange",
+      "/auth/register",
+      "/auth/refresh",
+      "/auth/logout",
+      "/auth/forgot-password",
+      "/auth/reset-password",
+      "/auth/verify-email",
+      "/auth/verify-email/abc123",
+      "/auth/login?x=1",
+    ]) {
+      expect(isCredentialEndpoint(p), p).toBe(true);
+    }
+    for (const p of ["/auth/me", "/auth/sessions", "/auth/me/password", "/auth/loginx", "/inboxes", "/auth/sso-status"]) {
+      expect(isCredentialEndpoint(p), p).toBe(false);
+    }
+  });
+
+  it("surfaces the server message for a wrong password instead of 'session expired'", async () => {
+    // A stale session hint must not turn a failed login into a refresh attempt.
+    setSessionHint(true);
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    const fetchMock = mockFetchSequence([{ status: 401, json: { error: "invalid email or password" } }]);
+
+    await expect(api.post("/auth/login", { email: "a@b.c", password: "nope" })).rejects.toMatchObject({
+      status: 401,
+      message: "invalid email or password",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1); // no /auth/refresh
+    expect(expired).not.toHaveBeenCalled();
+    expect(hasSession()).toBe(true); // session state untouched
+    off();
+  });
+
+  it.each([
+    ["/auth/login/resolve", "invalid or expired pending token"],
+    ["/auth/sso/exchange", "invalid or expired code"],
+    ["/auth/reset-password", "invalid or expired token"],
+    ["/auth/verify-email/tok", "invalid verification token"],
+  ])("does not refresh on 401 from %s", async (path, msg) => {
+    setSessionHint(true);
+    const fetchMock = mockFetchSequence([{ status: 401, json: { error: msg } }]);
+    await expect(api.post(path, {})).rejects.toMatchObject({ status: 401, message: msg });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies session-expired listeners instead of hard-navigating", async () => {
+    window.history.pushState({}, "", "/inboxes");
+    setAccessToken("expired");
+    setSessionHint(true);
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    mockFetchSequence([{ status: 401 }, { status: 401 }]);
+    await expect(api.get("/inboxes")).rejects.toMatchObject({ status: 401, message: "session expired" });
+    expect(expired).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname).toBe("/inboxes"); // routing is the app shell's job
+    off();
   });
 });

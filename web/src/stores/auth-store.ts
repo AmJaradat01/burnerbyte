@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, API_BASE } from "@/lib/api";
+import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, onSessionExpired, API_BASE } from "@/lib/api";
 import { clearClientCaches } from "@/lib/client-cache";
 import type { User, TokenPair, Session } from "@/types";
 
@@ -121,3 +121,11 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 }));
 
+// When a request finds the session dead and the refresh cookie cannot revive
+// it, drop the user. The app shell's route guard notices and sends the
+// visitor to /login (with ?redirect= back to where they were) via the router.
+if (typeof window !== "undefined") {
+  onSessionExpired(() => {
+    if (useAuthStore.getState().user) useAuthStore.setState({ user: null, loading: false });
+  });
+}
