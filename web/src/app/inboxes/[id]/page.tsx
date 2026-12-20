@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useInboxSocket, type SocketStatus } from "@/hooks/use-inbox-socket";
+import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useDebounce } from "@/hooks/use-debounce";
 import { copyToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
@@ -224,28 +225,34 @@ export default function InboxDetailPage() {
     onConnectFailed: () => qc.invalidateQueries({ queryKey: ["inbox", id] }),
   });
 
-  /* Keyboard navigation */
-  useEffect(() => {
-    const emails = emailsData?.data ?? [];
-    const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const idx = emails.findIndex((em) => em.id === selectedEmailId);
-      if (e.key === "j" || e.key === "ArrowDown") {
-        e.preventDefault();
-        const next = idx < emails.length - 1 ? idx + 1 : 0;
-        setSelectedEmailId(emails[next]?.id ?? null);
-      } else if (e.key === "k" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const prev = idx > 0 ? idx - 1 : emails.length - 1;
-        setSelectedEmailId(emails[prev]?.id ?? null);
-      } else if (e.key === "Escape") {
-        setSelectedEmailId(null);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [emailsData?.data, selectedEmailId]);
+  /* Keyboard navigation (j/k or arrows through the list, Escape to close).
+     Shares the global shortcut guards: nothing happens while typing, while a
+     dialog or menu is open, with modifier keys, or when something else has
+     already handled the key — and the key is only claimed (preventDefault)
+     when the selection actually moves, so arrows still scroll otherwise. */
+  const moveSelection = (delta: 1 | -1): boolean => {
+    const list = emailsData?.data ?? [];
+    if (list.length === 0) return false;
+    const idx = list.findIndex((em) => em.id === selectedEmailId);
+    let next: number;
+    if (idx === -1) next = delta === 1 ? 0 : list.length - 1;
+    else next = (idx + delta + list.length) % list.length;
+    if (list[next].id === selectedEmailId) return false;
+    setSelectedEmailId(list[next].id);
+    return true;
+  };
+  const closePreview = (): boolean => {
+    if (!selectedEmailId) return false;
+    setSelectedEmailId(null);
+    return true;
+  };
+  useKeyboardShortcuts({
+    j: () => moveSelection(1),
+    ArrowDown: () => moveSelection(1),
+    k: () => moveSelection(-1),
+    ArrowUp: () => moveSelection(-1),
+    Escape: closePreview,
+  });
 
   const copyAddress = () => {
     if (!inbox) return;
