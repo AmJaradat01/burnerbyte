@@ -29,6 +29,8 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { Organization, OrgSettings, SystemStats } from "@/types";
+import { errorMessage } from "@/lib/errors";
+import { useRouter } from "next/navigation";
 
 export default function SettingsPage() {
   const { currentOrg, fetchOrgs, hasPermission } = useOrgStore();
@@ -74,26 +76,30 @@ export default function SettingsPage() {
   );
 }
 
-function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void }) {
+function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void | Promise<void> }) {
   const [name, setName] = useState(org.name);
   const [logoUrl, setLogoUrl] = useState(org.logo_url ?? "");
   const [settings, setSettings] = useState<OrgSettings>(org.settings || {});
   const [saving, setSaving] = useState(false);
   const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
 
-  // Re-sync local state when org refreshes after save
-  useEffect(() => {
+  // Re-sync local state when the org refreshes (after a save, or another
+  // admin's change). A render-time adjustment keyed on the org version, so
+  // the form never renders one frame of stale values.
+  const orgVersion = `${org.id}|${org.updated_at}`;
+  const [syncedVersion, setSyncedVersion] = useState(orgVersion);
+  if (orgVersion !== syncedVersion) {
+    setSyncedVersion(orgVersion);
     setName(org.name);
     setLogoUrl(org.logo_url ?? "");
     setSettings(org.settings || {});
-  }, [org.id, org.updated_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   const dirty = name !== org.name || logoUrl !== (org.logo_url ?? "") || JSON.stringify(settings) !== JSON.stringify(org.settings || {});
 
   // Autosave with 2-second debounce
   useEffect(() => {
-    if (!dirty) { setAutoSaveStatus("idle"); return; }
-    setAutoSaveStatus("idle");
+    if (!dirty) return;
     const timeout = setTimeout(async () => {
       setAutoSaveStatus("saving");
       try {
@@ -102,8 +108,9 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void }
         onSaved();
         setAutoSaveStatus("saved");
         setTimeout(() => setAutoSaveStatus("idle"), 2000);
-      } catch {
+      } catch (err) {
         setAutoSaveStatus("idle");
+        toast.error(errorMessage(err, "Autosave failed"));
       }
     }, 2000);
     return () => clearTimeout(timeout);
@@ -292,7 +299,8 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void }
   );
 }
 
-function DangerZone({ org, onDeleted }: { org: Organization; onDeleted: () => void }) {
+function DangerZone({ org, onDeleted }: { org: Organization; onDeleted: () => void | Promise<void> }) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState("");
   const [password, setPassword] = useState("");
@@ -312,8 +320,16 @@ function DangerZone({ org, onDeleted }: { org: Organization; onDeleted: () => vo
       await api.del(`/orgs/${org.id}`, { password: isSSO ? "" : password });
       toast.success("Organization deleted");
       setOpen(false);
-      onDeleted();
-      window.location.href = "/";
+      // Refreshing the org list drops the deleted org from the store; the
+      // bootstrap then selects another org (or onboarding when none is left).
+      try {
+        await onDeleted();
+      } catch (refreshErr) {
+        // The org is gone either way; a failed list refresh only means the
+        // switcher catches up on the next load.
+        console.warn("org list refresh after delete failed", refreshErr);
+      }
+      router.push("/");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to delete organization";
       setError(msg);
@@ -552,8 +568,13 @@ function PlatformSettingsCard() {
   });
   const [saving, setSaving] = useState(false);
 
-  // Sync form when data loads or refreshes
-  useEffect(() => { if (data) setForm(data); }, [data]);
+  // Sync the form when data loads or refreshes (render-time adjustment keyed
+  // on the query result, instead of an effect that renders stale values once).
+  const [syncedData, setSyncedData] = useState<typeof data | null>(null);
+  if (data !== syncedData) {
+    setSyncedData(data);
+    if (data) setForm(data);
+  }
 
   const set = <K extends keyof typeof form>(k: K, v: typeof form[K]) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -937,9 +958,12 @@ function MailerConfigSection() {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<SmtpTestResult | null>(null);
 
-  useEffect(() => {
+  // Re-seed the form whenever the saved config (re)loads.
+  const [syncedData, setSyncedData] = useState<typeof data | null>(null);
+  if (data !== syncedData) {
+    setSyncedData(data);
     if (data) setForm({ host: data.host, port: data.port ? String(data.port) : "", username: data.username, password: "", from: data.from, tls: data.tls });
-  }, [data]);
+  }
 
   const save = async () => {
     if (!form) return;
@@ -1060,9 +1084,12 @@ function StorageConfigSection() {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<SmtpTestResult | null>(null);
 
-  useEffect(() => {
+  // Re-seed the form whenever the saved config (re)loads.
+  const [syncedData, setSyncedData] = useState<typeof data | null>(null);
+  if (data !== syncedData) {
+    setSyncedData(data);
     if (data) setForm({ endpoint: data.endpoint, accessKey: data.access_key, secretKey: "", useSSL: data.use_ssl });
-  }, [data]);
+  }
 
   const save = async () => {
     if (!form) return;

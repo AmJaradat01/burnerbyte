@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
+import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
@@ -360,12 +361,25 @@ function AnimatedLocalPart({ alias, fallbackText }: { alias: string; fallbackTex
   );
 }
 
+/** The preset closest to a domain's default TTL, or 1h when it has none. */
+function defaultPresetFor(defaultTtl: string | undefined, presets: typeof ALL_PRESETS): string {
+  if (!defaultTtl) return "1h";
+  const mins = durationToMinutes(defaultTtl);
+  const closest = presets.reduce(
+    (prev, curr) => (Math.abs(curr.mins - mins) < Math.abs(prev.mins - mins) ? curr : prev),
+    ALL_PRESETS[0]
+  );
+  return closest?.value || "1h";
+}
+
 /* ── Quick Create Card ── */
 
 function QuickCreateCard() {
-  const [assignmentId, setAssignmentId] = useState("");
+  const [chosenAssignmentId, setAssignmentId] = useState("");
   const [alias, setAlias] = useState("");
-  const [ttlPreset, setTtlPreset] = useState("");
+  // The user's TTL choice, remembered together with the domain it was made
+  // for; see ttlPreset below.
+  const [ttlChoice, setTtlChoice] = useState<{ key: string; value: string } | null>(null);
   const [customTtl, setCustomTtl] = useState("");
   const [ttlError, setTtlError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -382,23 +396,22 @@ function QuickCreateCard() {
     queryFn: () => api.get<{ data: DomainAssignment[] }>("/my/domains"),
   });
 
-  useEffect(() => {
-    if (assignments?.data?.length && !assignmentId) setAssignmentId(assignments.data[0].id);
-  }, [assignments, assignmentId]);
+  // Until the user picks one, the first assigned domain is selected. Derived
+  // during render, so there is no empty first frame to correct afterwards.
+  const assignmentId = chosenAssignmentId || assignments?.data?.[0]?.id || "";
 
   const selected = assignments?.data?.find((a) => a.id === assignmentId);
   const maxMins = durationToMinutes(selected?.max_ttl);
   const availablePresets = ALL_PRESETS.filter((p) => p.mins <= maxMins);
 
-  useEffect(() => {
-    const defaultTtl = selected?.default_ttl;
-    if (!defaultTtl) { setTtlPreset("1h"); return; }
-    const mins = durationToMinutes(defaultTtl);
-    const closest = availablePresets.reduce((prev, curr) =>
-      Math.abs(curr.mins - mins) < Math.abs(prev.mins - mins) ? curr : prev
-    , ALL_PRESETS[0]);
-    setTtlPreset(closest?.value || "1h");
-  }, [selected?.default_ttl, maxMins]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The TTL defaults to the preset closest to the selected domain's default,
+  // and a choice the user made only applies to the domain (and limits) it
+  // was made for: switching domain falls back to that domain's default.
+  // Derived during render instead of being reset by an effect.
+  const ttlDefaultsKey = `${selected?.id ?? ""}|${selected?.default_ttl ?? ""}|${maxMins}`;
+  const ttlPreset =
+    ttlChoice?.key === ttlDefaultsKey ? ttlChoice.value : defaultPresetFor(selected?.default_ttl, availablePresets);
+  const setTtlPreset = (value: string) => setTtlChoice({ key: ttlDefaultsKey, value });
 
   const ttl = ttlPreset === "custom" ? customTtl : ttlPreset;
 
@@ -414,7 +427,7 @@ function QuickCreateCard() {
 
   const isCustomInvalid = ttlPreset === "custom" && (!!ttlError || !customTtl.trim());
 
-  const create = useCallback(async () => {
+  const create = async () => {
     if (!assignmentId || !ttl) return;
     // Final validation before submit
     if (ttlPreset === "custom") {
@@ -438,23 +451,16 @@ function QuickCreateCard() {
     } finally {
       setCreating(false);
     }
-  }, [assignmentId, ttl, alias, qc, ttlPreset, customTtl, maxMins]);
+  };
 
-  // Keyboard shortcut: 'n' to trigger Generate (only when no input is focused)
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "n" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        if (assignmentId && !creating && !isCustomInvalid && !createdInbox) {
-          create();
-        }
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [assignmentId, creating, isCustomInvalid, createdInbox, create]);
+  // Keyboard shortcut: 'n' to trigger Generate. Uses the shared shortcut
+  // guards (not while typing, not while a dialog or menu is open).
+  useKeyboardShortcuts({
+    n: () => {
+      if (!assignmentId || creating || isCustomInvalid || createdInbox) return false;
+      void create();
+    },
+  });
 
   const copyAddress = () => {
     if (!createdInbox) return;

@@ -46,6 +46,57 @@ export function setAccessToken(token: string | null) {
   _accessToken = token;
 }
 
+/**
+ * Endpoints that exchange credentials rather than use a session. A 401 from
+ * one of these is the server rejecting the credentials in the request (wrong
+ * password, expired reset or verification token, spent SSO code), so the
+ * refresh-and-redirect path must not run for them — that turned a mistyped
+ * password into "session expired". Matching is on the path, with or without
+ * a trailing segment (e.g. /auth/verify-email/{token}).
+ */
+const CREDENTIAL_ENDPOINTS = [
+  "/auth/login",
+  "/auth/login/resolve",
+  "/auth/login/pending-sessions",
+  "/auth/sso/exchange",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/logout",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/verify-email",
+];
+
+export function isCredentialEndpoint(path: string): boolean {
+  const p = path.split(/[?#]/, 1)[0].replace(/\/+$/, "");
+  return CREDENTIAL_ENDPOINTS.some((e) => p === e || p.startsWith(`${e}/`));
+}
+
+type SessionExpiredListener = () => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+
+/**
+ * Subscribe to "the session is gone and could not be refreshed". Returns an
+ * unsubscribe function. The auth store uses this to clear the signed-in user;
+ * routing is then handled by the app shell's guard.
+ */
+export function onSessionExpired(listener: SessionExpiredListener): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+function notifySessionExpired() {
+  for (const l of sessionExpiredListeners) {
+    try {
+      l();
+    } catch (err) {
+      console.error("session-expired listener failed", err);
+    }
+  }
+}
+
 interface RequestOptions extends RequestInit {
   params?: Record<string, string>;
   // Internal: set on the retried request after a token refresh so a dead
@@ -83,22 +134,27 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     ...(withCredentials ? { credentials: "include" as const } : {}),
   });
 
-  // Attempt a refresh on any 401 — including the page-reload bootstrap, where
-  // there is no in-memory token yet but the refresh cookie persists.
-  // tryRefresh() returns false when no session plausibly exists, so this
-  // can't loop; _retry caps it at a single retry.
-  if (res.status === 401 && !_retry) {
+  // Attempt a refresh on a 401 from a regular endpoint — including the
+  // page-reload bootstrap, where there is no in-memory token yet but the
+  // refresh cookie persists. tryRefresh() returns false when no session
+  // plausibly exists, so this can't loop; _retry caps it at a single retry.
+  //
+  // Credential endpoints are excluded: a 401 from /auth/login means "wrong
+  // password", not "your session expired", and must reach the form with the
+  // server's own message instead of wiping the session and redirecting.
+  if (res.status === 401 && !_retry && !isCredentialEndpoint(path)) {
     const refreshed = await tryRefresh();
     if (refreshed) return request<T>(path, { ...opts, _retry: true });
     if (typeof window !== "undefined") {
       clearSessionState();
-      const publicPrefixes = ["/login", "/register", "/invite", "/setup", "/onboarding", "/verify-email", "/forgot-password", "/reset-password"];
-      const isPublic = publicPrefixes.some((p) => window.location.pathname.startsWith(p));
-      if (!isPublic) {
-        window.location.href = "/login";
-      }
+      // Navigation is not this module's job: the auth store subscribes and
+      // drops the user, and the app shell's route guard then sends the
+      // visitor to /login with the router (keeping the page they were on as
+      // ?redirect=). Public pages simply stay where they are.
+      notifySessionExpired();
     }
-    throw new ApiError("session expired", 401);
+    const body = await res.json().catch(() => null);
+    throw new ApiError("session expired", 401, body ?? undefined);
   }
 
   if (!res.ok) {

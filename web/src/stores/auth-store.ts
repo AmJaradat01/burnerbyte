@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, API_BASE } from "@/lib/api";
+import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, onSessionExpired, API_BASE } from "@/lib/api";
+import { clearClientCaches } from "@/lib/client-cache";
+import { safeRedirect } from "@/lib/safe-redirect";
 import type { User, TokenPair, Session } from "@/types";
 
 export interface SessionConflictState {
@@ -20,7 +22,9 @@ interface AuthState {
   sessionConflict: SessionConflictState | null;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<void>;
-  logout: () => Promise<void>;
+  /** Signs out and reloads at /login, or at `redirectTo` (an in-app path,
+   *  validated with safeRedirect). */
+  logout: (opts?: { redirectTo?: string }) => Promise<void>;
   fetchMe: () => Promise<void>;
   clearSessionConflict: () => void;
 }
@@ -61,7 +65,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ user: res.user, loading: false });
   },
 
-  logout: async () => {
+  logout: async (opts) => {
     // POST /auth/logout revokes this device's session chain via the httpOnly
     // cookie and expires it server-side (scripts can't clear the cookie). It
     // needs no access token, so sign-out works even with a long-dead session.
@@ -85,8 +89,18 @@ export const useAuthStore = create<AuthState>((set) => ({
     setAccessToken(null);
     localStorage.removeItem("refresh_token");
     setSessionHint(false);
+    // Nothing cached while this user was signed in may survive for the next
+    // person on a shared browser.
+    await clearClientCaches();
     set({ user: null });
-    window.location.href = "/login";
+    // A full page load is intentional here, not an oversight: it is the only
+    // way to discard every piece of in-memory state at once (React Query
+    // cache, Zustand stores, open WebSockets) without each one needing its
+    // own reset path. replace() rather than assign() so Back cannot return to
+    // an authenticated page. The destination is built as an absolute URL on
+    // this origin.
+    const target = opts?.redirectTo ? safeRedirect(opts.redirectTo) : "/login";
+    window.location.replace(new URL(target, window.location.origin).href);
   },
 
   fetchMe: async () => {
@@ -110,3 +124,12 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ sessionConflict: null });
   },
 }));
+
+// When a request finds the session dead and the refresh cookie cannot revive
+// it, drop the user. The app shell's route guard notices and sends the
+// visitor to /login (with ?redirect= back to where they were) via the router.
+if (typeof window !== "undefined") {
+  onSessionExpired(() => {
+    if (useAuthStore.getState().user) useAuthStore.setState({ user: null, loading: false });
+  });
+}

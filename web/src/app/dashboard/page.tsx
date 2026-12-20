@@ -76,8 +76,12 @@ interface Insights {
 export default function DashboardPage() {
   const org = useOrgStore((s) => s.currentOrg);
   const user = useAuthStore((s) => s.user);
-  const { hasPermission } = useOrgStore();
-  const isAdmin = hasPermission("org.analytics.view") || user?.is_system_admin;
+  const permissions = useOrgStore((s) => s.permissions);
+  const roleLoaded = useOrgStore((s) => s.roleLoaded);
+  const isAdmin = permissions.includes("org.analytics.view") || !!user?.is_system_admin;
+  // Until the role is loaded an empty permission list means "unknown", not
+  // "denied" — redirecting then bounced org admins off a hard-loaded page.
+  const accessKnown = roleLoaded || !!user?.is_system_admin;
   const router = useRouter();
 
   // Computed once on mount so render stays pure (the hour does not change mid-session).
@@ -91,11 +95,11 @@ export default function DashboardPage() {
   // Non-admin users are redirected to the home page (/) which has the
   // QuickCreate + inbox list — the dashboard is admin-only.
   useEffect(() => {
-    if (!isAdmin) router.replace("/");
-  }, [isAdmin, router]);
+    if (accessKnown && !isAdmin) router.replace("/");
+  }, [accessKnown, isAdmin, router]);
 
   if (!org) return <NoOrgState />;
-  if (!isAdmin) return null;
+  if (!accessKnown || !isAdmin) return null;
 
   return <AdminDashboard org={org} user={user} greeting={greeting} />;
 }
@@ -202,10 +206,11 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
   const totalSenderEmails = topSenders?.reduce((s, d) => s + d.count, 0) ?? 0;
 
   // Peak hour from insights
+  const peakHours = insights?.peak_hours;
   const peakHour = useMemo(() => {
-    if (!insights?.peak_hours?.length) return null;
-    return insights.peak_hours.reduce((max, h) => h.count > max.count ? h : max, insights.peak_hours[0]);
-  }, [insights?.peak_hours]);
+    if (!peakHours?.length) return null;
+    return peakHours.reduce((max, h) => (h.count > max.count ? h : max), peakHours[0]);
+  }, [peakHours]);
 
   if (isError) return <ErrorState message="Failed to load dashboard" onRetry={() => refetch()} />;
 

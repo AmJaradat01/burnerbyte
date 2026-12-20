@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useInboxSocket, type SocketStatus } from "@/hooks/use-inbox-socket";
+import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 import { useDebounce } from "@/hooks/use-debounce";
 import { copyToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { EmailSummary, Email, Inbox, PaginatedResponse } from "@/types";
+import { errorMessage } from "@/lib/errors";
 
 /* ── Countdown ──
    Renders the time remaining as monospace text. Color promotes to destructive
@@ -90,6 +92,19 @@ function SocketIndicator({ status }: { status: SocketStatus }) {
       >
         <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" aria-hidden="true" />
         <Wifi className="h-3 w-3 opacity-60" aria-hidden="true" />
+      </span>
+    );
+  }
+  if (status === "closed") {
+    return (
+      <span
+        className="flex items-center gap-1 text-xs text-muted-foreground"
+        title="Live updates unavailable — reload the page to try again"
+        role="status"
+        aria-label="Live updates unavailable"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-destructive/70" aria-hidden="true" />
+        <WifiOff className="h-3 w-3 opacity-60" aria-hidden="true" />
       </span>
     );
   }
@@ -165,6 +180,7 @@ export default function InboxDetailPage() {
       qc.invalidateQueries({ queryKey: ["emails", id] });
       qc.invalidateQueries({ queryKey: ["email", selectedEmailId] });
     },
+    onError: (err) => toast.error(errorMessage(err, "Failed to update email")),
   });
 
   const deleteEmail = useMutation({
@@ -200,30 +216,43 @@ export default function InboxDetailPage() {
     toast.success("New email received");
   }, [qc, id]);
 
-  const socketStatus = useInboxSocket(id, onNewEmail);
+  // Only listen while the inbox is known to be live. A refused handshake
+  // usually means it was deleted or expired since it loaded: re-check it, and
+  // the inboxError / is_active handling above takes the reader away and
+  // disables the socket instead of it retrying forever.
+  const socketStatus = useInboxSocket(id, onNewEmail, {
+    enabled: !!inbox?.is_active && !inboxError,
+    onConnectFailed: () => qc.invalidateQueries({ queryKey: ["inbox", id] }),
+  });
 
-  /* Keyboard navigation */
-  useEffect(() => {
-    const emails = emailsData?.data ?? [];
-    const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      const idx = emails.findIndex((em) => em.id === selectedEmailId);
-      if (e.key === "j" || e.key === "ArrowDown") {
-        e.preventDefault();
-        const next = idx < emails.length - 1 ? idx + 1 : 0;
-        setSelectedEmailId(emails[next]?.id ?? null);
-      } else if (e.key === "k" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const prev = idx > 0 ? idx - 1 : emails.length - 1;
-        setSelectedEmailId(emails[prev]?.id ?? null);
-      } else if (e.key === "Escape") {
-        setSelectedEmailId(null);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [emailsData?.data, selectedEmailId]);
+  /* Keyboard navigation (j/k or arrows through the list, Escape to close).
+     Shares the global shortcut guards: nothing happens while typing, while a
+     dialog or menu is open, with modifier keys, or when something else has
+     already handled the key — and the key is only claimed (preventDefault)
+     when the selection actually moves, so arrows still scroll otherwise. */
+  const moveSelection = (delta: 1 | -1): boolean => {
+    const list = emailsData?.data ?? [];
+    if (list.length === 0) return false;
+    const idx = list.findIndex((em) => em.id === selectedEmailId);
+    let next: number;
+    if (idx === -1) next = delta === 1 ? 0 : list.length - 1;
+    else next = (idx + delta + list.length) % list.length;
+    if (list[next].id === selectedEmailId) return false;
+    setSelectedEmailId(list[next].id);
+    return true;
+  };
+  const closePreview = (): boolean => {
+    if (!selectedEmailId) return false;
+    setSelectedEmailId(null);
+    return true;
+  };
+  useKeyboardShortcuts({
+    j: () => moveSelection(1),
+    ArrowDown: () => moveSelection(1),
+    k: () => moveSelection(-1),
+    ArrowUp: () => moveSelection(-1),
+    Escape: closePreview,
+  });
 
   const copyAddress = () => {
     if (!inbox) return;

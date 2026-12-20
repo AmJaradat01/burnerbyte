@@ -18,6 +18,7 @@ import { KeyRound, Link2, Monitor, Save, Shield, Trash2, Unlink } from "lucide-r
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDateFormat } from "@/hooks/use-date-format";
 import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
+import { ssoStartUrl } from "@/lib/sso";
 
 export default function ProfilePage() {
   const { user, fetchMe } = useAuthStore();
@@ -140,8 +141,9 @@ function ProfileForm({ user, onSaved }: { user: NonNullable<ReturnType<typeof us
     try {
       await api.patch("/auth/me", { display_name: displayName.trim() });
       toast.success("Profile updated");
-      // Refresh user data — non-critical, don't block on failure
-      onSaved().catch(() => {});
+      // Refresh user data. The save itself succeeded, so a failed refresh is
+      // not an error for the user — but it should not vanish silently either.
+      onSaved().catch((err) => console.warn("profile refresh after save failed", err));
     } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setSaving(false); }
   };
@@ -232,19 +234,27 @@ const TIMEZONES = [
 function DateTimeCard() {
   const { settings } = useDateFormat();
   const qc = useQueryClient();
-  const [tz, setTz] = useState(""); const [dateFmt, setDateFmt] = useState(""); const [timeFmt, setTimeFmt] = useState("");
+  // Unsaved edits only; anything not edited shows the server value, so
+  // server updates flow through without an effect copying them into state.
+  const [draft, setDraft] = useState<{ tz?: string; dateFmt?: string; timeFmt?: string }>({});
+  const tz = draft.tz ?? settings?.timezone ?? "";
+  const dateFmt = draft.dateFmt ?? settings?.date_format ?? "";
+  const timeFmt = draft.timeFmt ?? settings?.time_format ?? "";
+  const setTz = (v: string) => setDraft((d) => ({ ...d, tz: v }));
+  const setDateFmt = (v: string) => setDraft((d) => ({ ...d, dateFmt: v }));
+  const setTimeFmt = (v: string) => setDraft((d) => ({ ...d, timeFmt: v }));
   const [saving, setSaving] = useState(false);
-
-  // Sync local state when server settings load/change
-  useEffect(() => {
-    if (settings) { setTz(settings.timezone); setDateFmt(settings.date_format); setTimeFmt(settings.time_format); }
-  }, [settings?.timezone, settings?.date_format, settings?.time_format]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = settings && (tz !== settings.timezone || dateFmt !== settings.date_format || timeFmt !== settings.time_format);
 
   const save = async () => {
     setSaving(true);
-    try { await api.patch("/auth/me", { timezone: tz, date_format: dateFmt, time_format: timeFmt }); qc.invalidateQueries({ queryKey: ["datetime-settings"] }); toast.success("Preferences saved"); }
+    try {
+      await api.patch("/auth/me", { timezone: tz, date_format: dateFmt, time_format: timeFmt });
+      await qc.invalidateQueries({ queryKey: ["datetime-settings"] });
+      setDraft({});
+      toast.success("Preferences saved");
+    }
     catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setSaving(false); }
   };
@@ -355,7 +365,7 @@ function ConnectedAccountsCard() {
                   </div>
                   <p className="text-sm text-muted-foreground">{p.label}</p>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => { window.location.href = `${API_BASE}/auth/sso/${p.name}?intent=link`; }}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
+                <Button variant="outline" size="sm" onClick={() => window.location.assign(ssoStartUrl(API_BASE, p.name, "link"))}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
               </div>
             ))}
           </>

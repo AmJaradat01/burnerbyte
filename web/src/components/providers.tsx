@@ -6,7 +6,7 @@ import { useState, useEffect, type ReactNode } from "react";
 import { useAuthStore } from "@/stores/auth-store";
 import { Toaster } from "@/components/ui/sonner";
 
-export function Providers({ children }: { children: ReactNode }) {
+export function Providers({ children, nonce }: { children: ReactNode; nonce?: string }) {
   const [queryClient] = useState(() => new QueryClient({
     defaultOptions: { queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: true } },
   }));
@@ -21,7 +21,7 @@ export function Providers({ children }: { children: ReactNode }) {
   if (!mounted) return null;
 
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" forcedTheme="light" disableTransitionOnChange>
+    <ThemeProvider nonce={nonce} attribute="class" defaultTheme="light" forcedTheme="light" disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         {children}
         <Toaster richColors position="top-right" />

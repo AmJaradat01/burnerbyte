@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { AlertTriangle, CheckCircle2, Loader2, Users, XCircle } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { ProviderIcon } from "@/components/provider-icon";
+import { ssoStartUrl } from "@/lib/sso";
 
 interface InviteTeamAssignment {
   team_id: string;
@@ -38,6 +39,13 @@ interface SSOStatus { enabled: boolean; allow_registration: boolean; enforce_sso
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
 const REDIRECT_DELAY_MS = 3000;
 
+function describePreviewError(err: unknown): string {
+  const msg = (err instanceof Error ? err.message : "").toLowerCase();
+  if (msg.includes("expired")) return "This invite has expired. Please ask the admin to send a new one.";
+  if (msg.includes("accepted")) return "This invite has already been accepted.";
+  return "This invite link is invalid or has expired.";
+}
+
 /** Check if a given auth method is allowed by the invite's allowed_auth list */
 function isAuthAllowed(allowedAuth: string[] | undefined, method: string): boolean {
   if (!allowedAuth || allowedAuth.length === 0) return true;
@@ -56,8 +64,12 @@ export default function InvitePage() {
   const logout = useAuthStore((s) => s.logout);
   const { fetchOrgs } = useOrgStore();
 
-  const [status, setStatus] = useState<"loading" | "auth" | "accepting" | "accepted" | "mismatch" | "error">("loading");
-  const [errorMsg, setErrorMsg] = useState("");
+  // Outcome of accepting the invite. Everything before that (loading, the
+  // sign-in form, preview errors) is derived from the queries during render
+  // rather than mirrored into state by effects.
+  const [outcome, setOutcome] = useState<
+    { kind: "accepted" } | { kind: "mismatch" } | { kind: "error"; message: string } | null
+  >(null);
   const [mode, setMode] = useState<"login" | "register">("register");
   const acceptingRef = useRef(false);
 
@@ -69,7 +81,7 @@ export default function InvitePage() {
   // Fetch invite preview (public, no auth needed)
   const { data: preview, error: previewError, isLoading: previewLoading } = useQuery({
     queryKey: ["invite-preview", token],
-    queryFn: () => api.get<InvitePreview>(`/invites/${token}/preview`),
+    queryFn: () => api.get<InvitePreview>(`/invites/${encodeURIComponent(token ?? "")}/preview`),
     enabled: !!token,
     retry: false,
   });
@@ -80,59 +92,52 @@ export default function InvitePage() {
     staleTime: 60000,
   });
 
-  // Handle preview errors (expired, already accepted, invalid token)
-  useEffect(() => {
-    if (previewError) {
-      setStatus("error");
-      const msg = previewError instanceof Error ? previewError.message : "Unknown error";
-      if (msg.toLowerCase().includes("expired")) {
-        setErrorMsg("This invite has expired. Please ask the admin to send a new one.");
-      } else if (msg.toLowerCase().includes("accepted")) {
-        setErrorMsg("This invite has already been accepted.");
-      } else {
-        setErrorMsg("This invite link is invalid or has expired.");
-      }
-    }
-  }, [previewError]);
-
-  // Determine state when auth resolves
-  useEffect(() => {
-    if (authLoading || previewLoading) return;
-    if (!token) { setStatus("error"); setErrorMsg("No invite token found."); return; }
-    if (previewError) return; // handled above
-    if (user && preview && !acceptingRef.current) {
-      acceptingRef.current = true;
-      setStatus("accepting");
-      acceptInvite();
-      return;
-    }
-    if (!user && preview) { setStatus("auth"); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, previewLoading, user, token, preview, previewError]);
-
-  const acceptInvite = async () => {
+  const acceptInvite = useCallback(async () => {
     try {
-      await api.post(`/invites/${token}/accept`);
+      await api.post(`/invites/${encodeURIComponent(token ?? "")}/accept`);
       // Refresh orgs so the new membership is reflected in the sidebar
       await fetchOrgs();
-      setStatus("accepted");
+      setOutcome({ kind: "accepted" });
       toast.success("Welcome to the organization!");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to accept invite";
-      if (msg.toLowerCase().includes("email mismatch") || msg.toLowerCase().includes("different email")) {
-        setStatus("mismatch");
-        return;
-      }
-      setStatus("error");
-      if (msg.toLowerCase().includes("expired")) {
-        setErrorMsg("This invite has expired.");
-      } else if (msg.toLowerCase().includes("not found")) {
-        setErrorMsg("This invite is no longer valid.");
+      const lower = msg.toLowerCase();
+      if (lower.includes("email mismatch") || lower.includes("different email")) {
+        setOutcome({ kind: "mismatch" });
+      } else if (lower.includes("expired")) {
+        setOutcome({ kind: "error", message: "This invite has expired." });
+      } else if (lower.includes("not found")) {
+        setOutcome({ kind: "error", message: "This invite is no longer valid." });
       } else {
-        setErrorMsg(msg);
+        setOutcome({ kind: "error", message: msg });
       }
     }
-  };
+  }, [token, fetchOrgs]);
+
+  // Signed in with a valid preview: accept automatically, once.
+  const readyToAccept = !authLoading && !!token && !!user && !!preview && !previewError;
+  useEffect(() => {
+    if (!readyToAccept || acceptingRef.current) return;
+    acceptingRef.current = true;
+    void acceptInvite();
+  }, [readyToAccept, acceptInvite]);
+
+  let status: "loading" | "auth" | "accepting" | "accepted" | "mismatch" | "error";
+  let errorMsg = "";
+  if (outcome) {
+    status = outcome.kind;
+    if (outcome.kind === "error") errorMsg = outcome.message;
+  } else if (!token) {
+    status = "error";
+    errorMsg = "No invite token found.";
+  } else if (previewError) {
+    status = "error";
+    errorMsg = describePreviewError(previewError);
+  } else if (authLoading || previewLoading || !preview) {
+    status = "loading";
+  } else {
+    status = user ? "accepting" : "auth";
+  }
 
   // Auto-redirect to dashboard after acceptance
   useEffect(() => {
@@ -183,7 +188,7 @@ export default function InvitePage() {
   const handleSSO = (providerName: string) => {
     // Store token in sessionStorage so we can accept after SSO callback
     if (token) sessionStorage.setItem("pending_invite_token", token);
-    window.location.href = `${API_BASE}/auth/sso/${providerName}`;
+    window.location.assign(ssoStartUrl(API_BASE, providerName));
   };
 
   // Check for pending invite after SSO callback
@@ -192,10 +197,10 @@ export default function InvitePage() {
       const pending = sessionStorage.getItem("pending_invite_token");
       if (pending) {
         sessionStorage.removeItem("pending_invite_token");
-        window.location.href = `/invite?token=${pending}`;
+        router.replace(`/invite?token=${encodeURIComponent(pending)}`);
       }
     }
-  }, [user, token]);
+  }, [user, token, router]);
 
   // Team assignments from preview
   const teamAssignments = preview?.team_assignments ?? [];
@@ -225,11 +230,10 @@ export default function InvitePage() {
 
   // Email mismatch — logged in as wrong account
   if (status === "mismatch") {
-    const handleLogoutAndRetry = async () => {
-      await logout();
-      acceptingRef.current = false;
-      setStatus("auth");
-    };
+    // Sign out, then come straight back to this invite to sign in with the
+    // invited address (logout ends with a full page load).
+    const handleLogoutAndRetry = () =>
+      logout({ redirectTo: `/invite?token=${encodeURIComponent(token ?? "")}` });
     return (
       <CenteredCard>
         <CardHeader className="text-center">

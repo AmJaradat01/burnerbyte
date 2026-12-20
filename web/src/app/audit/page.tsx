@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback } from "react";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
 import { useOrgStore } from "@/stores/org-store";
@@ -148,7 +148,10 @@ export default function AuditPage() {
   const [exporting, setExporting] = useState(false);
   // System admins can switch between this org's audit and platform-level events
   // (registration, login, password reset, session revocation) that have no org.
-  const [scope, setScope] = useState<"org" | "platform">("org");
+  const [selectedScope, setScope] = useState<"org" | "platform">("org");
+  // A system admin with no organization can only view platform-scope events,
+  // so the scope is derived rather than corrected in an effect afterwards.
+  const scope: "org" | "platform" = currentOrg ? selectedScope : "platform";
 
   const params: Record<string, string> = { page: String(page), per_page: "50" };
   if (action) params.action = action;
@@ -164,11 +167,6 @@ export default function AuditPage() {
     queryFn: () => api.get<PaginatedResponse<AuditEntry>>(auditPath, params),
     enabled: scope === "platform" || !!currentOrg,
   });
-
-  // A system admin with no organization can only view platform-scope events.
-  useEffect(() => {
-    if (!currentOrg) setScope("platform");
-  }, [currentOrg]);
 
   const clearFilters = () => { setAction(""); setActorEmail(""); setResource(""); setResourceName(""); setDateFrom(""); setDateTo(""); setPage(1); };
   const hasFilters = action || actorEmail || resource || resourceName || dateFrom || dateTo;

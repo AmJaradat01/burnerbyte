@@ -67,7 +67,7 @@ export default function LoginPage() {
           const pendingInvite = sessionStorage.getItem("pending_invite_token");
           if (pendingInvite) {
             sessionStorage.removeItem("pending_invite_token");
-            fetchMe().then(() => router.replace(`/invite?token=${pendingInvite}`));
+            fetchMe().then(() => router.replace(`/invite?token=${encodeURIComponent(pendingInvite)}`));
             return;
           }
           const redirect = safeRedirect(searchParams.get("redirect"));
