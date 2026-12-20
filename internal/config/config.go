@@ -171,6 +171,48 @@ type SMTPConfig struct {
 	Workers   int    `mapstructure:"workers"`
 	TLSCert   string `mapstructure:"tls_cert"`
 	TLSKey    string `mapstructure:"tls_key"`
+
+	// Connection limits.
+	MaxConnections      int           `mapstructure:"max_connections"`        // concurrent sessions, all clients
+	MaxConnectionsPerIP int           `mapstructure:"max_connections_per_ip"` // concurrent sessions per client IP
+	IdleTimeout         time.Duration `mapstructure:"idle_timeout"`           // max wait for the next command
+	DataTimeout         time.Duration `mapstructure:"data_timeout"`           // max duration of one DATA transfer
+	SessionTimeout      time.Duration `mapstructure:"session_timeout"`        // max lifetime of a connection
+	MaxCommands         int           `mapstructure:"max_commands"`           // commands per session
+	MaxRecipients       int           `mapstructure:"max_recipients"`         // RCPT TO per message
+
+	// Protocol limits.
+	MaxCommandLine int    `mapstructure:"max_command_line"` // bytes incl. CRLF (RFC 5321 says 512; lenient)
+	MaxDataLine    int    `mapstructure:"max_data_line"`    // bytes incl. CRLF (RFC 5321 says 1000; lenient)
+	BareLFPolicy   string `mapstructure:"bare_lf_policy"`   // "normalize" (default) or "reject"
+
+	// MIME limits, enforced by a linear pre-scan before the message is
+	// accepted, and a time budget for the full parse.
+	MaxMIMEDepth int           `mapstructure:"max_mime_depth"`
+	MaxMIMEParts int           `mapstructure:"max_mime_parts"`
+	ParseTimeout time.Duration `mapstructure:"parse_timeout"`
+	ParseWorkers int           `mapstructure:"parse_workers"` // 0 = number of CPUs
+
+	// QueueMaxBytes bounds the total size of accepted messages waiting to be
+	// processed; beyond it new messages get 451 (try later).
+	QueueMaxBytes int64 `mapstructure:"queue_max_bytes"`
+
+	// Per-inbox storage limits, checked at RCPT and DATA and again at store.
+	MaxEmailsPerInbox int   `mapstructure:"max_emails_per_inbox"`
+	MaxInboxBytes     int64 `mapstructure:"max_inbox_bytes"`
+
+	// Durable spool: messages are written here (fsynced) before 250 is sent
+	// and removed once stored, so an accepted message survives a crash or a
+	// database outage. Retried every SpoolRetryInterval, given up (moved to
+	// <spool_dir>/failed) after SpoolMaxAge.
+	SpoolDir           string        `mapstructure:"spool_dir"`
+	SpoolRetryInterval time.Duration `mapstructure:"spool_retry_interval"`
+	SpoolMaxAge        time.Duration `mapstructure:"spool_max_age"`
+
+	// SPF TXT lookups used in spam scoring.
+	SPFTimeout   time.Duration `mapstructure:"spf_timeout"`
+	SPFCacheSize int           `mapstructure:"spf_cache_size"`
+	SPFCacheTTL  time.Duration `mapstructure:"spf_cache_ttl"`
 }
 
 type MailerConfig struct {
@@ -180,6 +222,11 @@ type MailerConfig struct {
 	Password string `mapstructure:"password"`
 	From     string `mapstructure:"from"`
 	TLS      bool   `mapstructure:"tls"`
+	// DialTimeout bounds the TCP connect to the relay; SendTimeout bounds the
+	// whole transaction (connect, TLS, SMTP dialogue, DATA). Zero means the
+	// mailer's built-in defaults (10s / 30s).
+	DialTimeout time.Duration `mapstructure:"dial_timeout" json:"dial_timeout,omitempty"`
+	SendTimeout time.Duration `mapstructure:"send_timeout" json:"send_timeout,omitempty"`
 }
 
 type SSOConfig struct {
@@ -243,20 +290,23 @@ type PasswordConfig struct {
 }
 
 type DefaultsConfig struct {
-	AttachmentsEnabled   bool          `mapstructure:"attachments_enabled"`
-	AllowRegistration    bool          `mapstructure:"allow_registration"`
-	DefaultInboxTTL      time.Duration `mapstructure:"default_inbox_ttl"`
-	MaxInboxTTL          time.Duration `mapstructure:"max_inbox_ttl"`
-	MaxAttachmentSizeMB  int           `mapstructure:"max_attachment_size_mb"`
-	MaxDomains           int           `mapstructure:"max_domains"`
-	MaxTeams             int           `mapstructure:"max_teams"`
-	MaxInboxesPerDomain  int           `mapstructure:"max_inboxes_per_domain"`
-	EnforceSSO           bool          `mapstructure:"enforce_sso"`
-	PasswordResetTTL     time.Duration `mapstructure:"password_reset_ttl"`
-	InviteExpiryTTL      time.Duration `mapstructure:"invite_expiry_ttl"`
-	PresignedURLTTL      time.Duration `mapstructure:"presigned_url_ttl"`
-	WebhookTimeout       time.Duration `mapstructure:"webhook_timeout"`
-	WebhookMaxRetries    int           `mapstructure:"webhook_max_retries"`
+	AttachmentsEnabled  bool          `mapstructure:"attachments_enabled"`
+	AllowRegistration   bool          `mapstructure:"allow_registration"`
+	DefaultInboxTTL     time.Duration `mapstructure:"default_inbox_ttl"`
+	MaxInboxTTL         time.Duration `mapstructure:"max_inbox_ttl"`
+	MaxAttachmentSizeMB int           `mapstructure:"max_attachment_size_mb"`
+	MaxDomains          int           `mapstructure:"max_domains"`
+	MaxTeams            int           `mapstructure:"max_teams"`
+	MaxInboxesPerDomain int           `mapstructure:"max_inboxes_per_domain"`
+	EnforceSSO          bool          `mapstructure:"enforce_sso"`
+	PasswordResetTTL    time.Duration `mapstructure:"password_reset_ttl"`
+	InviteExpiryTTL     time.Duration `mapstructure:"invite_expiry_ttl"`
+	PresignedURLTTL     time.Duration `mapstructure:"presigned_url_ttl"`
+	WebhookTimeout      time.Duration `mapstructure:"webhook_timeout"`
+	WebhookMaxRetries   int           `mapstructure:"webhook_max_retries"`
+	// WebhookDisableAfter deactivates a webhook after this many consecutive
+	// deliveries that exhausted every retry (0 = never auto-disable).
+	WebhookDisableAfter  int           `mapstructure:"webhook_disable_after"`
 	AnalyticsCacheTTL    time.Duration `mapstructure:"analytics_cache_ttl"`
 	AnalyticsDefaultDays int           `mapstructure:"analytics_default_days"`
 	Timezone             string        `mapstructure:"timezone"`
@@ -332,6 +382,23 @@ type WorkersConfig struct {
 	// and which holds no assignments or inboxes, is released after this long
 	// so the name can be claimed by an organization that can prove ownership.
 	UnverifiedDomainTTL time.Duration `mapstructure:"unverified_domain_ttl"`
+	// DNSDowngradeThreshold is how many consecutive negative DNS checks
+	// (record missing, not matching, or NXDOMAIN) the background recheck
+	// needs before it downgrades a verified record. Transient failures
+	// (timeouts, SERVFAIL) never count. 1 disables the hysteresis.
+	DNSDowngradeThreshold int `mapstructure:"dns_downgrade_threshold"`
+	// DNSLookupTimeout bounds each individual MX/TXT lookup.
+	DNSLookupTimeout time.Duration `mapstructure:"dns_lookup_timeout"`
+
+	// StorageDeletionInterval is how often the storage_deletion job drains
+	// storage_deletion_queue (objects of deleted attachments).
+	StorageDeletionInterval time.Duration `mapstructure:"storage_deletion_interval"`
+	// StorageOrphanSweepInterval is how often the orphan sweeper scans a
+	// bounded slice of object storage for objects with no attachment row.
+	StorageOrphanSweepInterval time.Duration `mapstructure:"storage_orphan_sweep_interval"`
+	// StorageOrphanMinAge: objects younger than this are never treated as
+	// orphans (an upload precedes its row insert by a moment).
+	StorageOrphanMinAge time.Duration `mapstructure:"storage_orphan_min_age"`
 }
 
 func Load() (*Config, error) {
@@ -400,6 +467,29 @@ func Load() (*Config, error) {
 	v.SetDefault("smtp.workers", 4)
 	v.SetDefault("smtp.tls_cert", "")
 	v.SetDefault("smtp.tls_key", "")
+	v.SetDefault("smtp.max_connections", 100)
+	v.SetDefault("smtp.max_connections_per_ip", 10)
+	v.SetDefault("smtp.idle_timeout", "5m")
+	v.SetDefault("smtp.data_timeout", "10m")
+	v.SetDefault("smtp.session_timeout", "30m")
+	v.SetDefault("smtp.max_commands", 1000)
+	v.SetDefault("smtp.max_recipients", 100)
+	v.SetDefault("smtp.max_command_line", 4096)
+	v.SetDefault("smtp.max_data_line", 4096)
+	v.SetDefault("smtp.bare_lf_policy", "normalize")
+	v.SetDefault("smtp.max_mime_depth", 10)
+	v.SetDefault("smtp.max_mime_parts", 500)
+	v.SetDefault("smtp.parse_timeout", "10s")
+	v.SetDefault("smtp.parse_workers", 0)
+	v.SetDefault("smtp.queue_max_bytes", 268435456) // 256 MB
+	v.SetDefault("smtp.max_emails_per_inbox", 1000)
+	v.SetDefault("smtp.max_inbox_bytes", 104857600) // 100 MB
+	v.SetDefault("smtp.spool_dir", "./data/spool")
+	v.SetDefault("smtp.spool_retry_interval", "1m")
+	v.SetDefault("smtp.spool_max_age", "72h")
+	v.SetDefault("smtp.spf_timeout", "2s")
+	v.SetDefault("smtp.spf_cache_size", 10000)
+	v.SetDefault("smtp.spf_cache_ttl", "10m")
 
 	// Object storage (MinIO / S3-compatible). Registered purely so BB_MINIO_*
 	// overrides are honoured: viper's AutomaticEnv ignores any BB_* value whose
@@ -425,6 +515,8 @@ func Load() (*Config, error) {
 	v.SetDefault("mailer.password", "")
 	v.SetDefault("mailer.from", "")
 	v.SetDefault("mailer.tls", true)
+	v.SetDefault("mailer.dial_timeout", "10s")
+	v.SetDefault("mailer.send_timeout", "30s")
 
 	// SSO/OIDC. Same reason as the mailer: the admin UI is the normal way to set
 	// these (they persist to system_config and are overlaid at boot), but the
@@ -496,6 +588,7 @@ func Load() (*Config, error) {
 	// registering them changes no behaviour — it only makes the documented
 	// BB_DEFAULTS_* overrides take effect at all.
 	v.SetDefault("defaults.webhook_max_retries", 3)
+	v.SetDefault("defaults.webhook_disable_after", 20)
 	v.SetDefault("defaults.analytics_default_days", 30)
 	v.SetDefault("defaults.timezone", "UTC")
 	v.SetDefault("defaults.date_format", "YYYY-MM-DD")
@@ -525,6 +618,11 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.audit_log_retention", "8760h")
 	v.SetDefault("workers.webhook_delivery_retention", "720h")
 	v.SetDefault("workers.unverified_domain_ttl", "168h")
+	v.SetDefault("workers.dns_downgrade_threshold", 2)
+	v.SetDefault("workers.dns_lookup_timeout", "5s")
+	v.SetDefault("workers.storage_deletion_interval", "1m")
+	v.SetDefault("workers.storage_orphan_sweep_interval", "1h")
+	v.SetDefault("workers.storage_orphan_min_age", "24h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

@@ -1,3 +1,29 @@
+// Package webhook delivers signed event notifications to team-configured
+// HTTP endpoints.
+//
+// Delivery contract (also documented in the README):
+//
+//   - POST with Content-Type application/json; body is an EventPayload.
+//   - X-BurnerByte-Event:        event name.
+//   - X-BurnerByte-Delivery-ID:  identical for every attempt of one delivery
+//     (use it to de-duplicate retries).
+//   - X-BurnerByte-Timestamp:    Unix seconds at which this attempt was signed.
+//   - X-BurnerByte-Signature-V1: "v1=" + hex(HMAC-SHA256(secret, timestamp + "." + body)).
+//     Verify it with a constant-time compare and reject timestamps outside a
+//     tolerance window (e.g. 5 minutes) to defeat replay.
+//   - X-BurnerByte-Signature:    legacy hex(HMAC-SHA256(secret, body)), kept
+//     for existing receivers. It does not cover the timestamp, so it does not
+//     protect against replay; migrate to the V1 header.
+//
+// Any 2xx response is success. Redirects are NOT followed: a 3xx counts as a
+// failed attempt. Endpoints must answer directly — following a redirect
+// would let an endpoint bounce a signed payload to another host or downgrade
+// https to http.
+//
+// A delivery makes 1 + maxRetries attempts with backoff between them. After
+// disableAfter consecutive deliveries that exhausted every attempt, the
+// webhook is deactivated with a recorded reason; re-activating it through
+// the API clears the streak.
 package webhook
 
 import (
@@ -11,6 +37,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,30 +47,98 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
-type Dispatcher struct {
-	webhookRepo *postgres.WebhookRepo
-	client      *http.Client
-	timeout     time.Duration
-	maxRetries  int
+// Header names.
+const (
+	HeaderEvent       = "X-BurnerByte-Event"
+	HeaderDeliveryID  = "X-BurnerByte-Delivery-ID"
+	HeaderTimestamp   = "X-BurnerByte-Timestamp"
+	HeaderSignature   = "X-BurnerByte-Signature"
+	HeaderSignatureV1 = "X-BurnerByte-Signature-V1"
+)
+
+// DefaultDisableAfter is the number of consecutive failed deliveries after
+// which a webhook is automatically deactivated.
+const DefaultDisableAfter = 20
+
+// defaultBackoffs are the waits before retry 1, 2, 3, ...; the last value
+// repeats for further retries.
+var defaultBackoffs = []time.Duration{1 * time.Second, 5 * time.Second, 25 * time.Second}
+
+// store is the persistence the dispatcher needs; *postgres.WebhookRepo
+// implements it.
+type store interface {
+	ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.UUID, event string) ([]domain.Webhook, error)
+	LogDelivery(ctx context.Context, log *domain.WebhookDeliveryLog) error
+	RecordDeliverySuccess(ctx context.Context, id uuid.UUID, status int) error
+	RecordDeliveryFailure(ctx context.Context, id uuid.UUID, status int, disableAfter int, reason string) (bool, int, error)
 }
 
-func NewDispatcher(webhookRepo *postgres.WebhookRepo, timeout time.Duration, maxRetries int) *Dispatcher {
+type Dispatcher struct {
+	store        store
+	client       *http.Client
+	timeout      time.Duration
+	maxRetries   int
+	backoffs     []time.Duration
+	disableAfter int
+	now          func() time.Time
+}
+
+// Option customises a Dispatcher.
+type Option func(*Dispatcher)
+
+// WithDisableAfter sets how many consecutive failed deliveries deactivate a
+// webhook. 0 or less disables auto-deactivation.
+func WithDisableAfter(n int) Option {
+	return func(d *Dispatcher) { d.disableAfter = n }
+}
+
+// NewDispatcher builds a dispatcher. timeout bounds each attempt; maxRetries
+// is the number of retries after the first attempt.
+func NewDispatcher(webhookRepo *postgres.WebhookRepo, timeout time.Duration, maxRetries int, opts ...Option) *Dispatcher {
+	var s store
+	if webhookRepo != nil {
+		s = webhookRepo
+	}
+	// Resolves, rejects internal space and then dials the validated literal,
+	// so a rebound DNS record cannot redirect the connection.
+	transport := &http.Transport{
+		DialContext:           netguard.DialContext(10 * time.Second),
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	return newDispatcher(s, &http.Client{Transport: transport}, timeout, maxRetries, opts...)
+}
+
+func newDispatcher(s store, client *http.Client, timeout time.Duration, maxRetries int, opts ...Option) *Dispatcher {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	if maxRetries <= 0 {
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries == 0 {
 		maxRetries = 3
 	}
-	// Resolves, rejects internal space and then dials the validated literal,
-	// so a rebound DNS record cannot redirect the connection — including on
-	// a redirect, which re-enters this same dialer.
-	transport := &http.Transport{DialContext: netguard.DialContext(10 * time.Second)}
-	return &Dispatcher{
-		webhookRepo: webhookRepo,
-		client:      &http.Client{Timeout: timeout, Transport: transport},
-		timeout:     timeout,
-		maxRetries:  maxRetries,
+	// Never follow redirects: the endpoint must answer itself. Following
+	// would hand a signed payload to whatever host the endpoint names,
+	// including a plain-http one.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Timeout = 0 // per-attempt timeout is applied via context
+	d := &Dispatcher{
+		store:        s,
+		client:       client,
+		timeout:      timeout,
+		maxRetries:   maxRetries,
+		backoffs:     defaultBackoffs,
+		disableAfter: DefaultDisableAfter,
+		now:          time.Now,
 	}
+	for _, o := range opts {
+		o(d)
+	}
+	return d
 }
 
 type EventPayload struct {
@@ -54,13 +149,16 @@ type EventPayload struct {
 
 // Dispatch sends an event to all active webhooks for the team.
 func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event string, data any) {
-	webhooks, err := d.webhookRepo.ListActiveByTeamAndEvent(ctx, teamID, event)
+	if d.store == nil {
+		return
+	}
+	webhooks, err := d.store.ListActiveByTeamAndEvent(ctx, teamID, event)
 	if err != nil {
 		slog.Error("webhook dispatch: list failed", "error", err)
 		return
 	}
 
-	payload := EventPayload{Event: event, Timestamp: time.Now(), Data: data}
+	payload := EventPayload{Event: event, Timestamp: d.now().UTC(), Data: data}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		slog.Error("webhook: failed to marshal payload", "event", event, "error", err)
@@ -72,42 +170,52 @@ func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event strin
 	}
 }
 
+// backoff returns the wait before retry number n (1-based).
+func (d *Dispatcher) backoff(n int) time.Duration {
+	if len(d.backoffs) == 0 {
+		return 0
+	}
+	if n-1 < len(d.backoffs) {
+		return d.backoffs[n-1]
+	}
+	return d.backoffs[len(d.backoffs)-1]
+}
+
+// budget is the total time one delivery may take: every attempt's timeout
+// plus every backoff, plus slack for logging. The previous budget was
+// timeout*(retries+1) with no room for the backoffs, so the context expired
+// during the final backoff and the last attempt never ran.
+func (d *Dispatcher) budget() time.Duration {
+	total := time.Duration(d.maxRetries+1) * d.timeout
+	for n := 1; n <= d.maxRetries; n++ {
+		total += d.backoff(n)
+	}
+	return total + 5*time.Second
+}
+
 func (d *Dispatcher) deliver(wh domain.Webhook, event string, body []byte) {
-	// Use background context — webhook delivery is fire-and-forget,
-	// must not be cancelled when the parent HTTP/SMTP request completes
-	ctx, cancel := context.WithTimeout(context.Background(), d.timeout*time.Duration(d.maxRetries+1))
+	// Background context: delivery must outlive the HTTP/SMTP request that
+	// triggered it.
+	ctx, cancel := context.WithTimeout(context.Background(), d.budget())
 	defer cancel()
 
-	idempotencyKey := fmt.Sprintf("%s:%s", uuid.New(), wh.ID)
-	backoffs := []time.Duration{0, 1 * time.Second, 5 * time.Second, 25 * time.Second}
+	deliveryID := fmt.Sprintf("%s:%s", uuid.New(), wh.ID)
+	attempts := d.maxRetries + 1
+	lastStatus := 0
+	lastErr := ""
 
-	for attempt := 1; attempt <= d.maxRetries; attempt++ {
+attempts:
+	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
-			idx := attempt
-			if idx >= len(backoffs) {
-				idx = len(backoffs) - 1
-			}
 			select {
-			case <-time.After(backoffs[idx]):
+			case <-time.After(d.backoff(attempt - 1)):
 			case <-ctx.Done():
-				return
+				lastErr = "delivery budget exhausted"
+				break attempts
 			}
 		}
 
-		start := time.Now()
-		req, err := http.NewRequestWithContext(ctx, "POST", wh.URL, bytes.NewReader(body))
-		if err != nil {
-			slog.Error("webhook: failed to create request", "url", wh.URL, "error", err)
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-BurnerByte-Signature", sign(body, wh.Secret))
-		req.Header.Set("X-BurnerByte-Event", event)
-		req.Header.Set("X-BurnerByte-Delivery-ID", idempotencyKey)
-
-		resp, err := d.client.Do(req)
-		elapsed := int(time.Since(start).Milliseconds())
-
+		status, respBody, elapsed, err := d.attempt(ctx, wh, event, deliveryID, body)
 		log := &domain.WebhookDeliveryLog{
 			ID:             uuid.New(),
 			WebhookID:      wh.ID,
@@ -115,46 +223,115 @@ func (d *Dispatcher) deliver(wh domain.Webhook, event string, body []byte) {
 			Payload:        json.RawMessage(body),
 			ResponseTimeMs: &elapsed,
 			Attempt:        attempt,
-			IdempotencyKey: idempotencyKey,
+			IdempotencyKey: deliveryID,
 		}
-
 		if err != nil {
-			log.Success = false
-			if err := d.webhookRepo.LogDelivery(ctx, log); err != nil {
-				slog.Error("webhook: failed to log delivery", "webhook_id", wh.ID, "error", err)
+			lastErr = err.Error()
+			errBody := "error: " + lastErr
+			log.ResponseBody = &errBody
+		} else {
+			lastStatus = status
+			log.ResponseStatus = &status
+			log.ResponseBody = &respBody
+			log.Success = status >= 200 && status < 300
+			if !log.Success {
+				lastErr = "HTTP " + strconv.Itoa(status)
 			}
-			continue
 		}
-
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		resp.Body.Close()
-		respBodyStr := string(respBody)
-
-		log.ResponseStatus = &resp.StatusCode
-		log.ResponseBody = &respBodyStr
-		log.Success = resp.StatusCode >= 200 && resp.StatusCode < 300
-
-		if err := d.webhookRepo.LogDelivery(ctx, log); err != nil {
-			slog.Error("webhook: failed to log delivery", "webhook_id", wh.ID, "error", err)
+		if lerr := d.store.LogDelivery(ctx, log); lerr != nil {
+			slog.Error("webhook: failed to log delivery", "webhook_id", wh.ID, "error", lerr)
 		}
-
 		if log.Success {
-			if err := d.webhookRepo.UpdateDeliveryStatus(ctx, wh.ID, resp.StatusCode, 0); err != nil {
-				slog.Error("webhook: failed to update delivery status", "webhook_id", wh.ID, "error", err)
+			if uerr := d.store.RecordDeliverySuccess(ctx, wh.ID, status); uerr != nil {
+				slog.Error("webhook: failed to update delivery status", "webhook_id", wh.ID, "error", uerr)
 			}
 			return
 		}
 	}
 
-	// All retries failed
-	if err := d.webhookRepo.UpdateDeliveryStatus(ctx, wh.ID, 0, wh.FailureCount+1); err != nil {
+	// Every attempt failed. Use a fresh context: the delivery budget may be
+	// what ran out, and the failure must still be recorded.
+	recCtx, recCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer recCancel()
+	reason := fmt.Sprintf("automatically disabled after %d consecutive failed deliveries (last error: %s)", d.disableAfter, lastErr)
+	disabled, streak, err := d.store.RecordDeliveryFailure(recCtx, wh.ID, lastStatus, d.disableAfter, reason)
+	if err != nil {
 		slog.Error("webhook: failed to update delivery status", "webhook_id", wh.ID, "error", err)
 	}
-	slog.Warn("webhook delivery failed after retries", "webhook_id", wh.ID, "event", event)
+	slog.Warn("webhook delivery failed after retries", "webhook_id", wh.ID, "event", event,
+		"attempts", attempts, "consecutive_failures", streak, "last_error", lastErr)
+	if disabled {
+		slog.Warn("webhook automatically disabled", "webhook_id", wh.ID, "team_id", wh.TeamID, "reason", reason)
+	}
 }
 
+// attempt performs one signed POST bounded by the per-attempt timeout.
+func (d *Dispatcher) attempt(ctx context.Context, wh domain.Webhook, event, deliveryID string, body []byte) (int, string, int, error) {
+	actx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+
+	start := time.Now()
+	req, err := http.NewRequestWithContext(actx, http.MethodPost, wh.URL, bytes.NewReader(body))
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("build request: %w", err)
+	}
+	ts := strconv.FormatInt(d.now().Unix(), 10)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "BurnerByte-Webhook/1")
+	req.Header.Set(HeaderEvent, event)
+	req.Header.Set(HeaderDeliveryID, deliveryID)
+	req.Header.Set(HeaderTimestamp, ts)
+	req.Header.Set(HeaderSignature, sign(body, wh.Secret))
+	req.Header.Set(HeaderSignatureV1, "v1="+SignV1(ts, body, wh.Secret))
+
+	resp, err := d.client.Do(req)
+	elapsed := int(time.Since(start).Milliseconds())
+	if err != nil {
+		return 0, "", elapsed, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	// Drain a little more so the connection can be reused, without letting
+	// a hostile endpoint stream forever.
+	_, _ = io.CopyN(io.Discard, resp.Body, 64*1024)
+	return resp.StatusCode, string(respBody), elapsed, nil
+}
+
+// sign is the legacy signature: hex(HMAC-SHA256(secret, body)).
 func sign(payload []byte, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(payload)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignV1 computes the versioned signature: hex(HMAC-SHA256(secret,
+// timestamp + "." + body)).
+func SignV1(timestamp string, body []byte, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte("."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyV1 checks an X-BurnerByte-Signature-V1 header value against the
+// timestamp header and body, rejecting timestamps further than tolerance
+// from now. Provided as the reference implementation for receivers.
+func VerifyV1(header, timestamp string, body []byte, secret string, tolerance time.Duration, now time.Time) bool {
+	ts, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil {
+		return false
+	}
+	if tolerance > 0 {
+		skew := now.Sub(time.Unix(ts, 0))
+		if skew < -tolerance || skew > tolerance {
+			return false
+		}
+	}
+	const prefix = "v1="
+	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
+		return false
+	}
+	want := SignV1(timestamp, body, secret)
+	return hmac.Equal([]byte(header[len(prefix):]), []byte(want))
 }

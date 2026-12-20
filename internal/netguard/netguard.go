@@ -16,38 +16,78 @@ import (
 	"time"
 )
 
-// blockedRanges are address ranges no user-supplied target may reach.
+// blockedRanges are address ranges no user-supplied target may reach. Every
+// entry is either internal by definition (private, loopback, link-local,
+// unique-local), not routable on the public internet at all (reserved,
+// benchmarking, multicast, broadcast), or a translation prefix whose target
+// is decided by infrastructure we do not control (NAT64).
 var blockedRanges = func() []*net.IPNet {
 	cidrs := []string{
-		"10.0.0.0/8",     // RFC1918
-		"172.16.0.0/12",  // RFC1918
-		"192.168.0.0/16", // RFC1918
-		"127.0.0.0/8",    // loopback
-		"169.254.0.0/16", // link-local, including the 169.254.169.254 metadata service
-		"100.64.0.0/10",  // RFC6598 carrier-grade NAT
-		"192.0.0.0/24",   // IETF protocol assignments
-		"198.18.0.0/15",  // RFC2544 benchmarking
-		"::1/128",        // IPv6 loopback
-		"fc00::/7",       // IPv6 unique-local
-		"fe80::/10",      // IPv6 link-local
+		// IPv4
+		"0.0.0.0/8",          // "this network"; 0.0.0.0 reaches localhost on Linux
+		"10.0.0.0/8",         // RFC1918
+		"100.64.0.0/10",      // RFC6598 carrier-grade NAT
+		"127.0.0.0/8",        // loopback
+		"169.254.0.0/16",     // link-local, including the 169.254.169.254 metadata service
+		"172.16.0.0/12",      // RFC1918
+		"192.0.0.0/24",       // IETF protocol assignments
+		"192.168.0.0/16",     // RFC1918
+		"198.18.0.0/15",      // RFC2544 benchmarking
+		"224.0.0.0/4",        // multicast
+		"240.0.0.0/4",        // reserved, including 255.255.255.255 broadcast
+		"255.255.255.255/32", // limited broadcast (also inside 240/4; listed for clarity)
+		// IPv6
+		"::/128",         // unspecified
+		"::1/128",        // loopback
+		"64:ff9b::/96",   // RFC6052 NAT64 well-known prefix
+		"64:ff9b:1::/48", // RFC8215 local-use NAT64 prefix
+		"100::/64",       // RFC6666 discard-only
+		"fc00::/7",       // unique-local
+		"fe80::/10",      // link-local
+		"fec0::/10",      // deprecated site-local, still routed internally by some networks
+		"ff00::/8",       // multicast
 	}
 	nets := make([]*net.IPNet, 0, len(cidrs))
 	for _, c := range cidrs {
-		if _, n, err := net.ParseCIDR(c); err == nil {
-			nets = append(nets, n)
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			panic("netguard: bad CIDR " + c)
 		}
+		nets = append(nets, n)
 	}
 	return nets
 }()
 
-// IsBlocked reports whether an address is inside internal space. It also
-// catches the unspecified address: connecting to 0.0.0.0 reaches localhost on
-// Linux, so a hostname rebound to it would otherwise slip through.
+var (
+	sixToFour = mustCIDR("2002::/16") // RFC3056 6to4: IPv4 in bytes 2..5
+	teredo    = mustCIDR("2001::/32") // RFC4380 Teredo: server in 4..7, client (inverted) in 12..15
+	v4compat  = mustCIDR("::/96")     // deprecated IPv4-compatible IPv6 (::a.b.c.d)
+)
+
+func mustCIDR(s string) *net.IPNet {
+	_, n, err := net.ParseCIDR(s)
+	if err != nil {
+		panic("netguard: bad CIDR " + s)
+	}
+	return n
+}
+
+// IsBlocked reports whether an address is inside internal or otherwise
+// non-public space. IPv6 forms that carry an IPv4 address (IPv4-mapped,
+// IPv4-compatible, 6to4 and Teredo) are also judged by the address they
+// embed, so "2002:7f00:1::" (6to4 for 127.0.0.1) cannot be used to smuggle a
+// loopback target past a v4-only blocklist.
 func IsBlocked(ip net.IP) bool {
-	if ip == nil {
+	return isBlocked(ip, 0)
+}
+
+func isBlocked(ip net.IP, depth int) bool {
+	if ip == nil || (len(ip) != net.IPv4len && len(ip) != net.IPv6len) {
 		return true
 	}
-	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+	if ip.IsUnspecified() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() ||
+		ip.IsMulticast() || ip.IsPrivate() {
 		return true
 	}
 	// Compare in the address's natural family so an IPv4-mapped IPv6 address
@@ -60,7 +100,32 @@ func IsBlocked(ip net.IP) bool {
 			return true
 		}
 	}
+	if len(ip) == net.IPv6len && depth == 0 {
+		for _, embedded := range embeddedIPv4(ip) {
+			if isBlocked(embedded, depth+1) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// embeddedIPv4 extracts the IPv4 addresses an IPv6 transition address routes
+// to. A 6to4 or Teredo address is delivered by a relay to the IPv4 host it
+// encodes, so that host is what the connection actually reaches.
+func embeddedIPv4(ip net.IP) []net.IP {
+	switch {
+	case sixToFour.Contains(ip):
+		return []net.IP{net.IPv4(ip[2], ip[3], ip[4], ip[5])}
+	case teredo.Contains(ip):
+		return []net.IP{
+			net.IPv4(ip[4], ip[5], ip[6], ip[7]),                         // Teredo server
+			net.IPv4(ip[12]^0xff, ip[13]^0xff, ip[14]^0xff, ip[15]^0xff), // client, obfuscated
+		}
+	case v4compat.Contains(ip):
+		return []net.IP{net.IPv4(ip[12], ip[13], ip[14], ip[15])}
+	}
+	return nil
 }
 
 // ErrBlocked is returned when a target resolves into internal address space.

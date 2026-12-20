@@ -184,9 +184,13 @@ func main() {
 	}
 	var attachmentSvc *service.AttachmentService
 	var storageMgr *storage.Manager
+	storageDeletionRepo := postgres.NewStorageDeletionRepo(pool)
 	if storageBackend != nil {
 		storageMgr = storage.NewManager(storageBackend)
+		storageMgr.SetBucket(cfg.MinIO.Bucket)
 		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepo, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
+		attachmentSvc.SetDeletionQueue(storageDeletionRepo)
 		// Apply runtime storage-config changes (published by the admin editor in
 		// this or another process) without a restart. Idempotent: the publisher
 		// receives its own message too.
@@ -226,7 +230,8 @@ func main() {
 	}
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
-	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries)
+	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
 	roleAdapter := &roleRepoAdapter{repo: roleRepo}
@@ -926,7 +931,9 @@ func main() {
 	wm := worker.NewManager()
 	wm.Add("cleanup", cfg.Workers.CleanupInterval, worker.CleanupJob(inboxRepo, emailRepo, attachmentSvc, sessionRepo, resetRepo, apikeyRepo, webhookDispatcher, auditRecorder, inboxEventPublisher))
 	wm.Add("reconciler", cfg.Workers.ReconcilerInterval, worker.ReconcilerJob(inboxRepo, redisInboxRepo))
-	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname))
+	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname,
+		worker.WithDNSDowngradeThreshold(cfg.Workers.DNSDowngradeThreshold),
+		worker.WithDNSLookupTimeout(cfg.Workers.DNSLookupTimeout)))
 	wm.Add("webhook_retry", cfg.Workers.WebhookRetryInterval, worker.WebhookRetryJob(webhookRepo, webhookDispatcher))
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
@@ -942,6 +949,7 @@ func main() {
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
+	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
 	go wm.Start(workerCtx)
 
 	go func() {
@@ -1090,4 +1098,19 @@ func (a *roleRepoAdapter) ListRoles(ctx context.Context, scope string) ([]rbac.R
 		}
 	}
 	return roles, nil
+}
+
+// addStorageDeletionJobs registers the jobs that remove attachment objects
+// from storage: the queue drain (fed by the attachments AFTER DELETE trigger)
+// and the orphan sweeper. They read the bucket from the storage manager on
+// every run so a storage hot-reload is followed.
+func addStorageDeletionJobs(wm *worker.Manager, cfg *config.Config, storageMgr *storage.Manager, queue *postgres.StorageDeletionRepo) {
+	if storageMgr == nil {
+		slog.Warn("object storage unavailable; attachment deletion queue will accumulate until storage is configured")
+		return
+	}
+	wm.Add("storage_deletion", cfg.Workers.StorageDeletionInterval,
+		worker.StorageDeletionJob(queue, storageMgr, storageMgr.Bucket, worker.StorageDeletionConfig{}))
+	wm.Add("storage_orphan_sweep", cfg.Workers.StorageOrphanSweepInterval,
+		worker.OrphanSweepJob(storageMgr, queue, storageMgr.Bucket, worker.OrphanSweepConfig{MinAge: cfg.Workers.StorageOrphanMinAge}))
 }

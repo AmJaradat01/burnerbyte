@@ -40,6 +40,11 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **Domain squatting.** A name held by another org that never verified ownership (TXT), with no assignments or inboxes, is released after `workers.unverified_domain_ttl` (default 7 days). Verified domains stay unique.
 - **Quota fields** (`max_domains`, `max_teams`, `max_inboxes_per_domain`, `max_attachment_size_mb`) in org settings are system-admin only.
 - **Audit logs no longer store email subjects** for `email.received`.
+- **MIME nesting can no longer pin the SMTP server.** A ~1.4 KB message with 30 unclosed nested multiparts cost the parser more than 20 seconds of CPU. A linear pre-scan now rejects nesting deeper than `smtp.max_mime_depth` (10) or more than `smtp.max_mime_parts` (500) parts with `554 5.6.0` before the message is accepted. Parsing then runs in a bounded worker pool with `smtp.parse_timeout`, and a message that overruns is stored as raw text. enmime is upgraded to v2. The fuzz target runs the pre-scan first and asserts that any message it lets through parses within 5 seconds.
+- **SMTP protocol limits.** Global (`smtp.max_connections`) and per-IP (`smtp.max_connections_per_ip`) connection caps, plus caps on session lifetime, command count, command and DATA line length, and recipient count. MAIL `SIZE=` is honoured. Values interpolated into replies are stripped of CR/LF, and STARTTLS refuses pipelined plaintext.
+- **Webhook signatures cover a timestamp.** `X-BurnerByte-Signature-V1` is an HMAC-SHA256 over `timestamp.body`, with `X-BurnerByte-Timestamp`, so a captured delivery cannot be replayed indefinitely. The legacy body-only header is still sent. Redirects are no longer followed.
+- **SSRF guard ranges.** `netguard` now blocks 0.0.0.0/8, multicast, 240.0.0.0/4, broadcast, NAT64, discard-only, ULA, link-local and site-local IPv6, and private IPv4 embedded in 6to4, Teredo and IPv4-compatible addresses.
+- **Realtime events carry metadata only.** `email.received` publishes id, addresses, subject, a 200-character preview, size, attachment flag, spam score and timestamps instead of the full body, headers and attachments. Field names are unchanged, so the frontend needs no edits.
 
 ### Fixed
 - A wrong password (or a spent SSO code, expired reset or verification token) showed "session expired" and cleared the local session; credential endpoints no longer go through the refresh-and-redirect path, so the server's message reaches the form.
@@ -76,12 +81,24 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - Custom roles work end to end: membership and invite roles reference the `roles` table by scope instead of fixed CHECK constraints (migration 52), and deleting an assigned role is refused.
 - Retention: a `retention` worker purges audit logs (`workers.audit_log_retention`, default 1 year) and webhook delivery logs (`workers.webhook_delivery_retention`, default 30 days).
 - Database errors are logged and answered with a generic 500 instead of being echoed to clients.
+- **Attachment objects are deleted on every delete path.** A statement-level trigger on `attachments` queues each removed `storage_key` in `storage_deletion_queue` (migration 000055), whichever cascade removed the row: email, inbox, domain, team or organisation. A worker drains the queue with leasing and backoff (`workers.storage_deletion_interval`). An orphan sweeper (`workers.storage_orphan_sweep_interval`, `workers.storage_orphan_min_age`) removes objects that no row references.
+- **Oversize DATA no longer desyncs the session.** The terminator is strictly `CRLF.CRLF` and dot-stuffing is removed. Too-large or overlong data is drained before replying `552`/`500`. Bare LF is normalised or rejected according to `smtp.bare_lf_policy`.
+- **Accepted mail survives a restart.** Messages are fsynced to `smtp.spool_dir` before the `250` reply. Delivery state is tracked per recipient, and transient failures are retried with backoff. Entries older than `smtp.spool_max_age` move to `failed/`. Delivery is at-least-once.
+- **The queue is bounded by bytes.** When `smtp.queue_max_bytes` is reached the server replies `451 4.3.1` instead of accepting mail and dropping it. Duplicate recipients are collapsed. Per-inbox limits (`smtp.max_emails_per_inbox`, `smtp.max_inbox_bytes`) reply `452` at RCPT time.
+- **NUL bytes and invalid UTF-8** in inbound text no longer make the insert fail.
+- **SPF lookups** have a timeout (`smtp.spf_timeout`) and an LRU/TTL cache (`smtp.spf_cache_size`, `smtp.spf_cache_ttl`). Transient errors are not cached.
+- **Webhook retries reach every attempt.** The delivery budget covers every attempt plus its backoff (1s/5s/25s). Failures are counted atomically, and an endpoint is disabled after `defaults.webhook_disable_after` consecutive failures (migration 000056). Re-activating it clears the counter.
+- **DNS verification downgrades.** An authoritative NXDOMAIN or missing record now counts as a negative result, while transient resolver errors are ignored. A record is downgraded only after `workers.dns_downgrade_threshold` consecutive negatives (migration 000057), and lookups are bounded by `workers.dns_lookup_timeout`.
+- **Outbound mail cannot hang a caller.** The mailer has a dial timeout (`mailer.dial_timeout`), a whole-send deadline (`mailer.send_timeout`) and context cancellation. Invite emails sent in the background no longer inherit the request context.
+- **Storage bucket and attachment size limit hot-reload.** A settings change now reaches the attachment service without a restart.
 
 ### Added
 - **`<NAME>_FILE` variants for every secret-bearing setting**: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, `BB_MINIO_ACCESS_KEY`, `BB_MINIO_SECRET_KEY`, `BB_MAILER_USERNAME`, `BB_MAILER_PASSWORD`, `BB_SSO_CLIENT_SECRET`, `BB_METRICS_TOKEN`. A non-empty `<NAME>` wins; an unreadable file fails startup.
 - **`smtpd -healthcheck`**, which requires a 220 greeting from the local listener; the compose service uses it.
 - **Optional STARTTLS certificate mount for smtpd**: `SMTPD_TLS_DIR` is mounted read-only at `/certs`.
 - A golangci-lint CI job (v2.16.0, built with Go 1.26; only new issues fail), compose-config and shellcheck checks, and `.github/dependabot.yml`.
+- Configuration keys for every limit above, with defaults documented in `config.example.yaml` and `.env.example`.
+- The README documents webhook signature verification (`VerifyV1`).
 
 ### Changed
 - The containers' `appuser` has a fixed uid 1000 (the value it already had), since secret files are owned by it.
@@ -93,6 +110,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - The documentation site should be updated for the SSO linking endpoint, the email-verification behaviour, the new `lockout.*` and `rate_limit.*` settings, and the automatic-linking rules.
 - Sessions are global, so deactivating a user revokes their sessions only when they belong to no other org.
 - `inboxes.domain_assignment_id` cascades on delete, so unassigning with force and transfers remove the expired inbox rows with the assignment.
+- The spool falls back to a temporary directory when `smtp.spool_dir` is not writable. Container deployments should mount a persistent, writable volume at the configured path (default `./data/spool`). The fallback directory does not survive a container restart.
 
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 

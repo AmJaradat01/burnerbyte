@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/amjaradat01/burnerbyte/internal/audit"
 	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
@@ -111,7 +112,9 @@ func main() {
 	var attachmentSvc *service.AttachmentService
 	if storageBackend != nil {
 		storageMgr := storage.NewManager(storageBackend)
+		storageMgr.SetBucket(cfg.MinIO.Bucket)
 		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
 		cfgsync.Subscribe(ctx, rdb, func(key string) {
 			if key != "storage" {
 				return
@@ -133,16 +136,33 @@ func main() {
 	// SMTP components
 	publisher := realtime.NewPublisher(rdb)
 	router := smtp.NewRouter(domainRepo, inboxRepoRedis, inboxRepoPG)
-	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries)
+	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
 	auditRepo := postgres.NewAuditRepo(pool)
 	auditSvc := service.NewAuditService(auditRepo)
 	auditRec := audit.NewRecorder(auditSvc)
-	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentSvc, settingsResolver, publisher, auditRec)
+	limits := smtp.LimitsFromConfig(cfg.SMTP)
+	// Pass an explicit nil interface when attachments are disabled, so the
+	// handler's nil check works (a nil *AttachmentService in the interface
+	// would not compare equal to nil).
+	var attachmentStorer smtp.AttachmentStorer
+	if attachmentSvc != nil {
+		attachmentStorer = attachmentSvc
+	}
+	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentStorer, settingsResolver, publisher, auditRec)
+	handler.SetSPFChecker(smtp.NewSPFChecker(nil, limits.SPFTimeout, limits.SPFCacheSize, limits.SPFCacheTTL))
+	handler.SetInboxLimits(limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
+	router.SetQuota(emailRepo, limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
 	server := smtp.NewServer(cfg.SMTP, handler)
 	listener := smtp.NewListener(server, router)
 
-	// Start the processing worker pool.
-	go server.Start(ctx) //nolint:errcheck
+	// Start the processing worker pool. It first re-queues anything left in
+	// the spool by a previous run.
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		server.Start(ctx) //nolint:errcheck
+	}()
 
 	// Start the TCP listener.
 	go func() {
@@ -171,5 +191,12 @@ func main() {
 
 	slog.Info("smtpd shutting down")
 	cancel()
+	// Let workers finish the message they are storing; anything not yet
+	// processed stays in the spool for the next start.
+	select {
+	case <-serverDone:
+	case <-time.After(30 * time.Second):
+		slog.Warn("smtpd: workers did not finish within 30s; unprocessed mail remains spooled")
+	}
 	slog.Info("smtpd stopped")
 }

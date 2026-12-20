@@ -38,10 +38,10 @@ func (r *WebhookRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Webhoo
 	var events []byte
 	err := r.db.QueryRow(ctx,
 		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, created_at, updated_at
+		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
 		 FROM webhooks WHERE id = $1`, id).
 		Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.CreatedAt, &w.UpdatedAt)
+			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -60,7 +60,7 @@ func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, pe
 	offset := (page - 1) * perPage
 	rows, err := r.db.Query(ctx,
 		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, created_at, updated_at
+		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
 		 FROM webhooks WHERE team_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, teamID, perPage, offset)
 	if err != nil {
 		return nil, 0, err
@@ -71,7 +71,7 @@ func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, pe
 		var w domain.Webhook
 		var events []byte
 		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.CreatedAt, &w.UpdatedAt); err != nil {
+			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		_ = json.Unmarshal(events, &w.Events)
@@ -83,7 +83,7 @@ func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, pe
 func (r *WebhookRepo) ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.UUID, event string) ([]domain.Webhook, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, created_at, updated_at
+		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
 		 FROM webhooks WHERE team_id = $1 AND active = TRUE AND events @> $2::jsonb`,
 		teamID, fmt.Sprintf(`["%s"]`, event))
 	if err != nil {
@@ -95,7 +95,7 @@ func (r *WebhookRepo) ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.
 		var w domain.Webhook
 		var events []byte
 		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.CreatedAt, &w.UpdatedAt); err != nil {
+			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(events, &w.Events)
@@ -107,7 +107,14 @@ func (r *WebhookRepo) ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.
 func (r *WebhookRepo) Update(ctx context.Context, w *domain.Webhook) error {
 	events, _ := json.Marshal(w.Events)
 	_, err := r.db.Exec(ctx,
-		`UPDATE webhooks SET url=$1, events=$2, active=$3, updated_at=NOW() WHERE id=$4`,
+		// Re-activating a webhook (including one the dispatcher disabled
+		// automatically) clears the auto-disable state so it gets a fresh
+		// failure budget.
+		`UPDATE webhooks SET url=$1, events=$2, active=$3, updated_at=NOW(),
+		        consecutive_failures = CASE WHEN $3 AND NOT active THEN 0 ELSE consecutive_failures END,
+		        disabled_reason      = CASE WHEN $3 THEN NULL ELSE disabled_reason END,
+		        disabled_at          = CASE WHEN $3 THEN NULL ELSE disabled_at END
+		  WHERE id=$4`,
 		w.URL, events, w.Active, w.ID)
 	return err
 }
@@ -117,6 +124,42 @@ func (r *WebhookRepo) UpdateDeliveryStatus(ctx context.Context, id uuid.UUID, st
 		`UPDATE webhooks SET last_status=$1, last_attempt_at=NOW(), failure_count=$2 WHERE id=$3`,
 		status, failureCount, id)
 	return err
+}
+
+// RecordDeliverySuccess marks a successful delivery: it stores the status
+// and resets the consecutive-failure streak.
+func (r *WebhookRepo) RecordDeliverySuccess(ctx context.Context, id uuid.UUID, status int) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE webhooks
+		    SET last_status = $2, last_attempt_at = NOW(), failure_count = 0, consecutive_failures = 0
+		  WHERE id = $1`, id, status)
+	return err
+}
+
+// RecordDeliveryFailure records a delivery that exhausted its retries. The
+// counters are incremented in SQL rather than written from the dispatcher's
+// in-memory snapshot, so concurrent deliveries to the same webhook cannot
+// lose updates. When the consecutive-failure streak reaches disableAfter
+// (> 0) the webhook is deactivated with an audit-friendly reason, in the same
+// statement. It reports whether this call disabled the webhook.
+func (r *WebhookRepo) RecordDeliveryFailure(ctx context.Context, id uuid.UUID, status int, disableAfter int, reason string) (disabled bool, consecutive int, err error) {
+	err = r.db.QueryRow(ctx,
+		`UPDATE webhooks w
+		    SET last_status          = NULLIF($2, 0),
+		        last_attempt_at      = NOW(),
+		        failure_count        = w.failure_count + 1,
+		        consecutive_failures = w.consecutive_failures + 1,
+		        active               = CASE WHEN $3 > 0 AND w.consecutive_failures + 1 >= $3 THEN FALSE ELSE w.active END,
+		        disabled_reason      = CASE WHEN $3 > 0 AND w.consecutive_failures + 1 >= $3 AND w.active THEN $4 ELSE w.disabled_reason END,
+		        disabled_at          = CASE WHEN $3 > 0 AND w.consecutive_failures + 1 >= $3 AND w.active THEN NOW() ELSE w.disabled_at END
+		   FROM (SELECT id, active AS was_active FROM webhooks WHERE id = $1 FOR UPDATE) prev
+		  WHERE w.id = prev.id
+		RETURNING prev.was_active AND NOT w.active, w.consecutive_failures`,
+		id, status, disableAfter, reason).Scan(&disabled, &consecutive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, 0, ErrNotFound
+	}
+	return disabled, consecutive, err
 }
 
 func (r *WebhookRepo) Delete(ctx context.Context, id uuid.UUID) error {
@@ -161,7 +204,7 @@ func (r *WebhookRepo) ListDeliveryLogs(ctx context.Context, webhookID uuid.UUID,
 
 func (r *WebhookRepo) ListFailedRetryable(ctx context.Context) ([]domain.Webhook, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, team_id, created_by, url, secret, events, active, last_status, last_attempt_at, failure_count, created_at, updated_at
+		`SELECT id, team_id, created_by, url, secret, events, active, last_status, last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
 		 FROM webhooks WHERE active = TRUE AND failure_count > 0 AND failure_count < 3`)
 	if err != nil {
 		return nil, err
@@ -172,7 +215,7 @@ func (r *WebhookRepo) ListFailedRetryable(ctx context.Context) ([]domain.Webhook
 		var w domain.Webhook
 		var events []byte
 		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events,
-			&w.Active, &w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.CreatedAt, &w.UpdatedAt); err != nil {
+			&w.Active, &w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(events, &w.Events)

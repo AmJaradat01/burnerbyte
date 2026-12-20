@@ -649,14 +649,19 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, err
 	}
 
-	// Send invite email
+	// Send invite email. The request context is cancelled as soon as the
+	// response is written, so the goroutine works on a detached context with
+	// its own bound; using ctx here made the org lookup fail (empty org name
+	// in the invite) whenever the response won the race.
 	go func() {
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailer.DefaultSendTimeout+10*time.Second)
+		defer cancel()
 		orgName := ""
-		if org, err := s.orgRepo.GetByID(ctx, orgID); err == nil {
+		if org, err := s.orgRepo.GetByID(bg, orgID); err == nil {
 			orgName = org.Name
 		}
 		acceptURL := fmt.Sprintf("%s/invite?token=%s", s.baseURL, token)
-		if err := s.mailer.Send(input.Email, "You've been invited", "invite.html", map[string]string{
+		if err := s.mailer.SendContext(bg, input.Email, "You've been invited", "invite.html", map[string]string{
 			"OrgName":     orgName,
 			"InviterName": "A team member",
 			"AcceptURL":   acceptURL,
@@ -1091,13 +1096,18 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 
 	// Phase 3: Send invite emails asynchronously
 	go func() {
+		// Detached from the request (see InviteMember); each send below is
+		// bounded individually by the mailer's own timeouts.
+		bg := context.WithoutCancel(ctx)
 		orgName := ""
-		if org, err := s.orgRepo.GetByID(ctx, orgID); err == nil {
+		lookupCtx, cancel := context.WithTimeout(bg, 10*time.Second)
+		if org, err := s.orgRepo.GetByID(lookupCtx, orgID); err == nil {
 			orgName = org.Name
 		}
+		cancel()
 		for _, ct := range createdTokens {
 			acceptURL := fmt.Sprintf("%s/invite?token=%s", s.baseURL, ct.token)
-			if err := s.mailer.Send(ct.email, "You've been invited", "invite.html", map[string]string{
+			if err := s.mailer.SendContext(bg, ct.email, "You've been invited", "invite.html", map[string]string{
 				"OrgName":     orgName,
 				"InviterName": "A team member",
 				"AcceptURL":   acceptURL,

@@ -246,6 +246,40 @@ which are served at the root. 162 operations across 122 paths, in these groups:
 The served OpenAPI document at `/api/v1/docs/openapi.json` is the authoritative
 per-endpoint reference.
 
+### Webhook delivery and signature verification
+
+Each event is `POST`ed as JSON (`{"event", "timestamp", "data"}`) with these
+headers:
+
+| Header | Meaning |
+|---|---|
+| `X-BurnerByte-Event` | Event name, e.g. `email.received` |
+| `X-BurnerByte-Delivery-ID` | Same value on every retry of one delivery; use it to de-duplicate |
+| `X-BurnerByte-Timestamp` | Unix seconds at which this attempt was signed |
+| `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret |
+| `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
+
+To verify: recompute `HMAC-SHA256(secret, X-BurnerByte-Timestamp + "." + raw_body)`,
+compare it in constant time with the hex after `v1=`, and reject the request
+if the timestamp is more than a few minutes from your clock. Use the raw
+request bytes, not re-serialised JSON.
+
+```python
+import hmac, hashlib, time
+def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> bool:
+    if abs(time.time() - int(ts)) > tolerance or not header.startswith("v1="):
+        return False
+    want = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, header[3:])
+```
+
+Any `2xx` is success. Redirects are not followed — a `3xx` counts as a failed
+attempt — so the configured URL must answer directly. A delivery makes
+`1 + defaults.webhook_max_retries` attempts (backoff 1s, 5s, 25s, then 25s);
+after `defaults.webhook_disable_after` consecutive failed deliveries (default
+20) the webhook is deactivated and `disabled_reason` records why.
+Re-activating it resets the counter.
+
 ## Frontend routes
 
 | Route | Description |
