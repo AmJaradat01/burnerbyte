@@ -12,13 +12,15 @@ server:
   max_body_size: 1048576  # 1 MB
 
 database:
-  url: postgres://postgres:password@localhost:5432/burnerbyte?sslmode=disable
+  # Development credentials, matching .env.example and `make docker-infra`.
+  url: postgres://burnerbyte:burnerbyte@localhost:5432/burnerbyte?sslmode=disable
   max_open_conns: 25
   max_idle_conns: 5
   conn_max_lifetime: 5m
 
 redis:
-  url: redis://localhost:6379/0
+  # The bundled Redis always requires a password.
+  url: redis://:burnerbyte-redis@localhost:6379/0
   max_retries: 3
 
 minio:
@@ -52,6 +54,49 @@ smtp:
   # Set both to enable STARTTLS on the inbound listener.
   tls_cert: ""
   tls_key: ""
+  # Connection limits: concurrent sessions overall and per client IP, idle
+  # wait per command, one DATA transfer, total session lifetime, commands per
+  # session and recipients per message.
+  max_connections: 100
+  max_connections_per_ip: 10
+  idle_timeout: 5m
+  data_timeout: 10m
+  session_timeout: 30m
+  max_commands: 1000
+  max_recipients: 100
+  # Line limits in bytes including CRLF (RFC 5321: 512 for commands, 1000 for
+  # message lines; these defaults are deliberately lenient).
+  max_command_line: 4096
+  max_data_line: 4096
+  # Lines ending in a bare LF: "normalize" stores them with CRLF, "reject"
+  # refuses the message. Either way only <CRLF>.<CRLF> ends the DATA phase,
+  # which closes the SMTP-smuggling hole.
+  bare_lf_policy: normalize
+  # MIME structure limits checked by a linear pre-scan before the message is
+  # accepted (deeply nested multiparts make the parser exponentially slow),
+  # plus a time budget and worker cap for the full parse.
+  max_mime_depth: 10
+  max_mime_parts: 500
+  parse_timeout: 10s
+  parse_workers: 0
+  # Total bytes of accepted-but-unprocessed mail held in memory; beyond this
+  # senders get 451 and retry later.
+  queue_max_bytes: 268435456
+  # Per-inbox limits (enforced at RCPT/DATA time and again when storing).
+  max_emails_per_inbox: 1000
+  max_inbox_bytes: 104857600
+  # Durable spool: every message is written and fsynced here before it is
+  # acknowledged, removed once stored, retried every spool_retry_interval
+  # and moved to <spool_dir>/failed after spool_max_age. Put it on a
+  # persistent volume.
+  spool_dir: ./data/spool
+  spool_retry_interval: 1m
+  spool_max_age: 72h
+  # SPF TXT lookups used for spam scoring: per-lookup timeout and an LRU
+  # cache of results.
+  spf_timeout: 2s
+  spf_cache_size: 10000
+  spf_cache_ttl: 10m
 
 mailer:
   host: ""
@@ -60,6 +105,11 @@ mailer:
   password: "CHANGE_ME"
   from: noreply@example.com
   tls: true
+  # TCP connect timeout, and the deadline for the whole send (connect, TLS,
+  # SMTP dialogue and message upload). A stalled relay can no longer hang a
+  # sender indefinitely.
+  dial_timeout: 10s
+  send_timeout: 30s
 
 sso:
   provider: ""
@@ -96,12 +146,22 @@ rate_limit:
   unauthenticated: 60   # requests per minute per IP
   login: 10             # attempts per minute per IP
   forgot_password: 3    # requests per hour per IP
+  register: 10          # registrations per hour per IP
+  session: 60           # token refresh + logout per minute per IP
+  sso: 30               # SSO redirect/callback/exchange/link per minute per IP
+  token: 10             # email verification + password reset per minute per IP
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 
 lockout:
+  # Failed passwords from one client IP before that IP is locked out of the
+  # address for `duration`.
   max_attempts: 5
   duration: 15m
+  # Failures across all IPs before the address is locked for every IP that
+  # has not signed in to it successfully within `trusted_ip_ttl`.
+  account_max_attempts: 20
+  trusted_ip_ttl: 720h
 
 password_policy:
   min_length: 8
@@ -128,6 +188,9 @@ defaults:
   webhook_timeout: 10s
   analytics_cache_ttl: 2h
   webhook_max_retries: 3
+  # Deactivate a webhook after this many consecutive failed deliveries (each
+  # delivery = 1 attempt + webhook_max_retries retries). 0 = never.
+  webhook_disable_after: 20
   analytics_default_days: 30
   timezone: UTC
   date_format: YYYY-MM-DD
@@ -167,6 +230,25 @@ workers:
   webhook_retry_interval: 1m
   reconciler_interval: 1m
   analytics_interval: 5m
+  retention_interval: 6h           # how often the retention purge runs
+  audit_log_retention: 8760h       # delete audit logs older than this (0 = keep forever)
+  webhook_delivery_retention: 720h # delete webhook delivery logs older than this (0 = keep forever)
+  unverified_domain_ttl: 168h      # release never-verified, unused domain claims after this (0 = never)
+  # Consecutive negative DNS answers (record missing / NXDOMAIN) required
+  # before the background recheck downgrades a verified record. Timeouts and
+  # SERVFAIL never count. 1 = downgrade on the first negative answer.
+  dns_downgrade_threshold: 2
+  # Upper bound on each MX/TXT lookup made by DNS verification.
+  dns_lookup_timeout: 5s
+  # Deleting an attachment row (directly or by cascade) queues its object in
+  # storage_deletion_queue; this job removes the objects, retrying failures
+  # with backoff.
+  storage_deletion_interval: 1m
+  # Periodically scan object storage (bounded, resumable) for objects with no
+  # attachment row and queue them for deletion; objects younger than
+  # storage_orphan_min_age are never touched.
+  storage_orphan_sweep_interval: 1h
+  storage_orphan_min_age: 24h
 
 # Encryption at rest for sensitive DB values (SSO client secrets, SMTP passwords,
 # object-storage credentials). Strongly recommended. Env var: ENCRYPTION_KEY.
@@ -187,3 +269,4 @@ demo:
   assignment_id: ""        # DEMO_ASSIGNMENT_ID — a domain assignment the demo user's team owns
   user_id: ""              # DEMO_USER_ID — the demo account that owns created inboxes
   ttl: 10m                 # DEMO_TTL — how long each demo inbox lives
+  max_inboxes: 200         # DEMO_MAX_INBOXES — cap on live demo inboxes; the oldest is expired to make room

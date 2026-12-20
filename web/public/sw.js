@@ -1,82 +1,108 @@
-// BurnerByte Service Worker — basic offline support
-// Bump CACHE_VERSION on each deploy to invalidate old caches
-const CACHE_VERSION = "3";
+// BurnerByte Service Worker — static-asset caching and an offline page.
+//
+// What this worker deliberately does NOT do: cache API responses. Inbox and
+// email data is per-user and authenticated; caching it by URL meant the next
+// person on a shared browser could be served the previous user's inbox list,
+// and a stale-while-revalidate copy could show mail that had already been
+// deleted. Any request under /api/ or to another origin (the API normally
+// lives on its own origin) passes straight through to the network.
+//
+// Bump CACHE_VERSION whenever the caching rules change: activate deletes
+// every cache whose name is not the current one, which is also how caches
+// written by older versions of this file (including cached API responses)
+// are purged from existing installs.
+const CACHE_VERSION = "4";
 const CACHE_NAME = `burnerbyte-v${CACHE_VERSION}`;
+const OFFLINE_URL = "/offline.html";
+const PRECACHE = [OFFLINE_URL, "/favicon.svg", "/manifest.json", "/icon-512.png"];
 
-// Pre-cache the offline page and key assets on install
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      cache.addAll(["/favicon.svg", "/manifest.json"])
-    )
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
-// Clean up old caches on activate
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
-// Network-first strategy for navigation, cache-first for static assets
+// The page posts CLEAR_CACHES on sign-out so nothing written while one user
+// was signed in survives for the next. The precache is restored afterwards so
+// the offline page keeps working.
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+  if (data.type === "CLEAR_CACHES") {
+    event.waitUntil(
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+        .then(() => caches.open(CACHE_NAME))
+        .then((cache) => cache.addAll(PRECACHE))
+        .catch(() => {})
+    );
+  } else if (data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
+});
+
+function isStaticAsset(url) {
+  // Hashed build output is immutable, so cache-first is always correct.
+  if (url.pathname.startsWith("/_next/static/")) return true;
+  return /\.(?:js|css|svg|png|jpg|jpeg|gif|webp|ico|woff2?)$/.test(url.pathname);
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-
-  // Skip non-GET requests
   if (request.method !== "GET") return;
-  if (request.url.includes("/ws/")) return;
 
-  // The Cache API only accepts http(s). Browser extensions issue requests
-  // through this worker under chrome-extension:// (and moz-extension://), and
-  // cache.put() on one rejects with "Request scheme 'chrome-extension' is
-  // unsupported" — an unhandled rejection in the console on every page load,
-  // for traffic that was never ours to cache.
-  const scheme = new URL(request.url).protocol;
-  if (scheme !== "http:" && scheme !== "https:") return;
+  // The Cache API only accepts http(s); extension requests (chrome-extension://)
+  // must be left alone or cache.put() rejects on every page load.
+  const url = new URL(request.url);
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
 
-  // Stale-while-revalidate for inbox list API (offline-first for key data)
-  if (request.url.includes("/api/") && request.url.includes("/inboxes")) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then((cache) =>
-        cache.match(request).then((cached) => {
-          const fetchPromise = fetch(request).then((response) => {
-            if (response.ok) cache.put(request, response.clone()).catch(() => {});
-            return response;
-          }).catch(() => cached || new Response(JSON.stringify({ data: [], total: 0, page: 1, per_page: 12, total_pages: 0 }), { status: 200, headers: { "Content-Type": "application/json" } }));
-          return cached || fetchPromise;
-        })
-      )
-    );
-    return;
-  }
+  // Only ever touch same-origin requests. The API, WebSocket and any
+  // third-party resource go straight to the network.
+  if (url.origin !== self.location.origin) return;
 
-  // Skip other API calls (no caching for mutations, auth, etc.)
-  if (request.url.includes("/api/")) return;
+  // Never intercept API traffic, even when it is proxied onto this origin.
+  if (url.pathname.startsWith("/api/") || url.pathname.includes("/api/") || url.pathname.startsWith("/ws")) return;
 
-  // For navigation requests, try network first
+  // Navigations: always the network, so pages are never served stale. When
+  // offline, fall back to the precached offline page.
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request).catch(() =>
-        caches.match(request).then((cached) => cached || new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } }))
+        caches
+          .match(OFFLINE_URL)
+          .then(
+            (cached) =>
+              cached ||
+              new Response("You are offline.", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } })
+          )
       )
     );
     return;
   }
 
-  // For static assets, try cache first then network
-  if (request.url.match(/\.(js|css|svg|png|ico|woff2?)$/)) {
+  // Static assets: cache-first, populated on first use.
+  if (isStaticAsset(url)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
-          if (response.ok) {
+          // Only store complete, same-origin ("basic") successful responses.
+          if (response.ok && response.type === "basic") {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, clone))
+              .catch(() => {});
           }
           return response;
         });

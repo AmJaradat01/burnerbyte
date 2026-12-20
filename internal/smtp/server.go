@@ -2,7 +2,10 @@ package smtp
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,34 +13,137 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/config"
 )
 
-// Server wraps the SMTP inbound processing pipeline.
+// Processor stores one inbound email for one recipient. *Handler implements
+// it. An error wrapping ErrPermanent means retrying cannot succeed (unknown
+// or expired inbox, quota exceeded); any other error is retried.
+type Processor interface {
+	Process(ctx context.Context, email *InboundEmail) error
+}
+
+// Accept errors, mapped by the listener to SMTP replies.
+var (
+	// ErrQueueFull: the in-memory processing budget is exhausted (451).
+	ErrQueueFull = errors.New("processing queue full")
+	// ErrUnavailable: the message could not be made durable, or the server
+	// is shutting down (451).
+	ErrUnavailable = errors.New("service temporarily unavailable")
+)
+
+// Server is the inbound processing pipeline: accepted messages are written
+// to the durable spool, then parsed and stored by a fixed pool of workers.
+// A message leaves the spool only once every recipient has been stored (or
+// has failed permanently), so a crash, restart or database outage after the
+// 250 reply delays delivery instead of losing it. Delivery is at-least-once:
+// a crash between storing and updating the spool can store a recipient's
+// copy twice.
 type Server struct {
 	cfg     config.SMTPConfig
-	handler *Handler
-	queue   chan *InboundEmail
-	stopped atomic.Bool
+	limits  Limits
+	handler Processor
+	spool   *Spool
+	parser  *parsePool
+
+	queue       chan *spoolJob
+	queuedBytes atomic.Int64
+	inflight    sync.Map // spool id -> struct{}
+	stopped     atomic.Bool
+
+	processTimeout time.Duration
+	now            func() time.Time
 }
 
-func NewServer(cfg config.SMTPConfig, handler *Handler) *Server {
-	queueSize := cfg.QueueSize
-	if queueSize <= 0 {
-		queueSize = 1000
+type spoolJob struct {
+	meta SpoolMeta
+	data []byte // nil: load from the spool when processed
+	size int64  // bytes reserved against the queue budget
+}
+
+// NewServer builds the pipeline. The spool directory is created if needed;
+// if it cannot be used, a directory under the OS temp dir is used instead
+// (with a warning, since it may not survive a container replacement).
+func NewServer(cfg config.SMTPConfig, handler Processor) *Server {
+	limits := LimitsFromConfig(cfg)
+	spool, err := OpenSpool(limits.SpoolDir)
+	if err != nil {
+		fallback := filepath.Join(os.TempDir(), "burnerbyte-spool")
+		slog.Warn("smtp: spool dir unusable, falling back to temp dir; mount a persistent volume and set smtp.spool_dir",
+			"spool_dir", limits.SpoolDir, "fallback", fallback, "error", err)
+		spool, err = OpenSpool(fallback)
+		if err != nil {
+			slog.Error("smtp: no usable spool directory; inbound mail will be deferred with 451", "error", err)
+		}
 	}
+	return newServer(cfg, limits, handler, spool)
+}
+
+func newServer(cfg config.SMTPConfig, limits Limits, handler Processor, spool *Spool) *Server {
 	return &Server{
-		cfg:     cfg,
-		handler: handler,
-		queue:   make(chan *InboundEmail, queueSize),
+		cfg:            cfg,
+		limits:         limits,
+		handler:        handler,
+		spool:          spool,
+		parser:         newParsePool(limits.ParseWorkers, limits.ParseTimeout, limits.MaxMIMEParts),
+		queue:          make(chan *spoolJob, limits.QueueSize),
+		processTimeout: 2 * time.Minute,
+		now:            time.Now,
 	}
 }
 
-func (s *Server) Start(ctx context.Context) error {
-	workers := s.cfg.Workers
-	if workers <= 0 {
-		workers = 4
-	}
+// Limits returns the effective limits.
+func (s *Server) Limits() Limits { return s.limits }
 
+// reserve claims n bytes of the in-memory queue budget.
+func (s *Server) reserve(n int64) bool {
+	for {
+		cur := s.queuedBytes.Load()
+		if cur+n > s.limits.QueueMaxBytes {
+			return false
+		}
+		if s.queuedBytes.CompareAndSwap(cur, cur+n) {
+			return true
+		}
+	}
+}
+
+func (s *Server) release(n int64) { s.queuedBytes.Add(-n) }
+
+// Accept makes a message durable and queues it for processing. It returns
+// only after the message is fsynced to the spool, so the caller may answer
+// 250. ErrQueueFull and ErrUnavailable mean the caller should answer 451.
+func (s *Server) Accept(from string, rcpts []string, data []byte, remoteIP string) (string, error) {
+	if s.stopped.Load() || s.spool == nil {
+		return "", ErrUnavailable
+	}
+	size := int64(len(data))
+	if len(s.queue) >= cap(s.queue) || !s.reserve(size) {
+		return "", ErrQueueFull
+	}
+	meta, err := s.spool.Write(SpoolMeta{
+		From: from, Recipients: rcpts, RemoteIP: remoteIP, ReceivedAt: s.now().UTC(),
+	}, data)
+	if err != nil {
+		s.release(size)
+		slog.Error("smtp: failed to spool message", "error", err)
+		return "", ErrUnavailable
+	}
+	s.inflight.Store(meta.ID, struct{}{})
+	select {
+	case s.queue <- &spoolJob{meta: meta, data: data, size: size}:
+	default:
+		// Lost a race for the last slot. The message is durable; the spool
+		// scanner will pick it up.
+		s.release(size)
+		s.inflight.Delete(meta.ID)
+	}
+	return meta.ID, nil
+}
+
+// Start runs the workers and the spool scanner until ctx is cancelled. On
+// shutdown it stops accepting, lets each worker finish its current message
+// and returns; anything still queued stays in the spool for the next start.
+func (s *Server) Start(ctx context.Context) error {
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for i := 0; i < s.limits.Workers; i++ {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
@@ -46,50 +152,191 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	slog.Info("smtp server started",
-		"listen", s.cfg.Listen,
-		"hostname", s.cfg.Hostname,
-		"queue_size", s.cfg.QueueSize,
-		"workers", workers,
-	)
+		"listen", s.cfg.Listen, "hostname", s.cfg.Hostname,
+		"queue_size", s.limits.QueueSize, "queue_max_bytes", s.limits.QueueMaxBytes,
+		"workers", s.limits.Workers, "spool_dir", s.spoolDir())
 
-	<-ctx.Done()
-	s.stopped.Store(true) // Prevent new enqueues before closing channel
-	close(s.queue)
-	wg.Wait() // Wait for workers to drain
+	if s.spool != nil {
+		s.scanSpool(true)
+		ticker := time.NewTicker(s.limits.SpoolRetryInterval)
+		defer ticker.Stop()
+	loop:
+		for {
+			select {
+			case <-ctx.Done():
+				break loop
+			case <-ticker.C:
+				s.scanSpool(false)
+			}
+		}
+	} else {
+		<-ctx.Done()
+	}
+	s.stopped.Store(true)
+	wg.Wait()
 	return nil
 }
 
-// Enqueue adds a parsed email to the processing queue.
-// Returns false if the queue is full or the server is shutting down.
-func (s *Server) Enqueue(email *InboundEmail) bool {
-	if s.stopped.Load() {
-		return false
+func (s *Server) spoolDir() string {
+	if s.spool == nil {
+		return ""
 	}
-	select {
-	case s.queue <- email:
-		return true
-	default:
-		slog.Warn("smtp queue full, rejecting email", "to", email.To)
-		return false
+	return s.spool.Dir()
+}
+
+// scanSpool queues spooled messages that are due and not already queued
+// (all of them on startup, which is how mail accepted before a crash is
+// recovered). Queued items are loaded from disk lazily and still count
+// against the byte budget, so recovery cannot exhaust memory.
+func (s *Server) scanSpool(startup bool) {
+	metas, err := s.spool.List()
+	if err != nil {
+		slog.Error("smtp spool: scan failed", "error", err)
+		return
+	}
+	now := s.now()
+	queued := 0
+	for _, m := range metas {
+		if _, busy := s.inflight.Load(m.ID); busy {
+			continue
+		}
+		if !startup && m.NextAttempt.After(now) {
+			continue
+		}
+		if len(s.queue) >= cap(s.queue) || !s.reserve(m.Size) {
+			break // budget exhausted; the rest wait for the next scan
+		}
+		s.inflight.Store(m.ID, struct{}{})
+		select {
+		case s.queue <- &spoolJob{meta: m, size: m.Size}:
+			queued++
+		default:
+			s.release(m.Size)
+			s.inflight.Delete(m.ID)
+		}
+	}
+	if queued > 0 {
+		slog.Info("smtp spool: queued spooled messages", "count", queued, "recovery", startup)
 	}
 }
 
 func (s *Server) worker(ctx context.Context, id int) {
-	slog.Debug("smtp worker started", "worker_id", id)
-	for email := range s.queue {
-		s.processOne(ctx, id, email)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-s.queue:
+			s.processJob(id, job)
+		}
 	}
 }
 
-func (s *Server) processOne(ctx context.Context, id int, email *InboundEmail) {
-	processCtx := ctx
-	if ctx.Err() != nil {
-		var cancel context.CancelFunc
-		processCtx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel() // Now correctly scoped to this function call
+// retryDelay backs off from the scan interval up to an hour.
+func (s *Server) retryDelay(attempts int) time.Duration {
+	d := s.limits.SpoolRetryInterval
+	for i := 1; i < attempts && d < time.Hour; i++ {
+		d *= 2
 	}
-	if err := s.handler.Process(processCtx, email); err != nil {
-		slog.Error("smtp worker: failed to process email",
-			"worker_id", id, "to", email.To, "error", err)
+	if d > time.Hour {
+		d = time.Hour
 	}
+	return d
+}
+
+// processJob parses a spooled message once and stores it for every
+// recipient not yet delivered, then removes it from the spool or schedules
+// a retry.
+func (s *Server) processJob(workerID int, job *spoolJob) {
+	defer func() {
+		s.release(job.size)
+		s.inflight.Delete(job.meta.ID)
+	}()
+	meta := job.meta
+
+	data := job.data
+	if data == nil {
+		var err error
+		if data, err = s.spool.ReadData(meta.ID); err != nil {
+			slog.Error("smtp spool: cannot read message", "spool_id", meta.ID, "error", err)
+			return
+		}
+	}
+
+	pm := s.parse(meta, data)
+	var lastErr error
+	for _, rcpt := range meta.pending() {
+		email := &InboundEmail{
+			MessageID:    pm.MessageID,
+			From:         meta.From,
+			To:           rcpt,
+			Subject:      pm.Subject,
+			BodyText:     pm.Text,
+			BodyHTML:     pm.HTML,
+			Headers:      pm.Headers,
+			SizeBytes:    meta.Size,
+			Attachments:  pm.Attachments,
+			ReceivedAt:   meta.ReceivedAt,
+			ConnectingIP: meta.RemoteIP,
+		}
+		sanitizeInbound(email)
+
+		// Detached from the server context so a shutdown does not abort an
+		// insert half-way; bounded so a hung database cannot hold a worker.
+		ctx, cancel := context.WithTimeout(context.Background(), s.processTimeout)
+		err := s.handler.Process(ctx, email)
+		cancel()
+		switch {
+		case err == nil:
+			meta.Delivered = append(meta.Delivered, rcpt)
+		case errors.Is(err, ErrPermanent):
+			slog.Warn("smtp: message not deliverable to recipient, dropping",
+				"spool_id", meta.ID, "message_id", pm.MessageID, "to", rcpt, "from", meta.From, "reason", err)
+			meta.Delivered = append(meta.Delivered, rcpt)
+		default:
+			lastErr = err
+			slog.Error("smtp: failed to store message, will retry",
+				"worker_id", workerID, "spool_id", meta.ID, "message_id", pm.MessageID,
+				"to", rcpt, "from", meta.From, "attempt", meta.Attempts+1, "error", err)
+		}
+	}
+
+	if lastErr == nil {
+		if err := s.spool.Remove(meta.ID); err != nil {
+			slog.Error("smtp spool: failed to remove processed message", "spool_id", meta.ID, "error", err)
+		}
+		return
+	}
+
+	meta.Attempts++
+	meta.LastError = lastErr.Error()
+	meta.NextAttempt = s.now().Add(s.retryDelay(meta.Attempts))
+	if s.now().Sub(meta.ReceivedAt) > s.limits.SpoolMaxAge {
+		slog.Error("smtp spool: giving up on message after max age, moved to failed/",
+			"spool_id", meta.ID, "message_id", pm.MessageID, "attempts", meta.Attempts, "error", lastErr)
+		if err := s.spool.MoveToFailed(meta); err != nil {
+			slog.Error("smtp spool: failed to park message", "spool_id", meta.ID, "error", err)
+		}
+		return
+	}
+	if err := s.spool.UpdateMeta(meta); err != nil {
+		slog.Error("smtp spool: failed to record retry state", "spool_id", meta.ID, "error", err)
+	}
+}
+
+// parse turns raw bytes into a parsedMessage, falling back to the raw text
+// when the structure exceeds the limits (possible for messages spooled
+// under older limits), the parser errors, or it exceeds its time budget.
+func (s *Server) parse(meta SpoolMeta, data []byte) *parsedMessage {
+	if err := ScanMIME(data, s.limits.MaxMIMEDepth, s.limits.MaxMIMEParts); err != nil {
+		slog.Warn("smtp: message exceeds MIME limits, storing raw", "spool_id", meta.ID, "reason", err)
+		return fallbackMessage(data)
+	}
+	env, err := s.parser.Parse(context.Background(), data)
+	if err != nil {
+		pm := fallbackMessage(data)
+		slog.Warn("smtp: MIME parse failed, storing raw text",
+			"spool_id", meta.ID, "message_id", pm.MessageID, "from", meta.From, "error", err)
+		return pm
+	}
+	return fromEnvelope(env)
 }

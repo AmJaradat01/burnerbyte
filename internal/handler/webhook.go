@@ -163,7 +163,7 @@ func (h *WebhookHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.svc.Delete(r.Context(), teamID, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed")
+		writeServiceError(w, err)
 		return
 	}
 	auditRecordEnhanced(r, orgID, "webhook.deleted", "webhook", id, resourceName, map[string]any{"webhook_id": id.String(), "webhook_url": webhookURL})
@@ -197,7 +197,7 @@ func (h *WebhookHandler) ListDeliveryLogs(w http.ResponseWriter, r *http.Request
 	page, perPage := parsePagination(r)
 	logs, total, err := h.svc.ListDeliveryLogs(r.Context(), teamID, webhookID, page, perPage)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed")
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(logs, total, page, perPage))
@@ -227,9 +227,9 @@ func (h *WebhookHandler) WebhookStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid webhook ID")
 		return
 	}
-	stats, err := h.svc.GetWebhookStats(r.Context(), webhookID)
+	stats, err := h.svc.GetWebhookStats(r.Context(), teamID, webhookID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed")
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)

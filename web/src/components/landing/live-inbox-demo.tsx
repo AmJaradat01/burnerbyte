@@ -55,11 +55,21 @@ type Phase = "live" | "burning" | "expired";
  */
 export function LiveInboxDemo({ labels, staticPreview = false }: { labels: LiveInboxDemoLabels; staticPreview?: boolean }) {
   const [reduced, setReduced] = useState(false);
-  const [local, setLocal] = useState(INITIAL_LOCAL);
-  const [domain, setDomain] = useState(DOMAINS[0]);
-  const [seconds, setSeconds] = useState(START_SECONDS);
-  const [arrived, setArrived] = useState(DEMO_EMAILS.length);
-  const [phase, setPhase] = useState<Phase>("live");
+  const [animLocal, setLocal] = useState(INITIAL_LOCAL);
+  const [animDomain, setDomain] = useState(DOMAINS[0]);
+  const [animSeconds, setSeconds] = useState(START_SECONDS);
+  const [animArrived, setArrived] = useState(DEMO_EMAILS.length);
+  const [animPhase, setPhase] = useState<Phase>("live");
+
+  // Reduced motion and the static preview show the resting first frame. It is
+  // derived here rather than written back into the animation state by an
+  // effect, so switching modes never renders a mid-cycle frame first.
+  const still = reduced || staticPreview;
+  const local = still ? INITIAL_LOCAL : animLocal;
+  const domain = still ? DOMAINS[0] : animDomain;
+  const seconds = still ? START_SECONDS : animSeconds;
+  const arrived = still ? DEMO_EMAILS.length : animArrived;
+  const phase: Phase = still ? "live" : animPhase;
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -70,14 +80,7 @@ export function LiveInboxDemo({ labels, staticPreview = false }: { labels: LiveI
   }, []);
 
   useEffect(() => {
-    if (reduced || staticPreview) {
-      setLocal(INITIAL_LOCAL);
-      setDomain(DOMAINS[0]);
-      setSeconds(START_SECONDS);
-      setArrived(DEMO_EMAILS.length);
-      setPhase("live");
-      return;
-    }
+    if (still) return;
 
     let cancelled = false;
     const timeouts: ReturnType<typeof setTimeout>[] = [];
@@ -134,7 +137,7 @@ export function LiveInboxDemo({ labels, staticPreview = false }: { labels: LiveI
       if (countdown) clearInterval(countdown);
       if (burndown) clearInterval(burndown);
     };
-  }, [reduced, staticPreview]);
+  }, [still]);
 
   const expired = phase === "expired";
   const dimmed = phase === "expired" || phase === "burning";

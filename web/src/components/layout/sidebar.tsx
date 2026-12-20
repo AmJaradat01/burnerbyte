@@ -282,7 +282,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
             variant="ghost"
             size="sm"
             className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive transition-colors duration-150"
-            onClick={logout}
+            onClick={() => logout()}
             title={tc("signOut")}
             aria-label={tc("signOut")}
           >

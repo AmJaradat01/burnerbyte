@@ -170,3 +170,12 @@ func (r *EmailRepo) DeleteExpiredReturningIDs(ctx context.Context) ([]uuid.UUID,
 	}
 	return ids, nil
 }
+
+// InboxUsage returns the number of stored emails and their total size for
+// an inbox, for the per-inbox limits enforced at SMTP accept time.
+func (r *EmailRepo) InboxUsage(ctx context.Context, inboxID uuid.UUID) (count int64, bytes int64, err error) {
+	err = r.db.QueryRow(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM emails WHERE inbox_id = $1`, inboxID).
+		Scan(&count, &bytes)
+	return count, bytes, err
+}

@@ -1,6 +1,9 @@
 package smtp
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // TestCalcSpamScore covers the deterministic header/SPF scoring. ConnectingIP
 // is left empty in every case so the network SPF TXT lookup is skipped and the
@@ -42,7 +45,7 @@ func TestCalcSpamScore(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e := clean()
 			tt.mut(e)
-			if got := calcSpamScore(e); got != tt.want {
+			if got := calcSpamScore(context.Background(), e, nil); got != tt.want {
 				t.Fatalf("calcSpamScore = %v, want %v", got, tt.want)
 			}
 		})

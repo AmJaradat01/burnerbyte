@@ -36,27 +36,31 @@ func NewAuthHandler(svc *service.AuthService, sso *auth.SSOManager, cfg *config.
 }
 
 func (h *AuthHandler) PublicRoutes(r chi.Router, rl *middleware.RateLimiter) {
-	r.With(rl.LoginLimiter).Post("/auth/register", h.Register)
-	r.With(rl.LoginLimiter).Post("/auth/login", h.Login)
-	r.With(rl.LoginLimiter).Post("/auth/login/resolve", h.ResolveLogin)
-	r.With(rl.LoginLimiter).Get("/auth/login/pending-sessions", h.GetPendingSessions)
-	// These two are the only endpoints that act on the httpOnly refresh
-	// cookie, so they are the only ones a cross-site POST could drive. Under
-	// the default SameSite=Lax the browser withholds the cookie anyway; the
-	// origin check is what covers auth_cookie.same_site = "none".
+	// Endpoints that issue or act on the httpOnly refresh cookie are guarded
+	// by an Origin check. Under the default SameSite=Lax the browser withholds
+	// the cookie on cross-site POSTs anyway; the check is what covers
+	// auth_cookie.same_site = "none". Login, register, conflict resolution
+	// and the SSO code exchange all set that cookie, so a cross-site form
+	// could otherwise sign the victim's browser in to an attacker's account
+	// (login CSRF). Non-browser clients send no Origin and are unaffected.
 	sameOrigin := middleware.SameOrigin(h.cfg.CORS.AllowedOrigins)
-	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/refresh", h.Refresh)
-	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/logout", h.Logout)
+
+	r.With(rl.RegisterLimiter, sameOrigin).Post("/auth/register", h.Register)
+	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/login", h.Login)
+	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/login/resolve", h.ResolveLogin)
+	r.With(rl.LoginLimiter).Get("/auth/login/pending-sessions", h.GetPendingSessions)
+	r.With(rl.SessionLimiter, sameOrigin).Post("/auth/refresh", h.Refresh)
+	r.With(rl.SessionLimiter, sameOrigin).Post("/auth/logout", h.Logout)
 	r.With(rl.ForgotPasswordLimiter).Post("/auth/forgot-password", h.ForgotPassword)
-	r.With(rl.LoginLimiter).Post("/auth/reset-password", h.ResetPassword)
-	r.With(rl.LoginLimiter).Get("/auth/verify-email/{token}", h.VerifyEmail)
-	r.Get("/auth/sso/{provider}", h.SSORedirect)
-	r.With(rl.LoginLimiter).Get("/auth/sso/{provider}/callback", h.SSOCallback)
-	r.With(rl.LoginLimiter).Post("/auth/sso/exchange", h.SSOExchange)
+	r.With(rl.TokenLimiter).Post("/auth/reset-password", h.ResetPassword)
+	r.With(rl.TokenLimiter).Get("/auth/verify-email/{token}", h.VerifyEmail)
+	r.With(rl.SSOLimiter).Get("/auth/sso/{provider}", h.SSORedirect)
+	r.With(rl.SSOLimiter).Get("/auth/sso/{provider}/callback", h.SSOCallback)
+	r.With(rl.SSOLimiter, sameOrigin).Post("/auth/sso/exchange", h.SSOExchange)
 	r.Get("/auth/sso-status", h.SSOStatus)
 }
 
-func (h *AuthHandler) AuthenticatedRoutes(r chi.Router) {
+func (h *AuthHandler) AuthenticatedRoutes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Get("/auth/me", h.GetMe)
 	r.Patch("/auth/me", h.UpdateProfile)
 	r.Put("/auth/me/password", h.ChangePassword)
@@ -67,6 +71,7 @@ func (h *AuthHandler) AuthenticatedRoutes(r chi.Router) {
 	r.Get("/auth/datetime-settings", h.GetDateTimeSettings)
 	r.Get("/auth/me/sso", h.ListSSOIdentities)
 	r.Delete("/auth/me/sso/{provider}", h.UnlinkSSO)
+	r.With(rl.SSOLimiter).Post("/auth/sso/{provider}/link", h.SSOLinkStart)
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -99,14 +104,27 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if input.UseCookie && tokens != nil {
+	auditRecordEnhanced(r, uuid.Nil, "user.registered", "user", user.ID, user.Email, map[string]any{"email": user.Email, "display_name": user.DisplayName, "ip_address": clientip.From(r), "verification_required": tokens == nil})
+	if tokens == nil {
+		// security.require_email_verification is on: no session until the
+		// address is confirmed.
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"user":                  user,
+			"tokens":                nil,
+			"verification_required": true,
+			"code":                  "email_unverified",
+			"message":               "account created; check your inbox and verify your email address before signing in",
+		})
+		return
+	}
+	if input.UseCookie {
 		setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
 		tokens = stripRefreshToken(tokens)
 	}
-	auditRecordEnhanced(r, uuid.Nil, "user.registered", "user", user.ID, user.Email, map[string]any{"email": user.Email, "display_name": user.DisplayName, "ip_address": clientip.From(r)})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":   user,
-		"tokens": tokens,
+		"user":                  user,
+		"tokens":                tokens,
+		"verification_required": false,
 	})
 }
 
@@ -162,12 +180,23 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		reason := "invalid_credentials"
-		if strings.Contains(err.Error(), "SSO login required") {
+		msg := err.Error()
+		var reason string
+		switch {
+		case errors.Is(err, service.ErrInvalidCredentials):
+			reason = "invalid_credentials"
+		case strings.Contains(msg, "SSO login required"):
+			// Only reachable with the correct password.
 			reason = "sso_enforced"
+		case strings.Contains(msg, "locked to"):
+			reason = "auth_method_locked"
+		default:
+			slog.Error("login failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
 		}
 		auditRecordEnhanced(r, uuid.Nil, "user.login_failed", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "reason": reason})
-		writeError(w, http.StatusUnauthorized, err.Error())
+		writeError(w, http.StatusUnauthorized, msg)
 		return
 	}
 
@@ -252,6 +281,17 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 			// The cookie is dead (expired, revoked, or reused); expire it so
 			// the browser stops replaying it.
 			clearRefreshCookie(w, r, h.cfg)
+		}
+		var unverified *service.EmailNotVerifiedError
+		if errors.As(err, &unverified) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "verify your email address before signing in",
+				"code":  "email_unverified",
+			})
+			return
+		}
+		if errors.Is(err, service.ErrRefreshTokenReused) {
+			auditRecordEnhanced(r, uuid.Nil, "session.refresh_reuse_detected", "session", uuid.Nil, "", map[string]any{"ip_address": clientip.From(r)})
 		}
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -429,22 +469,35 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input domain.ChangePasswordInput
+	var input struct {
+		domain.ChangePasswordInput
+		UseCookie bool `json:"use_cookie"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	// Revoke all refresh sessions on password change. The current access token
-	// remains valid until expiry; the middleware's password_changed_at check
-	// ensures tokens issued before the change are rejected on next refresh.
-	if err := h.svc.ChangePassword(r.Context(), uc.UserID, input, uuid.Nil); err != nil {
+	// Every other session is revoked; the caller's own session (identified by
+	// the access token's sid claim) is kept. The password change invalidates
+	// all access tokens minted before it, so a fresh one is returned and the
+	// caller stays signed in.
+	tokens, err := h.svc.ChangePassword(r.Context(), uc.UserID, input.ChangePasswordInput, uc.SessionID, clientip.From(r), r.UserAgent())
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	currentKept := tokens != nil && tokens.RefreshToken == ""
+	if !currentKept && tokens != nil && input.UseCookie {
+		// No current session could be kept, so a new one was created.
+		setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
+		tokens = stripRefreshToken(tokens)
+	}
 
-	auditRecordEnhanced(r, uuid.Nil, "user.password_changed", "user", uc.UserID, uc.Email, map[string]any{"email": uc.Email, "sessions_revoked": true})
-	writeJSON(w, http.StatusOK, map[string]string{"message": "password changed"})
+	auditRecordEnhanced(r, uuid.Nil, "user.password_changed", "user", uc.UserID, uc.Email, map[string]any{
+		"email": uc.Email, "sessions_revoked": true, "current_session_kept": currentKept,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "password changed", "tokens": tokens})
 }
 
 func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
@@ -559,45 +612,67 @@ func (h *AuthHandler) SSOStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// SSORedirect starts an SSO sign-in by navigating the browser to the
+// provider. It is a public route, so it only ever starts a login: linking
+// needs an authenticated caller and goes through SSOLinkStart.
 func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 	if !h.sso.IsProviderConfigured(providerName) {
 		writeError(w, http.StatusNotFound, "SSO provider not configured")
 		return
 	}
+	if r.URL.Query().Get("intent") == "link" {
+		// A top-level navigation carries no bearer token, so the link
+		// intent could never be tied to an account here; the old flow
+		// silently fell through to "sign in before linking".
+		writeError(w, http.StatusBadRequest, "linking an SSO account must be started with POST /api/v1/auth/sso/{provider}/link")
+		return
+	}
+	redirectURL, ok := h.startSSO(w, r, providerName, "", nil)
+	if !ok {
+		return
+	}
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+// SSOLinkStart begins linking an SSO identity to the signed-in account.
+//
+// The profile page used to navigate to GET /auth/sso/{provider}?intent=link.
+// A navigation sends no Authorization header, so the public redirect handler
+// never saw a user and every link attempt failed. This authenticated endpoint
+// records the link intent against the caller's own user ID server-side, sets
+// the state cookies (the client calls it with credentials), and returns the
+// provider URL for the client to navigate to.
+func (h *AuthHandler) SSOLinkStart(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	if uc == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	providerName := chi.URLParam(r, "provider")
+	if !h.sso.IsProviderConfigured(providerName) {
+		writeError(w, http.StatusNotFound, "SSO provider not configured")
+		return
+	}
+	userID := uc.UserID
+	redirectURL, ok := h.startSSO(w, r, providerName, "link", &userID)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"redirect_url": redirectURL})
+}
+
+// startSSO generates a state value, records its intent server-side, sets the
+// state and origin cookies and returns the provider's authorization URL. On
+// failure it writes the error response and returns ok == false.
+func (h *AuthHandler) startSSO(w http.ResponseWriter, r *http.Request, providerName, intent string, linkUser *uuid.UUID) (string, bool) {
 	state, err := h.sso.GenerateState()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate state")
-		return
+		return "", false
 	}
 
-	// Read intent (empty = login, "link" = account linking)
-	intent := r.URL.Query().Get("intent")
-
-	// Capture the frontend origin so the callback can redirect back
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		if ref := r.Header.Get("Referer"); ref != "" {
-			if u, err := url.Parse(ref); err == nil {
-				origin = u.Scheme + "://" + u.Host
-			}
-		}
-	}
-	if origin == "" {
-		origin = h.cfg.Server.FrontendURL // fallback to config
-	}
-
-	// Validate origin against allowed origins
-	validOrigin := false
-	for _, allowed := range h.cfg.CORS.AllowedOrigins {
-		if origin == allowed {
-			validOrigin = true
-			break
-		}
-	}
-	if !validOrigin {
-		origin = h.cfg.Server.FrontendURL
-	}
+	origin := h.ssoOrigin(r)
 	scheme := "http"
 	if clientip.IsHTTPSFrom(r) {
 		scheme = "https"
@@ -606,23 +681,16 @@ func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 	// The intent is recorded server-side against the random state value. The
 	// cookie carries only that opaque value, so a client that can write the
 	// cookie still cannot choose which account a link targets.
-	var linkUser *uuid.UUID
-	if intent == "link" {
-		uc := auth.GetUser(r.Context())
-		if uc == nil {
-			// A link must be started from an authenticated session. Without
-			// one there is no account to attach the identity to.
-			writeError(w, http.StatusUnauthorized, "sign in before linking an SSO account")
-			return
-		}
-		linkUser = &uc.UserID
-	} else {
-		intent = ""
-	}
 	if err := h.ssoState.Store(r.Context(), state, intent, origin, linkUser); err != nil {
 		slog.Error("failed to store SSO state", "error", err, "provider", providerName)
 		writeError(w, http.StatusInternalServerError, "failed to start SSO")
-		return
+		return "", false
+	}
+
+	redirectURL, err := h.sso.RedirectURL(r.Context(), providerName, state)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return "", false
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -635,12 +703,27 @@ func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: scheme == "https",
 	})
-	redirectURL, err := h.sso.RedirectURL(r.Context(), providerName, state)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
+	return redirectURL, true
+}
+
+// ssoOrigin determines the frontend origin the callback redirects back to:
+// the request's Origin (or Referer) when it is an allowed CORS origin,
+// otherwise the configured frontend URL.
+func (h *AuthHandler) ssoOrigin(r *http.Request) string {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if ref := r.Header.Get("Referer"); ref != "" {
+			if u, err := url.Parse(ref); err == nil {
+				origin = u.Scheme + "://" + u.Host
+			}
+		}
 	}
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	for _, allowed := range h.cfg.CORS.AllowedOrigins {
+		if origin != "" && origin == allowed {
+			return origin
+		}
+	}
+	return h.cfg.Server.FrontendURL
 }
 
 func (h *AuthHandler) SSOCallback(w http.ResponseWriter, r *http.Request) {
@@ -791,6 +874,9 @@ func ssoLoginErrorMessage(err error) string {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "is not verified by"),
+		strings.Contains(msg, "has not been verified"),
+		strings.Contains(msg, "is not allowed for SSO"),
+		strings.Contains(msg, "is not available"),
 		strings.Contains(msg, "requires an invite"),
 		strings.Contains(msg, "is not allowed for this invite"),
 		strings.Contains(msg, "locked to SSO"),

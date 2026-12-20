@@ -14,7 +14,7 @@ import (
 // substitute a fake and exercise the send-failure path. *mailer.Mailer
 // satisfies this interface, so production wiring is unchanged.
 type emailSender interface {
-	Send(to, subject, templateName string, data any) error
+	SendContext(ctx context.Context, to, subject, templateName string, data any) error
 }
 
 // InviteExpiryJob returns a worker function that finds invites expiring within
@@ -40,7 +40,10 @@ func InviteExpiryJob(orgRepo *postgres.OrgRepo, userRepo *postgres.UserRepo, ml 
 			}
 
 			hoursLeft := int(time.Until(invite.ExpiresAt).Hours())
-			if err := ml.Send(inviter.Email, "Invite expiring soon", "invite_expiry.html", map[string]string{
+			// The job's context bounds each send (the mailer adds its own
+			// dial/send timeouts), so shutdown is not held up by a stalled
+			// relay and one bad relay cannot wedge the whole run.
+			if err := ml.SendContext(ctx, inviter.Email, "Invite expiring soon", "invite_expiry.html", map[string]string{
 				"InviteeEmail": invite.Email,
 				"HoursLeft":    fmt.Sprintf("%d", hoursLeft),
 				"InviteURL":    fmt.Sprintf("%s/settings?tab=users", baseURL),

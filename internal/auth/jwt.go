@@ -16,6 +16,42 @@ type Claims struct {
 	jwt.RegisteredClaims
 	Email         string `json:"email"`
 	IsSystemAdmin bool   `json:"is_system_admin"`
+	// SessionID ("sid") names the refresh-token session the access token was
+	// minted for. It lets a request identify its own session — a password
+	// change keeps the caller's session and revokes the rest. Empty on tokens
+	// minted before this claim existed.
+	SessionID string `json:"sid,omitempty"`
+	// IssuedAtMs repeats iat with millisecond precision. The registered iat
+	// claim is whole seconds, while password_changed_at is stored with
+	// microseconds, so a token minted in the same second as a password change
+	// compared as "before" it and was rejected — the first request after
+	// registering or changing a password failed. Zero on older tokens.
+	IssuedAtMs int64 `json:"iat_ms,omitempty"`
+}
+
+// IssuedBefore reports whether the token was issued strictly before t. It uses
+// the millisecond iat when present and otherwise falls back to comparing whole
+// seconds, so a token is never judged older than the instant it was minted.
+func (c *Claims) IssuedBefore(t time.Time) bool {
+	if c.IssuedAtMs > 0 {
+		return c.IssuedAtMs < t.UnixMilli()
+	}
+	if c.IssuedAt == nil {
+		return false
+	}
+	return c.IssuedAt.Unix() < t.Unix()
+}
+
+// SessionUUID returns the parsed sid claim, or uuid.Nil when absent/invalid.
+func (c *Claims) SessionUUID() uuid.UUID {
+	if c.SessionID == "" {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(c.SessionID)
+	if err != nil {
+		return uuid.Nil
+	}
+	return id
 }
 
 type TokenManager struct {
@@ -32,7 +68,15 @@ func NewTokenManager(cfg config.JWTConfig) *TokenManager {
 	}
 }
 
+// GenerateAccessToken mints an access token that is not tied to a session.
+// Prefer GenerateSessionAccessToken wherever a session row exists.
 func (tm *TokenManager) GenerateAccessToken(userID uuid.UUID, email string, isSystemAdmin bool) (string, error) {
+	return tm.GenerateSessionAccessToken(userID, email, isSystemAdmin, uuid.Nil)
+}
+
+// GenerateSessionAccessToken mints an access token bound to the given
+// refresh-token session (carried in the "sid" claim).
+func (tm *TokenManager) GenerateSessionAccessToken(userID uuid.UUID, email string, isSystemAdmin bool, sessionID uuid.UUID) (string, error) {
 	now := time.Now()
 	claims := Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -42,6 +86,10 @@ func (tm *TokenManager) GenerateAccessToken(userID uuid.UUID, email string, isSy
 		},
 		Email:         email,
 		IsSystemAdmin: isSystemAdmin,
+		IssuedAtMs:    now.UnixMilli(),
+	}
+	if sessionID != uuid.Nil {
+		claims.SessionID = sessionID.String()
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

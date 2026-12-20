@@ -148,6 +148,29 @@ func (r *OrgRepo) CreateMembership(ctx context.Context, m *domain.OrgMembership)
 	return nil
 }
 
+// CreateMembershipIfAbsent inserts the membership unless the user already
+// belongs to the org, reporting whether a row was created. Unlike
+// CreateMembership it never raises a unique violation, so it is safe inside a
+// transaction (a failed statement aborts a Postgres transaction even when the
+// caller ignores the error).
+func (r *OrgRepo) CreateMembershipIfAbsent(ctx context.Context, m *domain.OrgMembership) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`INSERT INTO org_memberships (id, user_id, org_id, role) VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (user_id, org_id) DO NOTHING`,
+		m.ID, m.UserID, m.OrgID, m.Role)
+	if err != nil {
+		return false, fmt.Errorf("create membership: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// CountMembershipsByUser returns how many orgs the user belongs to.
+func (r *OrgRepo) CountMembershipsByUser(ctx context.Context, userID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM org_memberships WHERE user_id = $1`, userID).Scan(&n)
+	return n, err
+}
+
 func (r *OrgRepo) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*domain.OrgMembership, error) {
 	var m domain.OrgMembership
 	err := r.db.QueryRow(ctx,
@@ -218,6 +241,7 @@ func (r *OrgRepo) CountOwners(ctx context.Context, orgID uuid.UUID) (int, error)
 // ── Invites ──
 
 func (r *OrgRepo) CreateInvite(ctx context.Context, inv *domain.Invite) error {
+	inv.Email = domain.NormalizeEmail(inv.Email)
 	allowedAuth, _ := json.Marshal(inv.AllowedAuth)
 	if len(inv.AllowedAuth) == 0 {
 		allowedAuth = []byte(`["any"]`)
@@ -257,9 +281,29 @@ func (r *OrgRepo) MarkInviteAccepted(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// DeleteInvite deletes an invite of the given org; ErrNotFound when no such
+// invite exists in that org.
 func (r *OrgRepo) DeleteInvite(ctx context.Context, orgID, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM invites WHERE id = $1 AND org_id = $2`, id, orgID)
-	return err
+	tag, err := r.db.Exec(ctx, `DELETE FROM invites WHERE id = $1 AND org_id = $2`, id, orgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetInviteInOrg returns an invite only if it belongs to orgID.
+func (r *OrgRepo) GetInviteInOrg(ctx context.Context, orgID, id uuid.UUID) (*domain.Invite, error) {
+	inv, err := r.GetInviteByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if inv.OrgID != orgID {
+		return nil, ErrNotFound
+	}
+	return inv, nil
 }
 
 func (r *OrgRepo) GetInviteByID(ctx context.Context, id uuid.UUID) (*domain.Invite, error) {
@@ -445,9 +489,9 @@ func (r *OrgRepo) GetPendingInviteByEmail(ctx context.Context, email string) (*d
 	err := r.db.QueryRow(ctx,
 		`SELECT id, org_id, team_id, email, org_role, team_role, token_hash, invited_by, accepted_at, expires_at, created_at, allowed_auth
 		 FROM invites
-		 WHERE email = $1 AND accepted_at IS NULL AND expires_at > NOW()
+		 WHERE LOWER(email) = $1 AND accepted_at IS NULL AND expires_at > NOW()
 		 ORDER BY created_at DESC
-		 LIMIT 1`, email).
+		 LIMIT 1`, domain.NormalizeEmail(email)).
 		Scan(&inv.ID, &inv.OrgID, &inv.TeamID, &inv.Email, &inv.OrgRole, &inv.TeamRole,
 			&inv.Token, &inv.InvitedBy, &inv.AcceptedAt, &inv.ExpiresAt, &inv.CreatedAt, &allowedAuth)
 	if err != nil {

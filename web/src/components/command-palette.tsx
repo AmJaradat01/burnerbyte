@@ -55,23 +55,29 @@ const actionItems: CommandItem[] = [
   { label: "Sign Out", icon: LogOut, group: "Actions", action: "logout" },
 ];
 
+/** Recently used command labels. The palette only renders on the client
+ *  (the app shell mounts it after the auth bootstrap), so reading storage
+ *  in the state initializer cannot cause a hydration mismatch. */
+function readRecents(): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem("cmd-recents") ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string").slice(0, 5) : [];
+  } catch {
+    // Corrupt or inaccessible storage: start with no recents.
+    return [];
+  }
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [recents, setRecents] = useState<string[]>([]);
+  const [recents, setRecents] = useState<string[]>(readRecents);
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
   const listRef = useRef<HTMLDivElement>(null);
-
-  // Load recents from localStorage
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem("cmd-recents");
-      if (stored) setRecents(JSON.parse(stored));
-    } catch {}
-  }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -99,15 +105,13 @@ export function CommandPalette() {
   const actionFiltered = filtered.filter((item) => item.group === "Actions");
   const groupedFiltered = [...navFiltered, ...actionFiltered];
 
-  // Reset selection when query changes
-  useEffect(() => { setSelectedIndex(0); }, [query]);
-
   const executeItem = useCallback(
     (item: CommandItem) => {
       // Track recent
       const updated = [item.label, ...recents.filter((r) => r !== item.label)].slice(0, 5);
       setRecents(updated);
-      try { localStorage.setItem("cmd-recents", JSON.stringify(updated)); } catch {}
+      // Recents are a convenience; a full or blocked storage must not break navigation.
+      try { localStorage.setItem("cmd-recents", JSON.stringify(updated)); } catch { /* storage unavailable */ }
 
       if (item.action === "logout") {
         logout();
@@ -154,7 +158,11 @@ export function CommandPalette() {
         <Input
           placeholder="Search pages… (⌘K)"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            // A new query means a new result list: start at its first item.
+            setSelectedIndex(0);
+          }}
           className="border-0 border-b rounded-none focus-visible:ring-2 focus-visible:ring-ring/40"
           autoFocus
           onKeyDown={handleKeyDown}

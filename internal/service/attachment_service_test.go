@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -38,11 +39,15 @@ func newAttachmentSvcWithOwner(inboxOwner uuid.UUID) *AttachmentService {
 					emailID, inboxID, nil, "from@a.com", "to@b.com", nil, nil, nil,
 					true, any(nil), int64(1234), float32(0), false, now, now,
 				}}
-			case strings.Contains(sql, "inboxes i JOIN domains"):
-				// InboxRepo.GetByID (12 cols); created_by at index 3 is the owner.
+			case strings.Contains(sql, "JOIN team_memberships tm"):
+				// InboxRepo.GetAccessibleByID (13 cols): a row only for the
+				// creator who is still a member of the inbox's team ($2).
+				if args[1].(uuid.UUID) != inboxOwner {
+					return &mockRow{err: pgx.ErrNoRows}
+				}
 				return &mockRow{values: []any{
 					inboxID, uuid.New(), uuid.New(), inboxOwner, "addr", "addr@b.com",
-					true, now, now, (*string)(nil), "b.com", uuid.New(),
+					true, now, now, (*string)(nil), "b.com", uuid.New(), uuid.New(),
 				}}
 			default:
 				return &mockRow{err: pgx.ErrNoRows}
@@ -82,8 +87,9 @@ func TestAttachmentAuthorizeKeyAccess(t *testing.T) {
 		if err == nil {
 			t.Fatal("IDOR: a non-owner was authorized to read an attachment by key")
 		}
-		if !strings.Contains(err.Error(), "forbidden") {
-			t.Fatalf("expected a forbidden error, got: %v", err)
+		// Inaccessible looks exactly like nonexistent.
+		if !errors.Is(err, postgres.ErrNotFound) {
+			t.Fatalf("expected a not-found error, got: %v", err)
 		}
 	})
 

@@ -1,0 +1,58 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+)
+
+// TxBeginner starts a database transaction. *pgxpool.Pool and pgx.Tx both
+// satisfy it, as does the mock DBTX used by the unit tests.
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// withTx runs fn in a transaction, committing when it returns nil and rolling
+// back otherwise.
+func withTx(ctx context.Context, db TxBeginner, fn func(tx pgx.Tx) error) error {
+	if db == nil {
+		return errors.New("transactions unavailable: no database pool configured")
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// notFoundError carries a client-facing message and matches
+// postgres.ErrNotFound under errors.Is, so handlers can answer 404 for it via
+// writeServiceError without string matching.
+type notFoundError struct{ msg string }
+
+func (e *notFoundError) Error() string        { return e.msg }
+func (e *notFoundError) Is(target error) bool { return target == postgres.ErrNotFound }
+
+// notFound returns an error reading msg that is errors.Is(postgres.ErrNotFound).
+func notFound(msg string) error { return &notFoundError{msg: msg} }
+
+// Sentinel errors shared by services and matched by handlers.
+var (
+	// ErrNotOrgMember is returned when a user being added to a team (or
+	// otherwise acted on) is not a member of the team's organization. The same
+	// message is used whether or not the user exists at all, so the endpoint
+	// cannot be used to probe which email addresses have accounts.
+	ErrNotOrgMember = errors.New("user is not a member of this organization")
+
+	// ErrAssignmentHasActiveInboxes is returned by Unassign when the
+	// assignment still has live inboxes and force was not requested.
+	ErrAssignmentHasActiveInboxes = errors.New("domain assignment has active inboxes")
+)

@@ -1,0 +1,65 @@
+# Keeps every pinned dependency moving: Go modules, the frontend's npm
+# packages, the SHA-pinned GitHub Actions, and the digest-pinned base images
+# in the Dockerfiles and docker-compose.yml. Pins without a bot to update them
+# just freeze known vulnerabilities in place.
+#
+# Weekly, grouped so a week's minor/patch bumps arrive as one PR per ecosystem;
+# majors come separately because they need reading. Pull requests target
+# develop (git-flow): main only ever receives release merges.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build(deps)
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build(deps)
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Dockerfile and Dockerfile.frontend base images (tag + digest).
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build(docker)
+
+  # Service images in docker-compose.yml (postgres, redis, migrate, ...).
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build(docker)

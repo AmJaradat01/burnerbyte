@@ -2,9 +2,9 @@ package smtp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,6 +62,29 @@ type Handler struct {
 	attachmentStorer  AttachmentStorer
 	settingsChecker   SettingsChecker
 	auditRecorder     AuditRecorder
+
+	spf       *SPFChecker
+	maxEmails int
+	maxBytes  int64
+}
+
+// ErrPermanent marks a processing failure that retrying cannot fix (unknown
+// or expired inbox, inbox over quota). The spool drops such recipients
+// instead of retrying them.
+var ErrPermanent = errors.New("permanent delivery failure")
+
+func permanentf(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrPermanent, fmt.Sprintf(format, args...))
+}
+
+// SetSPFChecker installs the cached, time-bounded SPF lookup used in spam
+// scoring. Without one, the SPF check is skipped.
+func (h *Handler) SetSPFChecker(c *SPFChecker) { h.spf = c }
+
+// SetInboxLimits sets the per-inbox email-count and byte limits enforced
+// when storing (0 disables a limit).
+func (h *Handler) SetInboxLimits(maxEmails int, maxBytes int64) {
+	h.maxEmails, h.maxBytes = maxEmails, maxBytes
 }
 
 // AuditRecorder records audit events for email delivery.
@@ -141,7 +164,9 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 			inboxID = "" // Force PG fallback
 		} else {
 			inbox, err = h.inboxRepoPG.GetByID(ctx, id)
-			if err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				inboxID = "" // stale cache entry; confirm by address below
+			} else if err != nil {
 				return fmt.Errorf("inbox lookup by ID: %w", err)
 			}
 		}
@@ -149,8 +174,11 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	if inboxID == "" {
 		// Fallback to PG
 		inbox, err = h.inboxRepoPG.GetByFullAddress(ctx, toAddr)
+		if errors.Is(err, postgres.ErrNotFound) {
+			return permanentf("inbox not found for %s", toAddr)
+		}
 		if err != nil {
-			return fmt.Errorf("inbox not found for %s", toAddr)
+			return fmt.Errorf("inbox lookup for %s: %w", toAddr, err)
 		}
 		// Re-populate Redis
 		remaining := time.Until(inbox.ExpiresAt)
@@ -160,11 +188,17 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	}
 
 	if !inbox.IsActive || time.Now().After(inbox.ExpiresAt) {
-		return fmt.Errorf("inbox expired or inactive: %s", toAddr)
+		return permanentf("inbox expired or inactive: %s", toAddr)
+	}
+
+	// Per-inbox limits, re-checked at store time: RCPT/DATA checks can race
+	// with other messages for the same inbox.
+	if err := checkInboxQuota(ctx, h.emailRepo, inbox.ID.String(), email.SizeBytes, h.maxEmails, h.maxBytes); err != nil {
+		return permanentf("%s: %v", toAddr, err)
 	}
 
 	// Basic spam scoring
-	spamScore := calcSpamScore(email)
+	spamScore := calcSpamScore(ctx, email, h.spf)
 
 	// Sanitize HTML body to prevent stored XSS
 	sanitizedHTML := email.BodyHTML
@@ -262,29 +296,18 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		})
 	}
 
-	// Broadcast to WebSocket
+	// Broadcast to WebSocket. Metadata only: clients fetch the full email by
+	// id. Publishing the stored email put whole bodies on Redis pub/sub.
+	event := realtime.Message{Type: "email.received", Data: realtime.NewEmailReceivedData(e)}
 	if h.publisher != nil {
 		h.publisher.PublishInboxEvent(ctx, inbox.ID, inbox.CreatedBy, inbox.OrgID, e.SizeBytes,
-			senderDomain, domainName, teamID, email.ReceivedAt.Hour(),
-			realtime.Message{
-				Type: "email.received",
-				Data: e,
-			})
+			senderDomain, domainName, teamID, email.ReceivedAt.Hour(), event)
 	} else {
 		if h.hub != nil {
-			h.hub.Broadcast(inbox.ID, realtime.Message{
-				Type: "email.received",
-				Data: e,
-			})
+			h.hub.Broadcast(inbox.ID, event)
 		}
 		if h.notifHub != nil {
-			h.notifHub.Notify(inbox.CreatedBy, realtime.Message{
-				Type: "email.received",
-				Data: map[string]any{
-					"inbox_id": inbox.ID, "email_id": e.ID,
-					"from": email.From, "subject": email.Subject,
-				},
-			})
+			h.notifHub.Notify(inbox.CreatedBy, event)
 		}
 	}
 
@@ -294,7 +317,7 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 
 // calcSpamScore returns a basic spam score (0.0 = clean, higher = spammier).
 // Checks: missing headers, SPF result, suspicious patterns.
-func calcSpamScore(email *InboundEmail) float32 {
+func calcSpamScore(ctx context.Context, email *InboundEmail, spf *SPFChecker) float32 {
 	var score float32
 
 	// Missing Message-ID
@@ -306,10 +329,10 @@ func calcSpamScore(email *InboundEmail) float32 {
 		score += 0.5
 	}
 	// SPF fail from headers
-	spf := strings.ToLower(email.Headers["Received-SPF"])
-	if strings.Contains(spf, "fail") {
+	receivedSPF := strings.ToLower(email.Headers["Received-SPF"])
+	if strings.Contains(receivedSPF, "fail") {
 		score += 2.0
-	} else if spf == "" {
+	} else if receivedSPF == "" {
 		score += 0.5
 	}
 	// Missing Date header
@@ -321,18 +344,12 @@ func calcSpamScore(email *InboundEmail) float32 {
 		score += 1.0
 	}
 
-	// Basic SPF check via TXT record lookup
-	if email.ConnectingIP != "" {
+	// Basic SPF check via TXT record lookup (time-bounded and cached).
+	if spf != nil && email.ConnectingIP != "" {
 		if parts := strings.SplitN(email.From, "@", 2); len(parts) == 2 {
-			domain := parts[1]
-			if txts, err := net.LookupTXT(domain); err == nil {
-				for _, txt := range txts {
-					if strings.HasPrefix(txt, "v=spf1") {
-						if strings.Contains(txt, "-all") && !strings.Contains(txt, email.ConnectingIP) {
-							score += 2.0
-						}
-						break
-					}
+			if txt, ok := spf.Record(ctx, parts[1]); ok {
+				if strings.Contains(txt, "-all") && !strings.Contains(txt, email.ConnectingIP) {
+					score += 2.0
 				}
 			}
 		}

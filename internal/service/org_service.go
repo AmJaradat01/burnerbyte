@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -32,7 +32,7 @@ var (
 )
 
 type OrgService struct {
-	pool            *pgxpool.Pool
+	pool            TxBeginner
 	orgRepo         *postgres.OrgRepo
 	teamRepo        *postgres.TeamRepo
 	userRepo        *postgres.UserRepo
@@ -40,9 +40,44 @@ type OrgService struct {
 	mailer          *mailer.Mailer
 	baseURL         string
 	inviteExpiry    time.Duration
+
+	// Member off-boarding dependencies (optional; see SetMemberAccessDeps).
+	inboxRepo      *postgres.InboxRepo
+	redisInboxRepo RedisInboxDeleter
+	sessions       SessionRevoker
+	accessRevoker  AccessRevoker
+
+	// platformMaxTTL returns the platform ceiling for org max_inbox_ttl (nil or
+	// 0 = no ceiling). A func so runtime platform-setting changes apply.
+	platformMaxTTL func() time.Duration
 }
 
-func NewOrgService(pool *pgxpool.Pool, orgRepo *postgres.OrgRepo, teamRepo *postgres.TeamRepo, userRepo *postgres.UserRepo, ssoProviderRepo *postgres.SSOProviderRepo, mailer *mailer.Mailer, baseURL string, inviteExpiry time.Duration) *OrgService {
+// SessionRevoker revokes every session of a user.
+type SessionRevoker interface {
+	RevokeAllByUser(ctx context.Context, userID uuid.UUID) error
+}
+
+// AccessRevoker invalidates a user's already-issued access tokens.
+type AccessRevoker interface {
+	MarkRevoked(ctx context.Context, userID uuid.UUID)
+}
+
+// SetMemberAccessDeps wires what DeactivateUser needs to cut a removed
+// member's access: their inboxes in the org are expired (and Redis address
+// keys dropped) and, when they no longer belong to any org, their sessions are
+// revoked.
+func (s *OrgService) SetMemberAccessDeps(inboxRepo *postgres.InboxRepo, redis RedisInboxDeleter, sessions SessionRevoker, revoker AccessRevoker) {
+	s.inboxRepo = inboxRepo
+	s.redisInboxRepo = redis
+	s.sessions = sessions
+	s.accessRevoker = revoker
+}
+
+// SetPlatformMaxInboxTTL sets the source of the platform ceiling that
+// org-level TTL settings must respect.
+func (s *OrgService) SetPlatformMaxInboxTTL(f func() time.Duration) { s.platformMaxTTL = f }
+
+func NewOrgService(pool TxBeginner, orgRepo *postgres.OrgRepo, teamRepo *postgres.TeamRepo, userRepo *postgres.UserRepo, ssoProviderRepo *postgres.SSOProviderRepo, mailer *mailer.Mailer, baseURL string, inviteExpiry time.Duration) *OrgService {
 	if inviteExpiry <= 0 {
 		inviteExpiry = 48 * time.Hour
 	}
@@ -166,10 +201,37 @@ func (s *OrgService) DeleteOrg(ctx context.Context, orgID uuid.UUID) error {
 	return s.orgRepo.Delete(ctx, orgID)
 }
 
-func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settings domain.OrgSettings) (*domain.Organization, error) {
+// ErrQuotaSettingRequiresSystemAdmin is returned when a non-system-admin tries
+// to change one of the org's own resource quotas.
+var ErrQuotaSettingRequiresSystemAdmin = errors.New("forbidden: max_domains, max_teams, max_inboxes_per_domain and max_attachment_size_mb can only be changed by a system administrator")
+
+// parsePositiveTTL parses a TTL setting, requiring a positive duration.
+func parsePositiveTTL(field, v string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(v))
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: must be a duration such as \"1h\" or \"24h\"", field)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", field)
+	}
+	return d, nil
+}
+
+// UpdateSettings merges the provided org settings. Quotas are platform
+// limits: only system admins may change them (isSystemAdmin), otherwise an
+// org admin could lift their own caps. TTL fields must be positive durations,
+// default_inbox_ttl may not exceed the effective max, and max_inbox_ttl may not
+// exceed the platform maximum. renewal_policy/renewal_ttl are now persisted.
+func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settings domain.OrgSettings, isSystemAdmin bool) (*domain.Organization, error) {
 	org, err := s.orgRepo.GetByID(ctx, orgID)
 	if err != nil {
 		return nil, err
+	}
+
+	quotaChange := settings.MaxDomains != nil || settings.MaxTeams != nil ||
+		settings.MaxInboxesPerDomain != nil || settings.MaxAttachmentSizeMB != nil
+	if quotaChange && !isSystemAdmin {
+		return nil, ErrQuotaSettingRequiresSystemAdmin
 	}
 
 	// Validate ranges
@@ -184,6 +246,76 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 	}
 	if settings.MaxInboxesPerDomain != nil && *settings.MaxInboxesPerDomain < 1 {
 		return nil, fmt.Errorf("max_inboxes_per_domain must be >= 1")
+	}
+
+	// TTLs: validate the merged result so a partial update can't leave
+	// default > max.
+	maxTTLStr := org.Settings.MaxInboxTTL
+	if settings.MaxInboxTTL != nil {
+		maxTTLStr = settings.MaxInboxTTL
+	}
+	defTTLStr := org.Settings.DefaultInboxTTL
+	if settings.DefaultInboxTTL != nil {
+		defTTLStr = settings.DefaultInboxTTL
+	}
+	var platformMax time.Duration
+	if s.platformMaxTTL != nil {
+		platformMax = s.platformMaxTTL()
+	}
+	effectiveMax := platformMax
+	if settings.MaxInboxTTL != nil {
+		d, err := parsePositiveTTL("max_inbox_ttl", *settings.MaxInboxTTL)
+		if err != nil {
+			return nil, err
+		}
+		if platformMax > 0 && d > platformMax && !isSystemAdmin {
+			return nil, fmt.Errorf("max_inbox_ttl exceeds the platform maximum (%s)", platformMax)
+		}
+	}
+	if maxTTLStr != nil {
+		if d, err := time.ParseDuration(*maxTTLStr); err == nil && d > 0 {
+			effectiveMax = d
+		}
+	}
+	if settings.DefaultInboxTTL != nil {
+		if _, err := parsePositiveTTL("default_inbox_ttl", *settings.DefaultInboxTTL); err != nil {
+			return nil, err
+		}
+	}
+	if defTTLStr != nil && effectiveMax > 0 {
+		if d, err := time.ParseDuration(*defTTLStr); err == nil && d > effectiveMax {
+			return nil, fmt.Errorf("default_inbox_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
+		}
+	}
+
+	if settings.RenewalPolicy != nil {
+		switch *settings.RenewalPolicy {
+		case "original", "default", "fixed":
+		default:
+			return nil, fmt.Errorf("renewal_policy must be one of original, default, fixed")
+		}
+	}
+	renewalPolicy := org.Settings.RenewalPolicy
+	if settings.RenewalPolicy != nil {
+		renewalPolicy = settings.RenewalPolicy
+	}
+	if settings.RenewalTTL != nil {
+		d, err := parsePositiveTTL("renewal_ttl", *settings.RenewalTTL)
+		if err != nil {
+			return nil, err
+		}
+		if effectiveMax > 0 && d > effectiveMax {
+			return nil, fmt.Errorf("renewal_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
+		}
+	}
+	if renewalPolicy != nil && *renewalPolicy == "fixed" {
+		renewalTTL := org.Settings.RenewalTTL
+		if settings.RenewalTTL != nil {
+			renewalTTL = settings.RenewalTTL
+		}
+		if renewalTTL == nil || strings.TrimSpace(*renewalTTL) == "" {
+			return nil, fmt.Errorf("renewal_ttl is required when renewal_policy is fixed")
+		}
 	}
 
 	// Merge: only overwrite fields that are provided
@@ -210,6 +342,12 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 	}
 	if settings.EnforceSSO != nil {
 		org.Settings.EnforceSSO = settings.EnforceSSO
+	}
+	if settings.RenewalPolicy != nil {
+		org.Settings.RenewalPolicy = settings.RenewalPolicy
+	}
+	if settings.RenewalTTL != nil {
+		org.Settings.RenewalTTL = settings.RenewalTTL
 	}
 
 	if err := s.orgRepo.Update(ctx, org); err != nil {
@@ -265,74 +403,131 @@ func (s *OrgService) DirectAddMember(ctx context.Context, orgID, userID uuid.UUI
 	return nil
 }
 
+// ChangeRole changes a member's org role. The last-owner check and the update
+// run in one transaction under a per-org lock, so two concurrent demotions
+// cannot both see "2 owners" and leave the org with none.
 func (s *OrgService) ChangeRole(ctx context.Context, orgID, targetUserID uuid.UUID, role string) error {
 	if !rbac.ValidOrgRole(role) {
 		return fmt.Errorf("invalid role: %s", role)
 	}
-
-	// Prevent removing the last owner
-	current, err := s.orgRepo.GetMembership(ctx, targetUserID, orgID)
-	if err != nil {
-		return err
-	}
-	if current.Role == rbac.OrgOwner && role != rbac.OrgOwner {
-		count, err := s.orgRepo.CountOwners(ctx, orgID)
-		if err != nil {
+	return withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
 			return err
 		}
-		if count <= 1 {
-			return fmt.Errorf("cannot remove the last owner")
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		current, err := orgRepoTx.GetMembership(ctx, targetUserID, orgID)
+		if err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return notFound("member not found")
+			}
+			return err
 		}
-	}
-
-	return s.orgRepo.UpdateMemberRole(ctx, targetUserID, orgID, role)
+		if current.Role == rbac.OrgOwner && role != rbac.OrgOwner {
+			count, err := orgRepoTx.CountOwners(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if count <= 1 {
+				return fmt.Errorf("cannot remove the last owner")
+			}
+		}
+		return orgRepoTx.UpdateMemberRole(ctx, targetUserID, orgID, role)
+	})
 }
 
-// DeactivateUser removes a user from the org, all teams, and revokes sessions.
-// The user account is preserved for audit trail purposes.
-func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uuid.UUID) error {
-	// Verify user is a member
-	m, err := s.orgRepo.GetMembership(ctx, targetUserID, orgID)
-	if err != nil {
-		return fmt.Errorf("user is not a member of this organization")
-	}
-	// Prevent deactivating the last owner
-	if m.Role == rbac.OrgOwner {
-		count, err := s.orgRepo.CountOwners(ctx, orgID)
-		if err != nil {
+// DeactivateResult reports what DeactivateUser did, for the audit trail.
+type DeactivateResult struct {
+	ExpiredInboxes  int  `json:"expired_inboxes"`
+	SessionsRevoked bool `json:"sessions_revoked"`
+}
+
+// DeactivateUser removes a user from the org and all its teams and cuts their
+// access to the org's data:
+//
+//   - membership removal and the last-owner check run in one transaction
+//     under the org's owner lock;
+//   - the user's active inboxes on the org's domains are expired in the same
+//     transaction (and their Redis address keys dropped after commit), so the
+//     cleanup worker removes them and SMTP stops accepting mail for them;
+//   - sessions are global (not per org), so they are revoked only when the
+//     user no longer belongs to any org. A user who remains in another org
+//     keeps their sessions; their access to THIS org's teams, inboxes, emails
+//     and attachments is already gone because every such check requires a
+//     current team membership.
+//
+// The user account itself is preserved for the audit trail.
+func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uuid.UUID) (*DeactivateResult, error) {
+	res := &DeactivateResult{}
+	var addresses []string
+	var remainingOrgs int
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
 			return err
 		}
-		if count <= 1 {
-			return fmt.Errorf("cannot deactivate the last owner")
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		m, err := orgRepoTx.GetMembership(ctx, targetUserID, orgID)
+		if err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return notFound("user is not a member of this organization")
+			}
+			return err
+		}
+		if m.Role == rbac.OrgOwner {
+			count, err := orgRepoTx.CountOwners(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if count <= 1 {
+				return fmt.Errorf("cannot deactivate the last owner")
+			}
+		}
+
+		// 1. Remove from all teams in this org
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM team_memberships WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE org_id = $2)`,
+			targetUserID, orgID); err != nil {
+			return fmt.Errorf("remove team memberships: %w", err)
+		}
+
+		// 2. Remove org membership
+		if err := orgRepoTx.DeleteMembership(ctx, targetUserID, orgID); err != nil {
+			return fmt.Errorf("remove org membership: %w", err)
+		}
+
+		// 3. Expire their inboxes on this org's domains
+		if s.inboxRepo != nil {
+			addrs, err := s.inboxRepo.WithTx(tx).ExpireForUserInOrg(ctx, targetUserID, orgID)
+			if err != nil {
+				return fmt.Errorf("expire inboxes: %w", err)
+			}
+			addresses = addrs
+		}
+
+		remainingOrgs, err = orgRepoTx.CountMembershipsByUser(ctx, targetUserID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	res.ExpiredInboxes = len(addresses)
+	if s.redisInboxRepo != nil {
+		for _, a := range addresses {
+			if err := s.redisInboxRepo.Delete(ctx, a); err != nil {
+				slog.Error("redis: failed to delete inbox address key", "address", a, "error", err)
+			}
 		}
 	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
+	if remainingOrgs == 0 && s.sessions != nil {
+		if err := s.sessions.RevokeAllByUser(ctx, targetUserID); err != nil {
+			slog.Error("deactivate: failed to revoke sessions", "user_id", targetUserID, "error", err)
+		} else {
+			res.SessionsRevoked = true
+			if s.accessRevoker != nil {
+				s.accessRevoker.MarkRevoked(ctx, targetUserID)
+			}
+		}
 	}
-	defer tx.Rollback(ctx)
-
-	orgRepoTx := s.orgRepo.WithTx(tx)
-
-	// 1. Remove from all teams in this org
-	_, err = tx.Exec(ctx,
-		`DELETE FROM team_memberships WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE org_id = $2)`,
-		targetUserID, orgID)
-	if err != nil {
-		return fmt.Errorf("remove team memberships: %w", err)
-	}
-
-	// 2. Remove org membership
-	if err := orgRepoTx.DeleteMembership(ctx, targetUserID, orgID); err != nil {
-		return fmt.Errorf("remove org membership: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-
-	return nil
+	return res, nil
 }
 
 // ── Invites ──
@@ -342,7 +537,7 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, fmt.Errorf("email is required")
 	}
 	// Validate email format: net/mail for RFC compliance + stricter domain check
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	if _, err := mail.ParseAddress(input.Email); err != nil {
 		return nil, fmt.Errorf("invalid email format")
 	}
@@ -375,6 +570,13 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 	// Validate team_assignments
 	if err := s.validateTeamAssignments(ctx, orgID, input.TeamAssignments); err != nil {
 		return nil, err
+	}
+
+	// Inviting someone who is already a member would let the invite's role
+	// silently overwrite nothing (AcceptInvite keeps the existing membership)
+	// while still mailing them; reject it up front.
+	if s.isOrgMember(ctx, orgID, input.Email) {
+		return nil, fmt.Errorf("user is already a member of this organization")
 	}
 
 	// Delete any existing pending invite for this email+org (prevents duplicates on resend)
@@ -447,14 +649,19 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, err
 	}
 
-	// Send invite email
+	// Send invite email. The request context is cancelled as soon as the
+	// response is written, so the goroutine works on a detached context with
+	// its own bound; using ctx here made the org lookup fail (empty org name
+	// in the invite) whenever the response won the race.
 	go func() {
+		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailer.DefaultSendTimeout+10*time.Second)
+		defer cancel()
 		orgName := ""
-		if org, err := s.orgRepo.GetByID(ctx, orgID); err == nil {
+		if org, err := s.orgRepo.GetByID(bg, orgID); err == nil {
 			orgName = org.Name
 		}
 		acceptURL := fmt.Sprintf("%s/invite?token=%s", s.baseURL, token)
-		if err := s.mailer.Send(input.Email, "You've been invited", "invite.html", map[string]string{
+		if err := s.mailer.SendContext(bg, input.Email, "You've been invited", "invite.html", map[string]string{
 			"OrgName":     orgName,
 			"InviterName": "A team member",
 			"AcceptURL":   acceptURL,
@@ -526,12 +733,11 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 		Role:   invite.OrgRole,
 	}
 
-	if err := orgRepoTx.CreateMembership(ctx, membership); err != nil {
-		if errors.Is(err, postgres.ErrConflict) {
-			// Already a member — just mark invite accepted
-		} else {
-			return nil, err
-		}
+	// ON CONFLICT DO NOTHING: an existing member just has the invite marked
+	// accepted. (Ignoring a unique-violation error here used to abort the
+	// whole transaction, so the commit below failed.)
+	if _, err := orgRepoTx.CreateMembershipIfAbsent(ctx, membership); err != nil {
+		return nil, err
 	}
 
 	// Multi-team assignment processing
@@ -566,12 +772,8 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 				TeamID: a.TeamID,
 				Role:   a.TeamRole,
 			}
-			if err := teamRepoTx.CreateMembership(ctx, tm); err != nil {
-				if errors.Is(err, postgres.ErrConflict) {
-					// Already a team member — skip silently (idempotent)
-				} else {
-					return nil, fmt.Errorf("create team membership: %w", err)
-				}
+			if _, err := teamRepoTx.CreateMembershipIfAbsent(ctx, tm); err != nil {
+				return nil, fmt.Errorf("create team membership: %w", err)
 			}
 			resultAssignments = append(resultAssignments, domain.InviteTeamAssign{
 				TeamID:   a.TeamID,
@@ -603,12 +805,8 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 				TeamID: *invite.TeamID,
 				Role:   role,
 			}
-			if err := teamRepoTx.CreateMembership(ctx, tm); err != nil {
-				if errors.Is(err, postgres.ErrConflict) {
-					// Already a team member — skip silently (idempotent)
-				} else {
-					return nil, fmt.Errorf("create team membership: %w", err)
-				}
+			if _, err := teamRepoTx.CreateMembershipIfAbsent(ctx, tm); err != nil {
+				return nil, fmt.Errorf("create team membership: %w", err)
 			}
 			resultTeamID = invite.TeamID
 			resultTeamName = team.Name
@@ -652,12 +850,23 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 	}, nil
 }
 
-func (s *OrgService) RevokeInvite(ctx context.Context, orgID, inviteID uuid.UUID) error {
-	return s.orgRepo.DeleteInvite(ctx, orgID, inviteID)
-}
-
-func (s *OrgService) GetInviteByID(ctx context.Context, inviteID uuid.UUID) (*domain.Invite, error) {
-	return s.orgRepo.GetInviteByID(ctx, inviteID)
+// RevokeInvite deletes an invite of orgID and returns it. An invite of another
+// org is reported as not found: it is neither deleted nor disclosed.
+func (s *OrgService) RevokeInvite(ctx context.Context, orgID, inviteID uuid.UUID) (*domain.Invite, error) {
+	inv, err := s.orgRepo.GetInviteInOrg(ctx, orgID, inviteID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("invite not found")
+		}
+		return nil, err
+	}
+	if err := s.orgRepo.DeleteInvite(ctx, orgID, inviteID); err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("invite not found")
+		}
+		return nil, err
+	}
+	return inv, nil
 }
 
 func (s *OrgService) PreviewInvite(ctx context.Context, token string) (map[string]any, error) {
@@ -781,7 +990,7 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 	seen := make(map[string]bool)
 	var validEmails []string
 	for _, rawEmail := range input.Emails {
-		email := strings.ToLower(strings.TrimSpace(rawEmail))
+		email := domain.NormalizeEmail(rawEmail)
 		if email == "" {
 			continue // skip blank lines
 		}
@@ -887,13 +1096,18 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 
 	// Phase 3: Send invite emails asynchronously
 	go func() {
+		// Detached from the request (see InviteMember); each send below is
+		// bounded individually by the mailer's own timeouts.
+		bg := context.WithoutCancel(ctx)
 		orgName := ""
-		if org, err := s.orgRepo.GetByID(ctx, orgID); err == nil {
+		lookupCtx, cancel := context.WithTimeout(bg, 10*time.Second)
+		if org, err := s.orgRepo.GetByID(lookupCtx, orgID); err == nil {
 			orgName = org.Name
 		}
+		cancel()
 		for _, ct := range createdTokens {
 			acceptURL := fmt.Sprintf("%s/invite?token=%s", s.baseURL, ct.token)
-			if err := s.mailer.Send(ct.email, "You've been invited", "invite.html", map[string]string{
+			if err := s.mailer.SendContext(bg, ct.email, "You've been invited", "invite.html", map[string]string{
 				"OrgName":     orgName,
 				"InviterName": "A team member",
 				"AcceptURL":   acceptURL,
@@ -1065,8 +1279,8 @@ func (s *OrgService) isOrgMember(ctx context.Context, orgID uuid.UUID, email str
 
 // hasPendingInvite checks if an email already has a pending invite for the org.
 func (s *OrgService) hasPendingInvite(ctx context.Context, orgID uuid.UUID, email string) bool {
-	_, err := s.orgRepo.GetPendingInviteByEmail(ctx, email)
-	return err == nil
+	inv, err := s.orgRepo.GetPendingInviteByEmail(ctx, email)
+	return err == nil && inv.OrgID == orgID
 }
 
 // validateLogoURL constrains org branding to an https image URL.

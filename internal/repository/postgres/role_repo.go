@@ -2,10 +2,26 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/amjaradat01/burnerbyte/internal/database"
-	"github.com/google/uuid"
 )
+
+// ErrUnknownPermission is returned by SetRolePermissions when a key does not
+// exist, or is not grantable to a role of that scope (team roles may only hold
+// team.* permissions; org roles may hold org.* and team.* permissions).
+var ErrUnknownPermission = errors.New("unknown permission")
+
+// ErrRoleInUse is returned by DeleteRole when members or invites still hold
+// the role.
+var ErrRoleInUse = errors.New("role is still assigned to members or invites")
 
 type Role struct {
 	ID          uuid.UUID `json:"id"`
@@ -32,6 +48,10 @@ type RoleRepo struct {
 
 func NewRoleRepo(db database.DBTX) *RoleRepo {
 	return &RoleRepo{db: db}
+}
+
+func (r *RoleRepo) WithTx(tx database.DBTX) *RoleRepo {
+	return &RoleRepo{db: tx}
 }
 
 func (r *RoleRepo) ListRoles(ctx context.Context, scope string) ([]Role, error) {
@@ -108,6 +128,9 @@ func (r *RoleRepo) GetRole(ctx context.Context, id uuid.UUID) (*Role, error) {
 		`SELECT id, scope, value, label, description, rank, is_system FROM roles WHERE id = $1`, id).
 		Scan(&role.ID, &role.Scope, &role.Value, &role.Label, &role.Description, &role.Rank, &role.IsSystem)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 	perms, err := r.GetRolePermissions(ctx, role.ID)
@@ -118,32 +141,108 @@ func (r *RoleRepo) GetRole(ctx context.Context, id uuid.UUID) (*Role, error) {
 	return &role, nil
 }
 
+// SetRolePermissions replaces the role's permission set. Every key must exist
+// and be grantable to the role's scope; otherwise nothing is changed and an
+// error wrapping ErrUnknownPermission names the offending keys. Previously an
+// unknown key was silently dropped. Callers should run this in the same
+// transaction as any accompanying role write.
 func (r *RoleRepo) SetRolePermissions(ctx context.Context, roleID uuid.UUID, permissionKeys []string) error {
-	// Delete existing
+	var scope string
+	if err := r.db.QueryRow(ctx, `SELECT scope FROM roles WHERE id = $1`, roleID).Scan(&scope); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	keys := dedupeKeys(permissionKeys)
+	if len(keys) > 0 {
+		rows, err := r.db.Query(ctx,
+			`SELECT key FROM permissions WHERE key = ANY($1) AND (scope = $2 OR ($2 = 'org' AND scope = 'team'))`,
+			keys, scope)
+		if err != nil {
+			return err
+		}
+		found := make(map[string]bool, len(keys))
+		for rows.Next() {
+			var k string
+			if err := rows.Scan(&k); err != nil {
+				rows.Close()
+				return err
+			}
+			found[k] = true
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var missing []string
+		for _, k := range keys {
+			if !found[k] {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%w: %s", ErrUnknownPermission, strings.Join(missing, ", "))
+		}
+	}
+
 	if _, err := r.db.Exec(ctx, `DELETE FROM role_permissions WHERE role_id = $1`, roleID); err != nil {
 		return err
 	}
-	// Insert new
-	for _, key := range permissionKeys {
-		_, err := r.db.Exec(ctx,
+	if len(keys) > 0 {
+		if _, err := r.db.Exec(ctx,
 			`INSERT INTO role_permissions (role_id, permission_id)
-			 SELECT $1, id FROM permissions WHERE key = $2`, roleID, key)
-		if err != nil {
+			 SELECT $1, id FROM permissions WHERE key = ANY($2)
+			 ON CONFLICT DO NOTHING`, roleID, keys); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func dedupeKeys(keys []string) []string {
+	seen := make(map[string]bool, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (r *RoleRepo) CreateRole(ctx context.Context, role *Role) error {
 	_, err := r.db.Exec(ctx,
 		`INSERT INTO roles (id, scope, value, label, description, rank, is_system) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		role.ID, role.Scope, role.Value, role.Label, role.Description, role.Rank, role.IsSystem)
-	return err
+	if err != nil {
+		if isUniqueViolation(err) {
+			return ErrConflict
+		}
+		return err
+	}
+	return nil
 }
 
+// DeleteRole deletes a non-system role. It returns ErrNotFound when no such
+// custom role exists (system roles are never deleted) and ErrRoleInUse when a
+// membership or invite still references it.
 func (r *RoleRepo) DeleteRole(ctx context.Context, id uuid.UUID) error {
-	// Only allow deleting non-system roles
-	_, err := r.db.Exec(ctx, `DELETE FROM roles WHERE id = $1 AND is_system = FALSE`, id)
-	return err
+	tag, err := r.db.Exec(ctx, `DELETE FROM roles WHERE id = $1 AND is_system = FALSE`, id)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return ErrRoleInUse
+		}
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

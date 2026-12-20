@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { timeAgo } from "@/lib/time";
-import { buildSandboxedHtml, hasRemoteContent } from "@/lib/email-html";
+import { buildSandboxedHtml, hasRemoteContent, hasInsecureRemoteContent, EMAIL_IFRAME_SANDBOX } from "@/lib/email-html";
 import { extractVerificationCode } from "@/lib/verification-code";
 import { copyToClipboard } from "@/lib/clipboard";
 import { api, getAccessToken } from "@/lib/api";
@@ -44,6 +44,12 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
     setShowRemote(false);
   }
   const remoteBlocked = hasHtml && !showRemote && hasRemoteContent(email.body_html!);
+  // http:// images stay blocked even after opting in (see lib/email-html).
+  const insecureStillBlocked = hasHtml && showRemote && hasInsecureRemoteContent(email.body_html!);
+  const srcDoc = useMemo(
+    () => (hasHtml ? buildSandboxedHtml(email.body_html!, !showRemote) : ""),
+    [hasHtml, email.body_html, showRemote]
+  );
 
   // Surface a likely one-time / verification code (common for the signup-flow
   // testing this tool is built for). Reset the "copied" state per email.
@@ -180,11 +186,20 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
                   </Button>
                 </div>
               )}
+              {insecureStillBlocked && (
+                <p className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                  <ImageOff className="h-3.5 w-3.5 shrink-0" />
+                  Some images use insecure HTTP and stay blocked.
+                </p>
+              )}
               <iframe
-                srcDoc={buildSandboxedHtml(email.body_html!, !showRemote)}
+                srcDoc={srcDoc}
                 title="Email content"
                 className="w-full h-full min-h-[500px] border rounded-lg bg-white"
-                sandbox="allow-popups"
+                // Links open in a new, unsandboxed tab; no scripts and no
+                // same-origin access for sender markup.
+                sandbox={EMAIL_IFRAME_SANDBOX}
+                referrerPolicy="no-referrer"
               />
             </div>
           )}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -81,6 +83,9 @@ func main() {
 			"(openssl rand -hex 32) before starting.")
 		os.Exit(1)
 	}
+	for _, w := range config.DefaultCredentialWarnings(cfg) {
+		slog.Warn(w)
+	}
 
 	ctx := context.Background()
 
@@ -112,7 +117,7 @@ func main() {
 		slog.Warn("security.allow_token_query_param is enabled: access tokens passed as ?token= are captured by reverse-proxy access logs and browser history; prefer the one-time /ws/ticket flow")
 	}
 	tokenMgr := auth.NewTokenManager(cfg.JWT)
-	lockout := auth.NewLockout(rdb, cfg.Lockout.MaxAttempts, cfg.Lockout.Duration)
+	lockout := auth.NewLockoutWithPolicy(rdb, cfg.LockoutPolicy)
 
 	// Repositories
 	userRepo := postgres.NewUserRepo(pool)
@@ -179,9 +184,13 @@ func main() {
 	}
 	var attachmentSvc *service.AttachmentService
 	var storageMgr *storage.Manager
+	storageDeletionRepo := postgres.NewStorageDeletionRepo(pool)
 	if storageBackend != nil {
 		storageMgr = storage.NewManager(storageBackend)
+		storageMgr.SetBucket(cfg.MinIO.Bucket)
 		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepo, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
+		attachmentSvc.SetDeletionQueue(storageDeletionRepo)
 		// Apply runtime storage-config changes (published by the admin editor in
 		// this or another process) without a restart. Idempotent: the publisher
 		// receives its own message too.
@@ -205,11 +214,14 @@ func main() {
 	authSvc := service.NewAuthService(pool, userRepo, sessionRepo, resetRepo, postgres.NewEmailVerificationRepo(pool), orgRepo, ssoIdentityRepo, ssoProviderRepo, teamRepo, ssoDomainMappingRepo, tokenMgr, lockout, ml, cfg, sessionRevCache, auth.NewPendingLoginStore(rdb, 5*time.Minute), auth.NewSSOCodeStore(rdb, 60*time.Second))
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
-	domainSvc := service.NewDomainService(domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
+	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
+	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
+	domainSvc := service.NewDomainService(pool, domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
+	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
-	assignmentSvc := service.NewDomainAssignmentService(assignmentRepo, domainRepo, orgRepo, cfg.Defaults)
-	inboxSvc := service.NewInboxService(inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
+	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
+	inboxSvc := service.NewInboxService(pool, inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
 	// Pass explicit nil interface when attachments are disabled to avoid
 	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
 	var emailAttachmentCleaner service.AttachmentCleaner
@@ -218,7 +230,8 @@ func main() {
 	}
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
-	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries)
+	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
 	roleAdapter := &roleRepoAdapter{repo: roleRepo}
@@ -226,6 +239,27 @@ func main() {
 	if err != nil {
 		slog.Error("failed to initialize permission cache", "error", err)
 		os.Exit(1)
+	}
+	// The cache is per-process: role edits made on one API replica are
+	// broadcast so the others reload too. The publisher receives its own
+	// message, which is harmless (Refresh is idempotent).
+	cfgsync.Subscribe(ctx, rdb, func(key string) {
+		if key != cfgsync.KeyRBAC {
+			return
+		}
+		if err := permCache.Refresh(ctx); err != nil {
+			slog.Error("rbac reload: failed to refresh permission cache", "error", err)
+			return
+		}
+		slog.Info("rbac permission cache reloaded")
+	})
+	invalidateRBAC := func(ctx context.Context) {
+		if err := permCache.Refresh(ctx); err != nil {
+			slog.Error("failed to refresh permission cache", "error", err)
+		}
+		if err := cfgsync.Publish(ctx, rdb, cfgsync.KeyRBAC); err != nil {
+			slog.Error("failed to broadcast permission cache invalidation", "error", err)
+		}
 	}
 	apikeySvc := service.NewAPIKeyService(apikeyRepo, service.WithScopesProvider(permCache.TeamPermissionKeys))
 	auditSvc := service.NewAuditService(auditRepo)
@@ -255,6 +289,9 @@ func main() {
 		slog.Warn("failed to load SSO providers from database", "error", err)
 		ssoMgr.LoadProviders(ctx, nil)
 	}
+	// SSO logins read allowed_domains / auto_provision from the same merged
+	// (database + config file) view the manager authenticates against.
+	authSvc.SetSSOProviderResolver(ssoMgr)
 	// The SSO link intent is held server-side against the state value rather
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)
@@ -276,9 +313,11 @@ func main() {
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
-	// Auth middleware
-	ticketResolver := auth.NewTicketResolver(rdb)
-	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketResolver)
+	// Auth middleware. One-time WebSocket tickets are honoured only by
+	// wsAuthMw, which is mounted on the /ws/* upgrade routes alone.
+	ticketStore := auth.NewTicketStore(rdb, auth.DefaultTicketTTL)
+	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache)
+	wsAuthMw := auth.WSMiddleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketStore)
 
 	// Rate limiter
 	rateLimiter := mw.NewRateLimiter(cfg.RateLimit)
@@ -375,9 +414,12 @@ func main() {
 		r.Group(func(r chi.Router) {
 			r.Use(authMw)
 			r.Use(rateLimiter.Middleware)
+			// API keys are confined to their own team's routes and the
+			// inbox/email endpoints; everything else refuses them.
+			r.Use(handler.APIKeyRouteGuard)
 
 			// Auth (authenticated)
-			authHandler.AuthenticatedRoutes(r)
+			authHandler.AuthenticatedRoutes(r, rateLimiter)
 
 			// Orgs
 			r.With(auth.RequireSystemAdmin).Post("/orgs", orgHandler.CreateOrg)
@@ -546,12 +588,13 @@ func main() {
 				w.WriteHeader(http.StatusNoContent)
 			})
 
-			// Role management (admin only)
+			// Role management (admin only). Every mutation runs in one
+			// transaction and then invalidates the permission cache on this and
+			// every other API replica (see invalidateRBAC).
 			r.With(auth.RequireSystemAdmin).Patch("/admin/roles/{roleId}", func(w http.ResponseWriter, r *http.Request) {
 				roleID, err := uuid.Parse(chi.URLParam(r, "roleId"))
 				if err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid role ID"})
+					writeJSONError(w, http.StatusBadRequest, "invalid role ID")
 					return
 				}
 				var input struct {
@@ -560,38 +603,63 @@ func main() {
 					Permissions []string `json:"permissions"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body"})
+					writeJSONError(w, http.StatusBadRequest, "invalid request body")
 					return
 				}
 
 				// Fetch role before update for diffs
-				var beforeLabel, beforeDesc string
-				var beforePerms []string
-				if oldRole, err := roleRepo.GetRole(r.Context(), roleID); err == nil && oldRole != nil {
-					beforeLabel = oldRole.Label
-					beforeDesc = oldRole.Description
-					beforePerms = oldRole.Permissions
+				oldRole, err := roleRepo.GetRole(r.Context(), roleID)
+				if err != nil {
+					if errors.Is(err, postgres.ErrNotFound) {
+						writeJSONError(w, http.StatusNotFound, "role not found")
+						return
+					}
+					slog.Error("get role failed", "role_id", roleID, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
 				}
+				beforeLabel, beforeDesc, beforePerms := oldRole.Label, oldRole.Description, oldRole.Permissions
+
+				tx, err := pool.Begin(r.Context())
+				if err != nil {
+					slog.Error("begin role update failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
+				}
+				defer tx.Rollback(r.Context()) //nolint:errcheck
+				roleRepoTx := roleRepo.WithTx(tx)
 
 				if input.Label != "" || input.Description != "" {
-					if err := roleRepo.UpdateRole(r.Context(), roleID, input.Label, input.Description); err != nil {
-						w.WriteHeader(http.StatusInternalServerError)
-						json.NewEncoder(w).Encode(map[string]string{"error": "failed to update role"})
+					label, desc := input.Label, input.Description
+					if label == "" {
+						label = beforeLabel
+					}
+					if desc == "" {
+						desc = beforeDesc
+					}
+					if err := roleRepoTx.UpdateRole(r.Context(), roleID, label, desc); err != nil {
+						slog.Error("update role failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to update role")
 						return
 					}
 				}
 				if input.Permissions != nil {
-					if err := roleRepo.SetRolePermissions(r.Context(), roleID, input.Permissions); err != nil {
-						w.WriteHeader(http.StatusInternalServerError)
-						json.NewEncoder(w).Encode(map[string]string{"error": "failed to update permissions"})
+					if err := roleRepoTx.SetRolePermissions(r.Context(), roleID, input.Permissions); err != nil {
+						if errors.Is(err, postgres.ErrUnknownPermission) {
+							writeJSONError(w, http.StatusBadRequest, err.Error())
+							return
+						}
+						slog.Error("set role permissions failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to update permissions")
 						return
 					}
-					// Refresh permission cache after role permission changes
-					if err := handler.RBAC.RefreshCache(r.Context()); err != nil {
-						slog.Error("failed to refresh permission cache", "error", err)
-					}
 				}
+				if err := tx.Commit(r.Context()); err != nil {
+					slog.Error("commit role update failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
+				}
+				invalidateRBAC(r.Context())
 
 				afterLabel := input.Label
 				if afterLabel == "" {
@@ -606,7 +674,7 @@ func main() {
 					afterPerms = beforePerms
 				}
 
-				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_updated", "role", roleID, input.Label, map[string]any{
+				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_updated", "role", roleID, afterLabel, map[string]any{
 					"role_id": roleID.String(), "label": input.Label, "description": input.Description, "permissions": input.Permissions,
 					"before": map[string]any{"label": beforeLabel, "description": beforeDesc, "permissions": beforePerms},
 					"after":  map[string]any{"label": afterLabel, "description": afterDesc, "permissions": afterPerms},
@@ -625,33 +693,63 @@ func main() {
 					Permissions []string `json:"permissions"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body"})
+					writeJSONError(w, http.StatusBadRequest, "invalid request body")
 					return
 				}
-				if input.Scope != "org" && input.Scope != "team" {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "scope must be org or team"})
+				if input.Scope != rbac.ScopeOrg && input.Scope != rbac.ScopeTeam {
+					writeJSONError(w, http.StatusBadRequest, "scope must be org or team")
 					return
 				}
+				input.Value = strings.TrimSpace(input.Value)
 				if input.Value == "" || input.Label == "" {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "value and label are required"})
+					writeJSONError(w, http.StatusBadRequest, "value and label are required")
+					return
+				}
+				if !roleValueRe.MatchString(input.Value) {
+					writeJSONError(w, http.StatusBadRequest, "value must be 1-50 lowercase letters, digits, '_' or '-'")
+					return
+				}
+				if input.Rank < 0 {
+					writeJSONError(w, http.StatusBadRequest, "rank must be >= 0")
 					return
 				}
 				role := &postgres.Role{ID: uuid.New(), Scope: input.Scope, Value: input.Value, Label: input.Label, Description: input.Description, Rank: input.Rank, IsSystem: false}
-				if err := roleRepo.CreateRole(r.Context(), role); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "failed to create role (value may already exist)"})
+
+				tx, err := pool.Begin(r.Context())
+				if err != nil {
+					slog.Error("begin role create failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
 					return
 				}
-				if len(input.Permissions) > 0 {
-					_ = roleRepo.SetRolePermissions(r.Context(), role.ID, input.Permissions)
-					// Refresh permission cache after new role with permissions
-					if err := handler.RBAC.RefreshCache(r.Context()); err != nil {
-						slog.Error("failed to refresh permission cache", "error", err)
+				defer tx.Rollback(r.Context()) //nolint:errcheck
+				roleRepoTx := roleRepo.WithTx(tx)
+				if err := roleRepoTx.CreateRole(r.Context(), role); err != nil {
+					if errors.Is(err, postgres.ErrConflict) {
+						writeJSONError(w, http.StatusConflict, "a role with this value already exists in this scope")
+						return
 					}
+					slog.Error("create role failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
 				}
+				// A permission failure must not leave a half-created role behind
+				// (the error used to be discarded), so it aborts the transaction.
+				if err := roleRepoTx.SetRolePermissions(r.Context(), role.ID, input.Permissions); err != nil {
+					if errors.Is(err, postgres.ErrUnknownPermission) {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					slog.Error("set role permissions failed", "role_id", role.ID, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
+				}
+				if err := tx.Commit(r.Context()); err != nil {
+					slog.Error("commit role create failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
+				}
+				role.Permissions = input.Permissions
+				invalidateRBAC(r.Context())
 				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_created", "role", role.ID, input.Label, map[string]any{
 					"scope": input.Scope, "value": input.Value, "label": input.Label, "permissions": input.Permissions,
 				})
@@ -663,17 +761,29 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Delete("/admin/roles/{roleId}", func(w http.ResponseWriter, r *http.Request) {
 				roleID, err := uuid.Parse(chi.URLParam(r, "roleId"))
 				if err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid role ID"})
+					writeJSONError(w, http.StatusBadRequest, "invalid role ID")
 					return
+				}
+				roleName := roleID.String()
+				if existing, err := roleRepo.GetRole(r.Context(), roleID); err == nil {
+					roleName = existing.Scope + ":" + existing.Value
 				}
 				if err := roleRepo.DeleteRole(r.Context(), roleID); err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					json.NewEncoder(w).Encode(map[string]string{"error": "failed to delete role"})
+					switch {
+					case errors.Is(err, postgres.ErrNotFound):
+						writeJSONError(w, http.StatusNotFound, "role not found or is a system role")
+					case errors.Is(err, postgres.ErrRoleInUse):
+						writeJSONError(w, http.StatusConflict, err.Error())
+					default:
+						slog.Error("delete role failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to delete role")
+					}
 					return
 				}
-				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_deleted", "role", roleID, roleID.String(), map[string]any{
-					"role_id": roleID.String(),
+				// The deleted role must stop resolving immediately on every replica.
+				invalidateRBAC(r.Context())
+				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_deleted", "role", roleID, roleName, map[string]any{
+					"role_id": roleID.String(), "role": roleName,
 				})
 				w.WriteHeader(http.StatusNoContent)
 			})
@@ -785,22 +895,19 @@ func main() {
 				w.Write(data)
 			})
 
-			// WebSocket ticket endpoint - generates a short-lived ticket for WS auth
-			r.Post("/ws/ticket", func(w http.ResponseWriter, r *http.Request) {
-				uc := auth.GetUser(r.Context())
-				if uc == nil {
-					// Unreachable inside the authenticated group, but the
-					// dereference below is one route-move from a panic.
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-				ticket := uuid.New().String()
-				rdb.Set(r.Context(), "ws_ticket:"+ticket, uc.UserID.String(), 30*time.Second)
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
-			})
+			// WebSocket ticket endpoint: a short-lived, single-use ticket a
+			// browser presents on the upgrade (which cannot carry headers).
+			// Interactive sessions only — API keys are refused.
+			r.Post("/ws/ticket", auth.IssueWSTicketHandler(ticketStore))
+		})
 
-			// WebSocket
+		// WebSocket upgrades. ?ticket= is accepted here and nowhere else;
+		// clients that can send headers authenticate as usual.
+		r.Group(func(r chi.Router) {
+			r.Use(wsAuthMw)
+			r.Use(rateLimiter.Middleware)
+			r.Use(handler.APIKeyRouteGuard)
+
 			r.Get("/ws/inboxes/{inboxId}", wsHandler.InboxWS)
 			r.Get("/ws/notifications", notifWSHandler.NotificationsWS)
 			r.Get("/ws/admin-stats", adminWSHandler.AdminStatsWS)
@@ -824,11 +931,25 @@ func main() {
 	wm := worker.NewManager()
 	wm.Add("cleanup", cfg.Workers.CleanupInterval, worker.CleanupJob(inboxRepo, emailRepo, attachmentSvc, sessionRepo, resetRepo, apikeyRepo, webhookDispatcher, auditRecorder, inboxEventPublisher))
 	wm.Add("reconciler", cfg.Workers.ReconcilerInterval, worker.ReconcilerJob(inboxRepo, redisInboxRepo))
-	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname))
+	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname,
+		worker.WithDNSDowngradeThreshold(cfg.Workers.DNSDowngradeThreshold),
+		worker.WithDNSLookupTimeout(cfg.Workers.DNSLookupTimeout)))
 	wm.Add("webhook_retry", cfg.Workers.WebhookRetryInterval, worker.WebhookRetryJob(webhookRepo, webhookDispatcher))
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))
+	wm.Add("retention", cfg.Workers.RetentionInterval, worker.RetentionJob(auditRepo, webhookRepo, domainRepo, auditRecorder,
+		func() worker.RetentionSettings {
+			return worker.RetentionSettings{
+				AuditLogs:         cfg.Workers.AuditLogRetention,
+				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
+				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
+			}
+		}))
+	// Backstop for the pub/sub invalidation: a replica that missed a reload
+	// message (e.g. across a Redis reconnect) converges within this interval.
+	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
+	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
 	go wm.Start(workerCtx)
 
 	go func() {
@@ -859,6 +980,16 @@ func main() {
 	workerCancel()
 
 	slog.Info("api server stopped")
+}
+
+// roleValueRe constrains custom role values: they are stored in membership
+// rows and compared verbatim, so keep them to a simple slug.
+var roleValueRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,49}$`)
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
@@ -930,14 +1061,20 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
-			logger.Info("request",
+			// Paths and queries can carry bearer secrets (verification and
+			// invite tokens, SSO codes, WebSocket tickets); never log them raw.
+			attrs := []any{
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", mw.RedactPath(r.URL.Path),
 				"status", ww.Status(),
 				"duration_ms", time.Since(start).Milliseconds(),
 				"request_id", chimw.GetReqID(r.Context()),
 				"remote_addr", clientip.From(r),
-			)
+			}
+			if q := mw.RedactQuery(r.URL.RawQuery); q != "" {
+				attrs = append(attrs, "query", q)
+			}
+			logger.Info("request", attrs...)
 		})
 	}
 }
@@ -961,4 +1098,19 @@ func (a *roleRepoAdapter) ListRoles(ctx context.Context, scope string) ([]rbac.R
 		}
 	}
 	return roles, nil
+}
+
+// addStorageDeletionJobs registers the jobs that remove attachment objects
+// from storage: the queue drain (fed by the attachments AFTER DELETE trigger)
+// and the orphan sweeper. They read the bucket from the storage manager on
+// every run so a storage hot-reload is followed.
+func addStorageDeletionJobs(wm *worker.Manager, cfg *config.Config, storageMgr *storage.Manager, queue *postgres.StorageDeletionRepo) {
+	if storageMgr == nil {
+		slog.Warn("object storage unavailable; attachment deletion queue will accumulate until storage is configured")
+		return
+	}
+	wm.Add("storage_deletion", cfg.Workers.StorageDeletionInterval,
+		worker.StorageDeletionJob(queue, storageMgr, storageMgr.Bucket, worker.StorageDeletionConfig{}))
+	wm.Add("storage_orphan_sweep", cfg.Workers.StorageOrphanSweepInterval,
+		worker.OrphanSweepJob(storageMgr, queue, storageMgr.Bucket, worker.OrphanSweepConfig{MinAge: cfg.Workers.StorageOrphanMinAge}))
 }

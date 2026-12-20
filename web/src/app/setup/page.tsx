@@ -179,7 +179,11 @@ export default function SetupPage() {
       setAccessToken(res.tokens.access_token);
       setSessionHint(true);
       toast.success("Setup complete! Redirecting…");
-      setTimeout(() => { window.location.href = "/inboxes"; }, 1000);
+      // A full page load is deliberate: the app shell cached "setup not
+      // completed" and the auth store has no user yet, and both re-bootstrap
+      // cleanly from scratch, where a client-side push would be bounced
+      // straight back to /setup.
+      setTimeout(() => { window.location.assign(new URL("/inboxes", window.location.origin).href); }, 1000);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "Setup failed");
     } finally {

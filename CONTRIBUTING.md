@@ -11,9 +11,9 @@ issue.
 
 ### Prerequisites
 
-- Go 1.25+ (the `go` directive in `go.mod` is `1.25.0`)
+- Go 1.26.8+ (the `go` directive in `go.mod` is `1.26.8`)
 - Node.js 20.9+ with pnpm
-- Docker and Docker Compose
+- Docker and Docker Compose v2.24+
 - [golang-migrate](https://github.com/golang-migrate/migrate) CLI, for the
   `migrate-*` make targets
 
@@ -23,12 +23,15 @@ issue.
 git clone https://github.com/AmJaradat01/burnerbyte.git
 cd burnerbyte
 
+# .env from the template, with a generated JWT_SECRET. Its Postgres, Redis and
+# MinIO credentials are fixed development values that docker-infra uses.
+make dev-env
+
 # Infrastructure only — postgres, redis and minio, with their ports published
-# to the host. (`make docker-up` would run the whole stack including the API,
+# on 127.0.0.1. (`make docker-up` would run the whole stack including the API,
 # which you are about to run yourself.)
 make docker-infra
 
-cp .env.example .env
 make migrate-up
 
 make run-api                          # :8080
@@ -43,7 +46,8 @@ To check a change against the packaged stack instead, `docker compose up -d
 
 ```bash
 make test                     # go test -race ./...
-make migrate-test             # every migration up then down
+make migrate-test-db          # create + migrate the TEST_DATABASE_URL database
+make migrate-test             # every migration up/down/up step by step, then full down and up (TEST_DATABASE_URL)
 make lint                     # golangci-lint
 
 cd web && pnpm test           # vitest
@@ -176,8 +180,11 @@ formality.
   `.down.sql`, and verify with `make migrate-test`. A new permission also needs
   its `role_permissions` grants, or the scope it gates becomes unreachable.
 - **Versioning** — both binaries carry `main.Version`, stamped at build time with
-  `-ldflags`. `make build` and `make docker-up` derive it from
-  `git describe --tags --always --dirty`; a plain `docker compose up` or a bare
+  `-ldflags`. `make build` and `make docker-up` derive it from the nearest tag
+  (`git describe --tags --abbrev=0`, not the full describe, because git-flow
+  leaves develop one merge commit past its tag), with `-dirty` appended when the
+  tree has uncommitted changes; `VERSION=...` overrides it. A plain
+  `docker compose up` or a bare
   `go build` reports `dev`, which is what an unstamped source build is. It
   surfaces in the sidebar badge, Settings → System, `GET /api/v1/admin/version`,
   and the smtpd startup log.

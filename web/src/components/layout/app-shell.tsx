@@ -36,7 +36,19 @@ const publicPaths = [
   "/invite",
   "/setup",
   "/onboarding",
+  "/try",
 ];
+
+/**
+ * Public pages that render their own complete layout (header, footer) and
+ * must not get any app chrome for anonymous visitors, like the landing page.
+ */
+const barePublicPaths = ["/try"];
+
+/** Exact match or a sub-path: "/invite" and "/invite/x", never "/invitee". */
+function matchesPath(pathname: string, base: string): boolean {
+  return pathname === base || pathname.startsWith(`${base}/`);
+}
 
 /**
  * Public paths that should redirect authenticated users away to "/".
@@ -54,12 +66,14 @@ const authBouncePaths = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, loading } = useAuthStore();
-  const { currentRole, hasPermission } = useOrgStore();
+  const roleLoaded = useOrgStore((s) => s.roleLoaded);
+  const permissions = useOrgStore((s) => s.permissions);
   const pathname = usePathname();
   const router = useRouter();
-  const isPublic = publicPaths.some((p) => pathname.startsWith(p));
+  const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
+  const isBarePublic = barePublicPaths.some((p) => matchesPath(pathname, p));
   const isLanding = pathname === "/";
-  const shouldBounceAuth = authBouncePaths.some((p) => pathname.startsWith(p));
+  const shouldBounceAuth = authBouncePaths.some((p) => matchesPath(pathname, p));
   const [setupChecked, setSetupChecked] = useState(false);
   const [setupCompleted, setSetupCompleted] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -77,8 +91,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     });
   };
 
-  const isOrgAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
-  const roleResolved = currentRole !== null || user?.is_system_admin || !user;
+  const isOrgAdmin = permissions.includes("org.settings.manage") || user?.is_system_admin;
+  // Wait for role AND permissions together (see org-store fetchRole) before
+  // choosing a layout or letting a page apply permission-based redirects.
+  const roleResolved = roleLoaded || user?.is_system_admin || !user;
 
   useOrgBootstrap();
 
@@ -109,8 +125,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (loading) return;
 
     // Unauthenticated user on protected route → login
+    // Bring them back to the page they asked for once they have signed in;
+    // the login page validates the value with safeRedirect.
     if (!user && !isPublic && !isLanding) {
-      router.replace("/login");
+      const here = `${window.location.pathname}${window.location.search}`;
+      router.replace(here && here !== "/" ? `/login?redirect=${encodeURIComponent(here)}` : "/login");
       return;
     }
 
@@ -140,8 +159,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Setup not completed — minimal layout
   if (!setupCompleted) return <main className="min-h-screen">{children}</main>;
 
-  // Landing page — has its own header/footer
-  if (isLanding && !user) return <main className="min-h-screen">{children}</main>;
+  // Landing page and the public /try demo — they bring their own header/footer.
+  if ((isLanding || isBarePublic) && !user) return <main className="min-h-screen">{children}</main>;
 
   // Auth funnel (login/register/forgot/reset/verify) for unauthenticated users —
   // the split-screen AuthShell owns its own chrome.

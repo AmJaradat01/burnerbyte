@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useAuthStore } from "@/stores/auth-store";
-import { api } from "@/lib/api";
+import { api, setAccessToken, setSessionHint } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -140,8 +140,9 @@ function ProfileForm({ user, onSaved }: { user: NonNullable<ReturnType<typeof us
     try {
       await api.patch("/auth/me", { display_name: displayName.trim() });
       toast.success("Profile updated");
-      // Refresh user data — non-critical, don't block on failure
-      onSaved().catch(() => {});
+      // Refresh user data. The save itself succeeded, so a failed refresh is
+      // not an error for the user — but it should not vanish silently either.
+      onSaved().catch((err) => console.warn("profile refresh after save failed", err));
     } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setSaving(false); }
   };
@@ -169,6 +170,11 @@ function ProfileForm({ user, onSaved }: { user: NonNullable<ReturnType<typeof us
   );
 }
 
+interface ChangePasswordResponse {
+  message: string;
+  tokens?: { access_token?: string } | null;
+}
+
 function PasswordCard() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -183,9 +189,28 @@ function PasswordCard() {
     if (!valid) return;
     setChanging(true);
     try {
-      await api.put("/auth/me/password", { current_password: currentPassword, new_password: newPassword });
-      toast.success("Password changed. Signing out…");
-      setTimeout(() => logout(), 1500);
+      // The server revokes every other session and keeps this one, returning
+      // a fresh access token (tokens minted before the change are rejected).
+      // use_cookie: if a new session had to be created, its refresh token is
+      // set as the httpOnly cookie rather than returned in the body.
+      const res = await api.put<ChangePasswordResponse>("/auth/me/password", {
+        current_password: currentPassword,
+        new_password: newPassword,
+        use_cookie: true,
+      });
+      const accessToken = res?.tokens?.access_token;
+      if (!accessToken) {
+        toast.success("Password changed. Signing out…");
+        setTimeout(() => logout(), 1500);
+        return;
+      }
+      setAccessToken(accessToken);
+      setSessionHint(true);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setChanging(false);
+      toast.success("Password changed. Other sessions were signed out.");
     } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); setChanging(false); }
   };
 
@@ -193,7 +218,7 @@ function PasswordCard() {
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">Password</CardTitle>
-        <CardDescription>Changing your password signs out all sessions.</CardDescription>
+        <CardDescription>Changing your password signs out all other sessions.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
@@ -232,19 +257,27 @@ const TIMEZONES = [
 function DateTimeCard() {
   const { settings } = useDateFormat();
   const qc = useQueryClient();
-  const [tz, setTz] = useState(""); const [dateFmt, setDateFmt] = useState(""); const [timeFmt, setTimeFmt] = useState("");
+  // Unsaved edits only; anything not edited shows the server value, so
+  // server updates flow through without an effect copying them into state.
+  const [draft, setDraft] = useState<{ tz?: string; dateFmt?: string; timeFmt?: string }>({});
+  const tz = draft.tz ?? settings?.timezone ?? "";
+  const dateFmt = draft.dateFmt ?? settings?.date_format ?? "";
+  const timeFmt = draft.timeFmt ?? settings?.time_format ?? "";
+  const setTz = (v: string) => setDraft((d) => ({ ...d, tz: v }));
+  const setDateFmt = (v: string) => setDraft((d) => ({ ...d, dateFmt: v }));
+  const setTimeFmt = (v: string) => setDraft((d) => ({ ...d, timeFmt: v }));
   const [saving, setSaving] = useState(false);
-
-  // Sync local state when server settings load/change
-  useEffect(() => {
-    if (settings) { setTz(settings.timezone); setDateFmt(settings.date_format); setTimeFmt(settings.time_format); }
-  }, [settings?.timezone, settings?.date_format, settings?.time_format]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = settings && (tz !== settings.timezone || dateFmt !== settings.date_format || timeFmt !== settings.time_format);
 
   const save = async () => {
     setSaving(true);
-    try { await api.patch("/auth/me", { timezone: tz, date_format: dateFmt, time_format: timeFmt }); qc.invalidateQueries({ queryKey: ["datetime-settings"] }); toast.success("Preferences saved"); }
+    try {
+      await api.patch("/auth/me", { timezone: tz, date_format: dateFmt, time_format: timeFmt });
+      await qc.invalidateQueries({ queryKey: ["datetime-settings"] });
+      setDraft({});
+      toast.success("Preferences saved");
+    }
     catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setSaving(false); }
   };
@@ -285,7 +318,6 @@ function DateTimeCard() {
   );
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
 interface SSOIdentity { id: string; provider: string; subject: string; email: string; display_name: string; linked_at: string; last_used_at: string; }
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
 interface SSOStatusResponse { enabled: boolean; providers?: SSOStatusProvider[]; enforce_sso?: boolean; }
@@ -293,6 +325,7 @@ interface SSOStatusResponse { enabled: boolean; providers?: SSOStatusProvider[];
 function ConnectedAccountsCard() {
   const qc = useQueryClient();
   const [unlinking, setUnlinking] = useState<string | null>(null);
+  const [linking, setLinking] = useState<string | null>(null);
 
   const { data: identities, isLoading } = useQuery({ queryKey: ["sso-identities"], queryFn: () => api.get<SSOIdentity[]>("/auth/me/sso") });
   const { data: ssoStatus } = useQuery({ queryKey: ["sso-status"], queryFn: () => api.get<SSOStatusResponse>("/auth/sso-status"), staleTime: 60000 });
@@ -310,6 +343,21 @@ function ConnectedAccountsCard() {
     try { await api.del(`/auth/me/sso/${provider}`); qc.invalidateQueries({ queryKey: ["sso-identities"] }); toast.success(`${provider} unlinked`); }
     catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setUnlinking(null); }
+  };
+
+  // Linking must be started by an authenticated request: a plain navigation
+  // carries no access token. The API records the link against this account,
+  // sets the state cookies and returns the provider URL to navigate to.
+  const handleLink = async (provider: string) => {
+    setLinking(provider);
+    try {
+      const res = await api.post<{ redirect_url: string }>(`/auth/sso/${encodeURIComponent(provider)}/link`);
+      // The provider's authorize URL is off-site, so this is a full navigation.
+      window.location.assign(res.redirect_url);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to start linking");
+      setLinking(null);
+    }
   };
 
   if (!ssoStatus?.enabled || providers.length === 0) return null;
@@ -355,7 +403,7 @@ function ConnectedAccountsCard() {
                   </div>
                   <p className="text-sm text-muted-foreground">{p.label}</p>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => { window.location.href = `${API_BASE}/auth/sso/${p.name}?intent=link`; }}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
+                <Button variant="outline" size="sm" disabled={linking === p.name} onClick={() => handleLink(p.name)}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
               </div>
             ))}
           </>

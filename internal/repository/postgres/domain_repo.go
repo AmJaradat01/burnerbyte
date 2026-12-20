@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -383,4 +384,107 @@ func (r *DomainRepo) scanRow(rows pgx.Rows) (*domain.Domain, error) {
 	}
 	_ = json.Unmarshal(settings, &d.Settings)
 	return &d, nil
+}
+
+// releasableUnverifiedWhere matches domains whose ownership was never proven
+// (TXT unverified), that were added before the cutoff ($n), and that hold no
+// assignments or inboxes — i.e. a name claim that blocks everyone else but
+// was never used.
+const releasableUnverifiedWhere = `NOT d.txt_verified
+	   AND d.created_at < $%d
+	   AND NOT EXISTS (SELECT 1 FROM domain_assignments da WHERE da.domain_id = d.id)
+	   AND NOT EXISTS (SELECT 1 FROM inboxes i WHERE i.domain_id = d.id)`
+
+// ReleaseIfStaleUnverified deletes the domain if it is releasable (see
+// releasableUnverifiedWhere) as of cutoff, and reports whether it did.
+func (r *DomainRepo) ReleaseIfStaleUnverified(ctx context.Context, domainID uuid.UUID, cutoff time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`DELETE FROM domains d WHERE d.id = $1 AND `+fmt.Sprintf(releasableUnverifiedWhere, 2), domainID, cutoff)
+	if err != nil {
+		return false, fmt.Errorf("release stale domain: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ReleasedDomain describes a domain removed by ReleaseStaleUnverified.
+type ReleasedDomain struct {
+	ID         uuid.UUID
+	OrgID      uuid.UUID
+	DomainName string
+}
+
+// ReleaseStaleUnverified deletes every releasable domain added before cutoff
+// and returns what it removed.
+func (r *DomainRepo) ReleaseStaleUnverified(ctx context.Context, cutoff time.Time) ([]ReleasedDomain, error) {
+	rows, err := r.db.Query(ctx,
+		`DELETE FROM domains d WHERE `+fmt.Sprintf(releasableUnverifiedWhere, 1)+`
+		 RETURNING d.id, d.org_id, d.domain_name`, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("release stale domains: %w", err)
+	}
+	defer rows.Close()
+	var out []ReleasedDomain
+	for rows.Next() {
+		var d ReleasedDomain
+		if err := rows.Scan(&d.ID, &d.OrgID, &d.DomainName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DNSRecheckState is the slice of a domain row the background DNS recheck
+// reads and writes: the three verification flags plus the consecutive
+// negative-check counters used for downgrade hysteresis.
+type DNSRecheckState struct {
+	ID          uuid.UUID
+	DomainName  string
+	MXVerified  bool
+	TXTVerified bool
+	SPFVerified bool
+	MXNegative  int
+	TXTNegative int
+	SPFNegative int
+}
+
+// ListDNSRecheckBatch returns up to limit domains ordered by id, starting
+// after afterID (uuid.Nil for the first page). Keyset pagination keeps the
+// walk stable while rows are inserted or deleted concurrently, which
+// OFFSET-based paging does not.
+func (r *DomainRepo) ListDNSRecheckBatch(ctx context.Context, afterID uuid.UUID, limit int) ([]DNSRecheckState, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT id, domain_name, mx_verified, txt_verified, spf_verified,
+		        mx_negative_checks, txt_negative_checks, spf_negative_checks
+		   FROM domains
+		  WHERE id > $1
+		  ORDER BY id
+		  LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DNSRecheckState
+	for rows.Next() {
+		var s DNSRecheckState
+		if err := rows.Scan(&s.ID, &s.DomainName, &s.MXVerified, &s.TXTVerified, &s.SPFVerified,
+			&s.MXNegative, &s.TXTNegative, &s.SPFNegative); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// UpdateDNSRecheck persists the outcome of a background recheck: the flags,
+// the negative-check streaks and the check timestamp.
+func (r *DomainRepo) UpdateDNSRecheck(ctx context.Context, s DNSRecheckState) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE domains
+		    SET mx_verified = $2, txt_verified = $3, spf_verified = $4,
+		        mx_negative_checks = $5, txt_negative_checks = $6, spf_negative_checks = $7,
+		        dns_last_checked_at = NOW()
+		  WHERE id = $1`,
+		s.ID, s.MXVerified, s.TXTVerified, s.SPFVerified, s.MXNegative, s.TXTNegative, s.SPFNegative)
+	return err
 }

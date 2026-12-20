@@ -400,6 +400,20 @@ func (r *TeamRepo) CreateMembership(ctx context.Context, m *domain.TeamMembershi
 	return nil
 }
 
+// CreateMembershipIfAbsent inserts the membership unless it already exists,
+// reporting whether a row was created. Safe inside a transaction (see
+// OrgRepo.CreateMembershipIfAbsent).
+func (r *TeamRepo) CreateMembershipIfAbsent(ctx context.Context, m *domain.TeamMembership) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`INSERT INTO team_memberships (id, user_id, team_id, role) VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (user_id, team_id) DO NOTHING`,
+		m.ID, m.UserID, m.TeamID, m.Role)
+	if err != nil {
+		return false, fmt.Errorf("create team membership: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *TeamRepo) GetMembership(ctx context.Context, userID, teamID uuid.UUID) (*domain.TeamMembership, error) {
 	var m domain.TeamMembership
 	err := r.db.QueryRow(ctx,

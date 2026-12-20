@@ -23,6 +23,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { CheckCircle2, Clock, Copy, KeyRound, Lock, LogOut, Mail, Minus, Plus, RefreshCw, Shield, Trash2, Upload, UserPlus, Users, XCircle } from "lucide-react";
 import type { User, Membership, Invite, PaginatedResponse } from "@/types";
 import { ProviderIcon } from "@/components/provider-icon";
+import { deactivateMember, type DeactivateResult } from "@/lib/member-actions";
+import { errorMessage } from "@/lib/errors";
 
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
 interface SSOStatus { enabled: boolean; allow_registration: boolean; enforce_sso?: boolean; providers?: SSOStatusProvider[]; }
@@ -120,13 +122,13 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
   });
 
   const deactivateUser = useMutation({
-    mutationFn: async (userId: string) => {
-      await api.post(`/orgs/${orgId}/members/${userId}/deactivate`);
-      // Also revoke all sessions so they're logged out immediately
-      try { await api.del(`/admin/users/${userId}/sessions`); } catch {}
+    mutationFn: (userId: string) => deactivateMember(orgId, userId),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ["org-members"] });
+      qc.invalidateQueries({ queryKey: ["admin-users"] });
+      reportDeactivation("User", result);
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["org-members"] }); qc.invalidateQueries({ queryKey: ["admin-users"] }); toast.success("User deactivated"); },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to deactivate user")),
   });
 
   const deleteUser = useMutation({
@@ -401,14 +403,13 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
 
   const deactivateFromOrg = async () => {
     try {
-      await api.post(`/orgs/${orgId}/members/${u.id}/deactivate`);
-      try { await api.del(`/admin/users/${u.id}/sessions`); } catch {}
+      const result = await deactivateMember(orgId, u.id);
       qc.invalidateQueries({ queryKey: ["org-members"] });
       qc.invalidateQueries({ queryKey: ["admin-users"] });
-      toast.success(`${u.display_name || u.email} deactivated`);
+      reportDeactivation(u.display_name || u.email, result);
       setOpen(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed");
+      toast.error(errorMessage(err, "Failed to deactivate user"));
     }
   };
 
@@ -1342,7 +1343,9 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
     }
   };
 
-  const daysLeft = Math.max(0, Math.ceil((new Date(inv.expires_at).getTime() - Date.now()) / 86400000));
+  // Captured once per row mount; render itself must stay pure.
+  const [now] = useState(() => Date.now());
+  const daysLeft = Math.max(0, Math.ceil((new Date(inv.expires_at).getTime() - now) / 86400000));
 
   return (
     <div className="flex items-center justify-between rounded-lg border p-3">
@@ -1382,4 +1385,17 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
       </div>
     </div>
   );
+}
+
+/** Success only when the user was removed AND signed out; otherwise say
+ *  plainly that their existing sessions may still be live. */
+function reportDeactivation(who: string, result: DeactivateResult) {
+  if (result.sessionsRevoked) {
+    toast.success(`${who} deactivated`);
+    return;
+  }
+  toast.warning(`${who} was removed from the organization, but their sessions could not be revoked`, {
+    description: `${result.sessionError}. They may stay signed in until their session expires.`,
+    duration: 10000,
+  });
 }

@@ -210,3 +210,33 @@ func TestStripPort(t *testing.T) {
 		}
 	}
 }
+
+// email.received audit entries must not persist the message subject: audit
+// logs outlive the mail and are readable by org admins.
+func TestRedactMetadata_EmailReceivedDropsSubject(t *testing.T) {
+	in := map[string]any{"from": "a@b.c", "subject": "secret", "inbox_id": "x"}
+	got, ok := redactMetadata("email.received", in).(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected type %T", got)
+	}
+	if _, has := got["subject"]; has {
+		t.Fatal("subject persisted for email.received")
+	}
+	if got["from"] != "a@b.c" || got["inbox_id"] != "x" {
+		t.Fatalf("other keys lost: %v", got)
+	}
+	if _, has := in["subject"]; !has {
+		t.Fatal("caller's map was modified")
+	}
+
+	strMap := redactMetadata("email.received", map[string]string{"subject": "s", "from": "f"}).(map[string]any)
+	if _, has := strMap["subject"]; has || strMap["from"] != "f" {
+		t.Fatalf("map[string]string not redacted: %v", strMap)
+	}
+
+	// Other actions keep their metadata untouched.
+	other := map[string]any{"subject": "kept"}
+	if got := redactMetadata("email.deleted", other).(map[string]any); got["subject"] != "kept" {
+		t.Fatal("non-redacted action lost its subject")
+	}
+}
