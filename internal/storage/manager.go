@@ -2,7 +2,10 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"sync"
 	"time"
@@ -29,11 +32,29 @@ type Backend interface {
 type Manager struct {
 	mu      sync.RWMutex
 	backend Backend
+	bucket  string
 }
 
 // NewManager wraps an initial backend (an *minio.Client or *LocalFS).
 func NewManager(initial Backend) *Manager {
 	return &Manager{backend: initial}
+}
+
+// SetBucket records the bucket the current backend stores objects in.
+// Consumers read it through Bucket at use time, so a Reload that changes the
+// bucket is picked up without re-wiring them.
+func (m *Manager) SetBucket(bucket string) {
+	m.mu.Lock()
+	m.bucket = bucket
+	m.mu.Unlock()
+}
+
+// Bucket returns the bucket that goes with the current backend ("" if never
+// set, in which case callers fall back to their own configuration).
+func (m *Manager) Bucket() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.bucket
 }
 
 func (m *Manager) current() Backend {
@@ -75,6 +96,69 @@ func (m *Manager) Reload(ctx context.Context, cfg config.MinIOConfig) error {
 	}
 	m.mu.Lock()
 	m.backend = nc
+	if cfg.Bucket != "" {
+		m.bucket = cfg.Bucket
+	}
 	m.mu.Unlock()
 	return nil
+}
+
+// ObjectInfo describes one stored object for listing.
+type ObjectInfo struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+}
+
+// objectLister is implemented by backends that can enumerate their objects
+// (LocalFS). *minio.Client is handled directly in ListObjects.
+type objectLister interface {
+	ListObjectsPage(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error)
+}
+
+// ListObjects returns up to limit objects under prefix whose keys sort
+// strictly after startAfter, in key order. It is the paging primitive for the
+// orphan sweeper; pass the last key of one page as startAfter for the next.
+func (m *Manager) ListObjects(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	switch b := m.current().(type) {
+	case *minio.Client:
+		lctx, cancel := context.WithCancel(ctx)
+		defer cancel() // stops the listing goroutine once we have a page
+		var out []ObjectInfo
+		for obj := range b.ListObjects(lctx, bucket, minio.ListObjectsOptions{
+			Prefix: prefix, Recursive: true, StartAfter: startAfter, MaxKeys: limit,
+		}) {
+			if obj.Err != nil {
+				return nil, obj.Err
+			}
+			out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size, LastModified: obj.LastModified})
+			if len(out) >= limit {
+				break
+			}
+		}
+		return out, nil
+	case objectLister:
+		return b.ListObjectsPage(ctx, bucket, prefix, startAfter, limit)
+	default:
+		return nil, fmt.Errorf("storage backend %T cannot list objects", b)
+	}
+}
+
+// IsNotFound reports whether err means the object does not exist, which a
+// deleter should treat as success.
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	switch minio.ToErrorResponse(err).Code {
+	case "NoSuchKey", "NoSuchObject":
+		return true
+	}
+	return false
 }

@@ -3,11 +3,14 @@ package storage
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -47,10 +50,96 @@ func (l *LocalFS) PutObject(_ context.Context, bucket, key string, reader io.Rea
 	return minio.UploadInfo{Key: key, Size: int64(len(data))}, nil
 }
 
-// RemoveObject deletes a file from the local filesystem.
+// RemoveObject deletes a file from the local filesystem. Like S3, removing a
+// key that does not exist succeeds, so deletion is idempotent and safe to
+// retry. Directories left empty by the removal are pruned up to (not
+// including) the bucket directory, so per-email directories do not pile up.
 func (l *LocalFS) RemoveObject(_ context.Context, bucket, key string, _ minio.RemoveObjectOptions) error {
-	fullPath := filepath.Join(l.basePath, bucket, key)
-	return os.Remove(fullPath)
+	root, fullPath, err := l.resolve(bucket, key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for dir := filepath.Dir(fullPath); dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil { // fails (harmlessly) once a directory is not empty
+			break
+		}
+	}
+	return nil
+}
+
+// resolve maps bucket/key to a path, refusing keys that escape the bucket.
+func (l *LocalFS) resolve(bucket, key string) (root, full string, err error) {
+	base, err := filepath.Abs(l.basePath)
+	if err != nil {
+		return "", "", err
+	}
+	root = filepath.Join(base, filepath.Clean("/"+bucket))
+	full = filepath.Join(root, filepath.Clean("/"+key))
+	if full == root || !strings.HasPrefix(full, root+string(filepath.Separator)) {
+		return "", "", fmt.Errorf("storage key escapes the bucket")
+	}
+	return root, full, nil
+}
+
+// ListObjectsPage lists up to limit files under prefix whose keys sort after
+// startAfter, in key order. Directories entirely before startAfter are
+// skipped without being read.
+func (l *LocalFS) ListObjectsPage(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error) {
+	base, err := filepath.Abs(l.basePath)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(base, filepath.Clean("/"+bucket))
+	var out []ObjectInfo
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			if errors.Is(werr, fs.ErrNotExist) {
+				return nil
+			}
+			return werr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." {
+			return nil
+		}
+		key := filepath.ToSlash(rel)
+		if d.IsDir() {
+			dirPrefix := key + "/"
+			// Every key below this directory starts with dirPrefix; if the
+			// cursor is past all of them, or the directory cannot contain the
+			// prefix, skip it entirely.
+			if startAfter > dirPrefix && !strings.HasPrefix(startAfter, dirPrefix) {
+				return filepath.SkipDir
+			}
+			if !strings.HasPrefix(dirPrefix, prefix) && !strings.HasPrefix(prefix, dirPrefix) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !strings.HasPrefix(key, prefix) || key <= startAfter {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		out = append(out, ObjectInfo{Key: key, Size: info.Size(), LastModified: info.ModTime()})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // PresignedGetObject returns a URL to download the file.

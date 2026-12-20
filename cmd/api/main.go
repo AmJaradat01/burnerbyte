@@ -179,9 +179,13 @@ func main() {
 	}
 	var attachmentSvc *service.AttachmentService
 	var storageMgr *storage.Manager
+	storageDeletionRepo := postgres.NewStorageDeletionRepo(pool)
 	if storageBackend != nil {
 		storageMgr = storage.NewManager(storageBackend)
+		storageMgr.SetBucket(cfg.MinIO.Bucket)
 		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepo, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
+		attachmentSvc.SetDeletionQueue(storageDeletionRepo)
 		// Apply runtime storage-config changes (published by the admin editor in
 		// this or another process) without a restart. Idempotent: the publisher
 		// receives its own message too.
@@ -832,6 +836,7 @@ func main() {
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))
+	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
 	go wm.Start(workerCtx)
 
 	go func() {
@@ -964,4 +969,19 @@ func (a *roleRepoAdapter) ListRoles(ctx context.Context, scope string) ([]rbac.R
 		}
 	}
 	return roles, nil
+}
+
+// addStorageDeletionJobs registers the jobs that remove attachment objects
+// from storage: the queue drain (fed by the attachments AFTER DELETE trigger)
+// and the orphan sweeper. They read the bucket from the storage manager on
+// every run so a storage hot-reload is followed.
+func addStorageDeletionJobs(wm *worker.Manager, cfg *config.Config, storageMgr *storage.Manager, queue *postgres.StorageDeletionRepo) {
+	if storageMgr == nil {
+		slog.Warn("object storage unavailable; attachment deletion queue will accumulate until storage is configured")
+		return
+	}
+	wm.Add("storage_deletion", cfg.Workers.StorageDeletionInterval,
+		worker.StorageDeletionJob(queue, storageMgr, storageMgr.Bucket, worker.StorageDeletionConfig{}))
+	wm.Add("storage_orphan_sweep", cfg.Workers.StorageOrphanSweepInterval,
+		worker.OrphanSweepJob(storageMgr, queue, storageMgr.Bucket, worker.OrphanSweepConfig{MinAge: cfg.Workers.StorageOrphanMinAge}))
 }

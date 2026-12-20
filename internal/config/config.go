@@ -317,6 +317,16 @@ type WorkersConfig struct {
 	DNSDowngradeThreshold int `mapstructure:"dns_downgrade_threshold"`
 	// DNSLookupTimeout bounds each individual MX/TXT lookup.
 	DNSLookupTimeout time.Duration `mapstructure:"dns_lookup_timeout"`
+
+	// StorageDeletionInterval is how often the storage_deletion job drains
+	// storage_deletion_queue (objects of deleted attachments).
+	StorageDeletionInterval time.Duration `mapstructure:"storage_deletion_interval"`
+	// StorageOrphanSweepInterval is how often the orphan sweeper scans a
+	// bounded slice of object storage for objects with no attachment row.
+	StorageOrphanSweepInterval time.Duration `mapstructure:"storage_orphan_sweep_interval"`
+	// StorageOrphanMinAge: objects younger than this are never treated as
+	// orphans (an upload precedes its row insert by a moment).
+	StorageOrphanMinAge time.Duration `mapstructure:"storage_orphan_min_age"`
 }
 
 func Load() (*Config, error) {
@@ -505,6 +515,9 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.analytics_interval", "5m")
 	v.SetDefault("workers.dns_downgrade_threshold", 2)
 	v.SetDefault("workers.dns_lookup_timeout", "5s")
+	v.SetDefault("workers.storage_deletion_interval", "1m")
+	v.SetDefault("workers.storage_orphan_sweep_interval", "1h")
+	v.SetDefault("workers.storage_orphan_min_age", "24h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

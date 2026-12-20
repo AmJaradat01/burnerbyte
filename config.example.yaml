@@ -181,6 +181,15 @@ workers:
   dns_downgrade_threshold: 2
   # Upper bound on each MX/TXT lookup made by DNS verification.
   dns_lookup_timeout: 5s
+  # Deleting an attachment row (directly or by cascade) queues its object in
+  # storage_deletion_queue; this job removes the objects, retrying failures
+  # with backoff.
+  storage_deletion_interval: 1m
+  # Periodically scan object storage (bounded, resumable) for objects with no
+  # attachment row and queue them for deletion; objects younger than
+  # storage_orphan_min_age are never touched.
+  storage_orphan_sweep_interval: 1h
+  storage_orphan_min_age: 24h
 
 # Encryption at rest for sensitive DB values (SSO client secrets, SMTP passwords,
 # object-storage credentials). Strongly recommended. Env var: ENCRYPTION_KEY.

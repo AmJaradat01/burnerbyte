@@ -91,7 +91,9 @@ func main() {
 	var attachmentSvc *service.AttachmentService
 	if storageBackend != nil {
 		storageMgr := storage.NewManager(storageBackend)
+		storageMgr.SetBucket(cfg.MinIO.Bucket)
 		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
 		cfgsync.Subscribe(ctx, rdb, func(key string) {
 			if key != "storage" {
 				return

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,18 @@ type ObjectStorage interface {
 	PresignedGetObject(ctx context.Context, bucket, key string, expiry time.Duration, reqParams url.Values) (*url.URL, error)
 }
 
+// bucketSource is implemented by *storage.Manager: it reports the bucket of
+// the backend currently in use, which changes on a storage hot-reload.
+type bucketSource interface {
+	Bucket() string
+}
+
+// deletionDequeuer removes keys from storage_deletion_queue once their
+// objects have been deleted directly.
+type deletionDequeuer interface {
+	Complete(ctx context.Context, keys []string) error
+}
+
 type AttachmentService struct {
 	attachmentRepo *postgres.AttachmentRepo
 	emailRepo      *postgres.EmailRepo
@@ -33,7 +46,43 @@ type AttachmentService struct {
 	s3             ObjectStorage
 	bucket         string
 	maxSizeMB      int
+	maxSizeMBFn    func() int
 	presignedTTL   time.Duration
+	deletionQueue  deletionDequeuer
+}
+
+// SetMaxSizeMBSource makes the platform attachment-size cap a live value
+// (e.g. cfg.RuntimeDefaults().MaxAttachmentSizeMB) instead of the number
+// captured at construction, so an admin change applies without a restart.
+func (s *AttachmentService) SetMaxSizeMBSource(fn func() int) {
+	s.maxSizeMBFn = fn
+}
+
+// SetDeletionQueue lets DeleteByEmail dequeue the keys it removed itself, so
+// the storage_deletion job does not repeat the work.
+func (s *AttachmentService) SetDeletionQueue(q deletionDequeuer) {
+	s.deletionQueue = q
+}
+
+// currentBucket returns the bucket of the storage backend in use right now.
+// The bucket captured at startup goes stale when the admin storage editor
+// reloads the backend, which sent uploads and presigned URLs to the old one.
+func (s *AttachmentService) currentBucket() string {
+	if bs, ok := s.s3.(bucketSource); ok {
+		if b := bs.Bucket(); b != "" {
+			return b
+		}
+	}
+	return s.bucket
+}
+
+func (s *AttachmentService) currentMaxSizeMB() int {
+	if s.maxSizeMBFn != nil {
+		if n := s.maxSizeMBFn(); n > 0 {
+			return n
+		}
+	}
+	return s.maxSizeMB
 }
 
 func NewAttachmentService(
@@ -60,14 +109,16 @@ func NewAttachmentService(
 }
 
 func (s *AttachmentService) StoreAttachment(ctx context.Context, emailID uuid.UUID, filename, contentType string, data []byte) (*domain.Attachment, error) {
-	maxBytes := int64(s.maxSizeMB) * 1024 * 1024
+	maxSizeMB := s.currentMaxSizeMB()
+	maxBytes := int64(maxSizeMB) * 1024 * 1024
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("attachment exceeds max size (%dMB)", s.maxSizeMB)
+		return nil, fmt.Errorf("attachment exceeds max size (%dMB)", maxSizeMB)
 	}
+	bucket := s.currentBucket()
 
 	storageKey := fmt.Sprintf("attachments/%s/%s/%s", emailID, uuid.New(), sanitizeFilename(filename))
 
-	_, err := s.s3.PutObject(ctx, s.bucket, storageKey, bytes.NewReader(data), int64(len(data)),
+	_, err := s.s3.PutObject(ctx, bucket, storageKey, bytes.NewReader(data), int64(len(data)),
 		minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
 		return nil, fmt.Errorf("upload to s3: %w", err)
@@ -84,7 +135,7 @@ func (s *AttachmentService) StoreAttachment(ctx context.Context, emailID uuid.UU
 
 	if err := s.attachmentRepo.Create(ctx, a); err != nil {
 		// Cleanup S3 on DB failure
-		s.s3.RemoveObject(ctx, s.bucket, storageKey, minio.RemoveObjectOptions{})
+		_ = s.s3.RemoveObject(ctx, bucket, storageKey, minio.RemoveObjectOptions{})
 		return nil, err
 	}
 
@@ -106,7 +157,7 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, us
 	reqParams := url.Values{}
 	reqParams.Set("response-content-disposition", fmt.Sprintf("attachment; filename=\"%s\"", safeFilename))
 
-	presignedURL, err := s.s3.PresignedGetObject(ctx, s.bucket, a.StorageKey, s.presignedTTL, reqParams)
+	presignedURL, err := s.s3.PresignedGetObject(ctx, s.currentBucket(), a.StorageKey, s.presignedTTL, reqParams)
 	if err != nil {
 		return "", fmt.Errorf("generate presigned url: %w", err)
 	}
@@ -151,13 +202,29 @@ func (s *AttachmentService) AuthorizeKeyAccess(ctx context.Context, urlKey strin
 	return s.checkOwnership(ctx, a, userID)
 }
 
+// DeleteByEmail removes an email's attachment rows and their objects. The
+// row delete fires the attachments trigger, which queues every key in
+// storage_deletion_queue; the objects are then removed right away and the
+// keys dequeued. Anything that fails here stays queued and is retried by the
+// storage_deletion job, so a storage outage cannot leak objects.
 func (s *AttachmentService) DeleteByEmail(ctx context.Context, emailID uuid.UUID) error {
 	keys, err := s.attachmentRepo.DeleteByEmail(ctx, emailID)
 	if err != nil {
 		return err
 	}
+	bucket := s.currentBucket()
+	var removed []string
 	for _, key := range keys {
-		s.s3.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{})
+		if err := s.s3.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{}); err != nil {
+			slog.Warn("attachment object removal failed; left queued for retry", "key", key, "error", err)
+			continue
+		}
+		removed = append(removed, key)
+	}
+	if s.deletionQueue != nil && len(removed) > 0 {
+		if err := s.deletionQueue.Complete(ctx, removed); err != nil {
+			slog.Warn("failed to dequeue removed attachment keys", "count", len(removed), "error", err)
+		}
 	}
 	return nil
 }
