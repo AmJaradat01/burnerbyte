@@ -52,6 +52,49 @@ smtp:
   # Set both to enable STARTTLS on the inbound listener.
   tls_cert: ""
   tls_key: ""
+  # Connection limits: concurrent sessions overall and per client IP, idle
+  # wait per command, one DATA transfer, total session lifetime, commands per
+  # session and recipients per message.
+  max_connections: 100
+  max_connections_per_ip: 10
+  idle_timeout: 5m
+  data_timeout: 10m
+  session_timeout: 30m
+  max_commands: 1000
+  max_recipients: 100
+  # Line limits in bytes including CRLF (RFC 5321: 512 for commands, 1000 for
+  # message lines; these defaults are deliberately lenient).
+  max_command_line: 4096
+  max_data_line: 4096
+  # Lines ending in a bare LF: "normalize" stores them with CRLF, "reject"
+  # refuses the message. Either way only <CRLF>.<CRLF> ends the DATA phase,
+  # which closes the SMTP-smuggling hole.
+  bare_lf_policy: normalize
+  # MIME structure limits checked by a linear pre-scan before the message is
+  # accepted (deeply nested multiparts make the parser exponentially slow),
+  # plus a time budget and worker cap for the full parse.
+  max_mime_depth: 10
+  max_mime_parts: 500
+  parse_timeout: 10s
+  parse_workers: 0
+  # Total bytes of accepted-but-unprocessed mail held in memory; beyond this
+  # senders get 451 and retry later.
+  queue_max_bytes: 268435456
+  # Per-inbox limits (enforced at RCPT/DATA time and again when storing).
+  max_emails_per_inbox: 1000
+  max_inbox_bytes: 104857600
+  # Durable spool: every message is written and fsynced here before it is
+  # acknowledged, removed once stored, retried every spool_retry_interval
+  # and moved to <spool_dir>/failed after spool_max_age. Put it on a
+  # persistent volume.
+  spool_dir: ./data/spool
+  spool_retry_interval: 1m
+  spool_max_age: 72h
+  # SPF TXT lookups used for spam scoring: per-lookup timeout and an LRU
+  # cache of results.
+  spf_timeout: 2s
+  spf_cache_size: 10000
+  spf_cache_ttl: 10m
 
 mailer:
   host: ""

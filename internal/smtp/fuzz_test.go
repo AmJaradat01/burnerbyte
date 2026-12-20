@@ -3,8 +3,9 @@ package smtp
 import (
 	"bytes"
 	"testing"
+	"time"
 
-	"github.com/jhillyerd/enmime"
+	"github.com/jhillyerd/enmime/v2"
 	"github.com/microcosm-cc/bluemonday"
 )
 
@@ -26,12 +27,27 @@ func FuzzReadEnvelope(f *testing.F) {
 	f.Add([]byte("Subject: =?utf-8?B?////?=\r\n\r\nx"))                                        // bad encoded-word
 	f.Add([]byte("Content-Type: text/html\r\n\r\n<a href=\"\x00\"><<<>>></a>"))                // null byte + broken HTML
 	f.Add([]byte("Content-Type: message/rfc822\r\n\r\nContent-Type: message/rfc822\r\n\r\nx")) // nesting
+	// Nested multiparts whose boundaries are never closed: the shape that
+	// makes the parser exponentially slow. ScanMIME must reject it.
+	f.Add(nestedUnclosedMultipart(30))
+	f.Add(nestedUnclosedMultipart(11))
+	f.Add(nestedUnclosedMultipart(10))
 
 	sanitizer := bluemonday.UGCPolicy()
 
+	parser := enmime.NewParser(enmime.MaxMIMEParts(defaultFuzzParts), enmime.SkipMalformedParts(true))
 	f.Fuzz(func(t *testing.T, data []byte) {
+		// The production path: the linear pre-scan gates what reaches the
+		// parser, and the parse must then finish promptly.
+		if err := ScanMIME(data, defaultFuzzDepth, defaultFuzzParts); err != nil {
+			return
+		}
+		start := time.Now()
+		env, err := parser.ReadEnvelope(bytes.NewReader(data))
+		if el := time.Since(start); el > 5*time.Second {
+			t.Fatalf("parse of a %d-byte message that passed ScanMIME took %v", len(data), el)
+		}
 		// A parse error is a valid outcome; a panic is not.
-		env, err := enmime.ReadEnvelope(bytes.NewReader(data))
 		if err != nil || env == nil {
 			return
 		}
@@ -57,3 +73,8 @@ func FuzzReadEnvelope(f *testing.F) {
 		}
 	})
 }
+
+const (
+	defaultFuzzDepth = 10
+	defaultFuzzParts = 500
+)

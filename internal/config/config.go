@@ -168,6 +168,48 @@ type SMTPConfig struct {
 	Workers   int    `mapstructure:"workers"`
 	TLSCert   string `mapstructure:"tls_cert"`
 	TLSKey    string `mapstructure:"tls_key"`
+
+	// Connection limits.
+	MaxConnections      int           `mapstructure:"max_connections"`        // concurrent sessions, all clients
+	MaxConnectionsPerIP int           `mapstructure:"max_connections_per_ip"` // concurrent sessions per client IP
+	IdleTimeout         time.Duration `mapstructure:"idle_timeout"`           // max wait for the next command
+	DataTimeout         time.Duration `mapstructure:"data_timeout"`           // max duration of one DATA transfer
+	SessionTimeout      time.Duration `mapstructure:"session_timeout"`        // max lifetime of a connection
+	MaxCommands         int           `mapstructure:"max_commands"`           // commands per session
+	MaxRecipients       int           `mapstructure:"max_recipients"`         // RCPT TO per message
+
+	// Protocol limits.
+	MaxCommandLine int    `mapstructure:"max_command_line"` // bytes incl. CRLF (RFC 5321 says 512; lenient)
+	MaxDataLine    int    `mapstructure:"max_data_line"`    // bytes incl. CRLF (RFC 5321 says 1000; lenient)
+	BareLFPolicy   string `mapstructure:"bare_lf_policy"`   // "normalize" (default) or "reject"
+
+	// MIME limits, enforced by a linear pre-scan before the message is
+	// accepted, and a time budget for the full parse.
+	MaxMIMEDepth int           `mapstructure:"max_mime_depth"`
+	MaxMIMEParts int           `mapstructure:"max_mime_parts"`
+	ParseTimeout time.Duration `mapstructure:"parse_timeout"`
+	ParseWorkers int           `mapstructure:"parse_workers"` // 0 = number of CPUs
+
+	// QueueMaxBytes bounds the total size of accepted messages waiting to be
+	// processed; beyond it new messages get 451 (try later).
+	QueueMaxBytes int64 `mapstructure:"queue_max_bytes"`
+
+	// Per-inbox storage limits, checked at RCPT and DATA and again at store.
+	MaxEmailsPerInbox int   `mapstructure:"max_emails_per_inbox"`
+	MaxInboxBytes     int64 `mapstructure:"max_inbox_bytes"`
+
+	// Durable spool: messages are written here (fsynced) before 250 is sent
+	// and removed once stored, so an accepted message survives a crash or a
+	// database outage. Retried every SpoolRetryInterval, given up (moved to
+	// <spool_dir>/failed) after SpoolMaxAge.
+	SpoolDir           string        `mapstructure:"spool_dir"`
+	SpoolRetryInterval time.Duration `mapstructure:"spool_retry_interval"`
+	SpoolMaxAge        time.Duration `mapstructure:"spool_max_age"`
+
+	// SPF TXT lookups used in spam scoring.
+	SPFTimeout   time.Duration `mapstructure:"spf_timeout"`
+	SPFCacheSize int           `mapstructure:"spf_cache_size"`
+	SPFCacheTTL  time.Duration `mapstructure:"spf_cache_ttl"`
 }
 
 type MailerConfig struct {
@@ -395,6 +437,29 @@ func Load() (*Config, error) {
 	v.SetDefault("smtp.workers", 4)
 	v.SetDefault("smtp.tls_cert", "")
 	v.SetDefault("smtp.tls_key", "")
+	v.SetDefault("smtp.max_connections", 100)
+	v.SetDefault("smtp.max_connections_per_ip", 10)
+	v.SetDefault("smtp.idle_timeout", "5m")
+	v.SetDefault("smtp.data_timeout", "10m")
+	v.SetDefault("smtp.session_timeout", "30m")
+	v.SetDefault("smtp.max_commands", 1000)
+	v.SetDefault("smtp.max_recipients", 100)
+	v.SetDefault("smtp.max_command_line", 4096)
+	v.SetDefault("smtp.max_data_line", 4096)
+	v.SetDefault("smtp.bare_lf_policy", "normalize")
+	v.SetDefault("smtp.max_mime_depth", 10)
+	v.SetDefault("smtp.max_mime_parts", 500)
+	v.SetDefault("smtp.parse_timeout", "10s")
+	v.SetDefault("smtp.parse_workers", 0)
+	v.SetDefault("smtp.queue_max_bytes", 268435456) // 256 MB
+	v.SetDefault("smtp.max_emails_per_inbox", 1000)
+	v.SetDefault("smtp.max_inbox_bytes", 104857600) // 100 MB
+	v.SetDefault("smtp.spool_dir", "./data/spool")
+	v.SetDefault("smtp.spool_retry_interval", "1m")
+	v.SetDefault("smtp.spool_max_age", "72h")
+	v.SetDefault("smtp.spf_timeout", "2s")
+	v.SetDefault("smtp.spf_cache_size", 10000)
+	v.SetDefault("smtp.spf_cache_ttl", "10m")
 
 	// Object storage (MinIO / S3-compatible). Registered purely so BB_MINIO_*
 	// overrides are honoured: viper's AutomaticEnv ignores any BB_* value whose
