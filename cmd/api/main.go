@@ -207,6 +207,8 @@ func main() {
 	authSvc := service.NewAuthService(pool, userRepo, sessionRepo, resetRepo, postgres.NewEmailVerificationRepo(pool), orgRepo, ssoIdentityRepo, ssoProviderRepo, teamRepo, ssoDomainMappingRepo, tokenMgr, lockout, ml, cfg, sessionRevCache, auth.NewPendingLoginStore(rdb, 5*time.Minute), auth.NewSSOCodeStore(rdb, 60*time.Second))
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
+	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
+	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
 	domainSvc := service.NewDomainService(domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
 	teamSvc.SetOrgService(orgSvc)

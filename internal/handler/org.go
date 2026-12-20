@@ -188,7 +188,10 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditRecordEnhanced(r, orgID, "org.deleted", "org", orgID, orgName, map[string]any{"org_id": orgID.String(), "name": orgName})
+	// Recorded as a platform event: the org row (and, by migration 000051, the
+	// FK on its audit rows) is gone, so an org-scoped insert would fail. The
+	// org's id and name live in the metadata.
+	auditRecordEnhanced(r, uuid.Nil, "org.deleted", "org", orgID, orgName, map[string]any{"org_id": orgID.String(), "name": orgName})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -231,16 +234,17 @@ func (h *OrgHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	beforeSettings, _ := h.svc.GetSettings(r.Context(), orgID)
 	beforeOrg, _ := h.svc.GetOrg(r.Context(), orgID)
 
-	org, err := h.svc.UpdateSettings(r.Context(), orgID, settings)
+	uc := auth.GetUser(r.Context())
+	org, err := h.svc.UpdateSettings(r.Context(), orgID, settings, uc != nil && uc.IsSystemAdmin)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
-	meta := map[string]any{"enforce_sso": settings.EnforceSSO, "default_inbox_ttl": settings.DefaultInboxTTL, "max_inbox_ttl": settings.MaxInboxTTL, "attachments_enabled": settings.AttachmentsEnabled}
+	meta := map[string]any{"enforce_sso": settings.EnforceSSO, "default_inbox_ttl": settings.DefaultInboxTTL, "max_inbox_ttl": settings.MaxInboxTTL, "attachments_enabled": settings.AttachmentsEnabled, "renewal_policy": settings.RenewalPolicy, "renewal_ttl": settings.RenewalTTL}
 	if beforeSettings != nil {
-		meta["before"] = map[string]any{"enforce_sso": beforeSettings.EnforceSSO, "default_inbox_ttl": beforeSettings.DefaultInboxTTL, "max_inbox_ttl": beforeSettings.MaxInboxTTL, "attachments_enabled": beforeSettings.AttachmentsEnabled}
-		meta["after"] = map[string]any{"enforce_sso": org.Settings.EnforceSSO, "default_inbox_ttl": org.Settings.DefaultInboxTTL, "max_inbox_ttl": org.Settings.MaxInboxTTL, "attachments_enabled": org.Settings.AttachmentsEnabled}
+		meta["before"] = settingsAuditView(beforeSettings)
+		meta["after"] = settingsAuditView(&org.Settings)
 	}
 	resourceName := ""
 	if beforeOrg != nil {
@@ -248,6 +252,15 @@ func (h *OrgHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	auditRecordEnhanced(r, orgID, "org.settings.updated", "org", orgID, resourceName, meta)
 	writeJSON(w, http.StatusOK, org.Settings)
+}
+
+func settingsAuditView(s *domain.OrgSettings) map[string]any {
+	return map[string]any{
+		"enforce_sso": s.EnforceSSO, "default_inbox_ttl": s.DefaultInboxTTL, "max_inbox_ttl": s.MaxInboxTTL,
+		"attachments_enabled": s.AttachmentsEnabled, "renewal_policy": s.RenewalPolicy, "renewal_ttl": s.RenewalTTL,
+		"max_domains": s.MaxDomains, "max_teams": s.MaxTeams, "max_inboxes_per_domain": s.MaxInboxesPerDomain,
+		"max_attachment_size_mb": s.MaxAttachmentSizeMB,
+	}
 }
 
 func (h *OrgHandler) DirectAddMember(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +287,11 @@ func (h *OrgHandler) DirectAddMember(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(input.UserID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user_id")
+		return
+	}
+	// Role-escalation guard: the granted role must rank below the actor's own;
+	// only owners grant owner.
+	if checkCanGrantOrgRole(w, r, orgID, input.Role) {
 		return
 	}
 
@@ -310,6 +328,9 @@ func (h *OrgHandler) InviteMember(w http.ResponseWriter, r *http.Request) {
 	var input domain.InviteMemberInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if checkCanGrantOrgRole(w, r, orgID, input.OrgRole) {
 		return
 	}
 
@@ -354,6 +375,9 @@ func (h *OrgHandler) BulkInviteMembers(w http.ResponseWriter, r *http.Request) {
 	var input domain.BulkInviteMemberInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if checkCanGrantOrgRole(w, r, orgID, input.OrgRole) {
 		return
 	}
 
@@ -440,6 +464,12 @@ func (h *OrgHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// The NEW role must also rank below the actor (owner only by owners):
+	// checking the target's current rank alone let an admin promote a member
+	// straight to owner.
+	if checkCanGrantOrgRole(w, r, orgID, input.Role) {
+		return
+	}
 
 	// Fetch current membership to get old role before change
 	oldRole := ""
@@ -479,6 +509,10 @@ func (h *OrgHandler) DeactivateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "cannot deactivate yourself")
 		return
 	}
+	// Admins may not deactivate peers or superiors (e.g. an owner).
+	if checkOrgRankAbove(w, r, orgID, userID) {
+		return
+	}
 
 	// Fetch user info for audit before deactivation
 	targetEmail := ""
@@ -488,13 +522,15 @@ func (h *OrgHandler) DeactivateUser(w http.ResponseWriter, r *http.Request) {
 		targetDisplayName = membership.DisplayName
 	}
 
-	if err := h.svc.DeactivateUser(r.Context(), orgID, userID); err != nil {
+	res, err := h.svc.DeactivateUser(r.Context(), orgID, userID)
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
 	auditRecordEnhanced(r, orgID, "member.deactivated", "org", userID, targetEmail, map[string]any{
 		"user_id": userID.String(), "email": targetEmail, "display_name": targetDisplayName,
+		"expired_inboxes": res.ExpiredInboxes, "sessions_revoked": res.SessionsRevoked,
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "user deactivated"})
 }
@@ -514,16 +550,14 @@ func (h *OrgHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch invite details before revocation for audit
-	inviteEmail := ""
-	if invite, err := h.svc.GetInviteByID(r.Context(), inviteID); err == nil && invite != nil {
-		inviteEmail = invite.Email
-	}
-
-	if err := h.svc.RevokeInvite(r.Context(), orgID, inviteID); err != nil {
+	// Scoped to orgID: another org's invite is a 404 and is neither deleted
+	// nor disclosed in the audit trail.
+	invite, err := h.svc.RevokeInvite(r.Context(), orgID, inviteID)
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	inviteEmail := invite.Email
 	auditRecordEnhanced(r, orgID, "invite.revoked", "invite", inviteID, inviteEmail, map[string]any{"invite_id": inviteID.String(), "invite_email": inviteEmail})
 	w.WriteHeader(http.StatusNoContent)
 }
