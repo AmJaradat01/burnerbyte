@@ -261,3 +261,47 @@ func TestRequireTeamRankAbove(t *testing.T) {
 		t.Errorf("target not in team: got %v, want ErrNotTeamMember", err)
 	}
 }
+
+func TestRequireCanGrantTeamRole(t *testing.T) {
+	cache := newSeededCache(t)
+	orgID, teamID := uuid.New(), uuid.New()
+	lead, member, orgAdmin, outsider := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+
+	orgRepo := &mockOrgMembershipRepoByUser{memberships: map[uuid.UUID]*domain.OrgMembership{
+		lead:     {UserID: lead, Role: OrgMember},
+		member:   {UserID: member, Role: OrgMember},
+		orgAdmin: {UserID: orgAdmin, Role: OrgAdmin},
+		outsider: {UserID: outsider, Role: OrgMember},
+	}}
+	teamRepo := &teamMembershipsByUser{teamOrgID: orgID, byUser: map[uuid.UUID]*domain.TeamMembership{
+		lead:   {UserID: lead, Role: TeamLead},
+		member: {UserID: member, Role: TeamMember},
+	}}
+	cache.mu.Lock()
+	cache.ranks[cacheKey(ScopeTeam, TeamMember)] = 1
+	cache.mu.Unlock()
+	checker := NewChecker(orgRepo, teamRepo, cache)
+
+	grant := func(actor uuid.UUID, role string) error {
+		return checker.RequireCanGrantTeamRole(makeRequest(&auth.UserContext{UserID: actor}), orgID, teamID, role)
+	}
+	if err := grant(lead, TeamLead); err != nil {
+		t.Errorf("lead granting lead: %v", err)
+	}
+	if err := grant(member, TeamMember); err != nil {
+		t.Errorf("member granting member: %v", err)
+	}
+	if err := grant(member, TeamLead); !errors.Is(err, ErrCannotGrantRole) {
+		t.Errorf("member granting lead: got %v, want ErrCannotGrantRole", err)
+	}
+	if err := grant(orgAdmin, TeamLead); err != nil {
+		t.Errorf("org admin granting lead: %v", err)
+	}
+	if err := grant(outsider, TeamMember); err == nil {
+		t.Error("org member outside the team granted a team role")
+	}
+	sysadmin := makeRequest(&auth.UserContext{UserID: uuid.New(), IsSystemAdmin: true})
+	if err := checker.RequireCanGrantTeamRole(sysadmin, orgID, teamID, TeamLead); err != nil {
+		t.Errorf("sysadmin: %v", err)
+	}
+}

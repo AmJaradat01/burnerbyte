@@ -17,6 +17,7 @@ const (
 	LockInboxQuotaUser   = "inbox-quota:user"   // per-user active inbox cap
 	LockOrgOwners        = "org-owners"         // last-owner protection
 	LockTeamLeads        = "team-leads"         // last-lead protection
+	LockOrgTeams         = "org-teams"          // per-org team limit
 	LockDemoInboxes      = "demo-inboxes"       // demo inbox cap + eviction
 )
 

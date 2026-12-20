@@ -211,6 +211,7 @@ func main() {
 	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
 	domainSvc := service.NewDomainService(domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
+	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
 	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
 	inboxSvc := service.NewInboxService(inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)

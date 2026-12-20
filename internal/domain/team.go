@@ -119,6 +119,9 @@ type TransferTeamInput struct {
 type TransferTeamResult struct {
 	Team           *Team             `json:"team"`
 	RemovedMembers []TransferRemoved `json:"removed_members"`
+	// ExpiredInboxes is how many active inboxes on the team's (source-org)
+	// domain assignments were expired by the transfer.
+	ExpiredInboxes int `json:"expired_inboxes"`
 }
 
 type TransferRemoved struct {

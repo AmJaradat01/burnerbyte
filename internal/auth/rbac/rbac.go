@@ -243,6 +243,9 @@ var (
 	// ErrRankTooLow is returned when the actor tries to act on a member at the
 	// same or a higher rank, or to grant a role at or above their own rank.
 	ErrRankTooLow = errors.New("cannot modify users at the same or higher rank")
+	// ErrCannotGrantRole is returned when the actor tries to grant a team role
+	// ranked above their own.
+	ErrCannotGrantRole = errors.New("cannot grant a role above your own rank")
 )
 
 // orgTeamOverridePermission is the org permission that lets an org-level role
@@ -458,6 +461,32 @@ func (c *Checker) RequireTeamRankAbove(r *http.Request, orgID, teamID, targetUse
 		}
 	}
 	return ErrRankTooLow
+}
+
+// RequireCanGrantTeamRole checks that the actor may give newRole to someone
+// in teamID. Team members may grant roles up to their own team rank (a lead
+// can add another lead, a member-level manager cannot mint leads). Org roles
+// holding org.teams.manage may grant any team role. System admins are exempt.
+func (c *Checker) RequireCanGrantTeamRole(r *http.Request, orgID, teamID uuid.UUID, newRole string) error {
+	uc := auth.GetUser(r.Context())
+	if uc == nil {
+		return ErrUnauthorized
+	}
+	if uc.IsSystemAdmin {
+		return nil
+	}
+	if c.cache == nil {
+		return ErrInsufficientTeam
+	}
+	if actorOrg, err := c.org.GetMembership(r.Context(), uc.UserID, orgID); err == nil &&
+		c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
+		return nil
+	}
+	if actor, err := c.team.GetMembership(r.Context(), uc.UserID, teamID); err == nil &&
+		c.cache.GetRank(ScopeTeam, actor.Role) >= c.cache.GetRank(ScopeTeam, newRole) {
+		return nil
+	}
+	return ErrCannotGrantRole
 }
 
 // RefreshCache is a convenience method to refresh the permission cache.

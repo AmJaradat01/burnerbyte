@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
@@ -189,12 +190,11 @@ func (h *TeamHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if checkCanGrantTeamRole(w, r, orgID, teamID, input.Role) {
+		return
+	}
 	if err := h.svc.AddMember(r.Context(), teamID, input); err != nil {
-		status := http.StatusBadRequest
-		if err.Error() == "user already a member" {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err.Error())
+		writeServiceError(w, err)
 		return
 	}
 	teamName := ""
@@ -259,6 +259,9 @@ func (h *TeamHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if checkCanGrantTeamRole(w, r, orgID, teamID, input.Role) {
+		return
+	}
 	oldRole := ""
 	if membership, err := h.svc.GetMembership(r.Context(), userID, teamID); err == nil {
 		oldRole = membership.Role
@@ -293,6 +296,11 @@ func (h *TeamHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	userID, err := uuid.Parse(chi.URLParam(r, "userId"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid user ID")
+		return
+	}
+	// Self-protection: members can only remove people they outrank (org
+	// admins/owners pass via their org rank). Leaving is POST .../leave.
+	if checkTeamRankAbove(w, r, orgID, teamID, userID) {
 		return
 	}
 	if err := h.svc.RemoveMember(r.Context(), teamID, userID); err != nil {
@@ -441,6 +449,11 @@ func (h *TeamHandler) BulkAddMembers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	for _, m := range input.Members {
+		if checkCanGrantTeamRole(w, r, orgID, teamID, m.Role) {
+			return
+		}
+	}
 	result, err := h.svc.BulkAddMembers(r.Context(), teamID, input.Members)
 	if err != nil {
 		writeServiceError(w, err)
@@ -476,11 +489,32 @@ func (h *TeamHandler) BulkRemoveMembers(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	result, err := h.svc.BulkRemoveMembers(r.Context(), teamID, input.UserIDs)
-	if err != nil {
-		writeServiceError(w, err)
+	// Rank-check every target up front; anyone the actor doesn't outrank is
+	// reported as failed and left in place. Non-members fall through to the
+	// service, which reports them as skipped.
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
 		return
 	}
+	var allowed []uuid.UUID
+	var denied []domain.BulkMemberFailed
+	for _, uid := range input.UserIDs {
+		if err := RBAC.RequireTeamRankAbove(r, orgID, teamID, uid); err != nil && !errors.Is(err, rbac.ErrNotTeamMember) {
+			denied = append(denied, domain.BulkMemberFailed{Identifier: uid.String(), Reason: err.Error()})
+			continue
+		}
+		allowed = append(allowed, uid)
+	}
+	result := &domain.BulkMemberResult{Skipped: []domain.BulkMemberSkipped{}}
+	if len(allowed) > 0 {
+		res, err := h.svc.BulkRemoveMembers(r.Context(), teamID, allowed)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		result = res
+	}
+	result.Failed = append(result.Failed, denied...)
 	teamName := ""
 	if team, err := h.svc.GetTeam(r.Context(), orgID, teamID); err == nil {
 		teamName = team.Name
@@ -520,9 +554,10 @@ func (h *TeamHandler) TransferTeam(w http.ResponseWriter, r *http.Request) {
 		teamName = result.Team.Name
 	}
 	auditRecordEnhanced(r, orgID, "team.transferred", "team", teamID, teamName, map[string]any{
-		"team_name":     teamName,
-		"source_org_id": orgID.String(),
-		"target_org_id": input.TargetOrgID.String(),
+		"team_name":       teamName,
+		"source_org_id":   orgID.String(),
+		"target_org_id":   input.TargetOrgID.String(),
+		"expired_inboxes": result.ExpiredInboxes,
 	})
 	// Audit in target org
 	auditRecordEnhanced(r, input.TargetOrgID, "team.transferred", "team", teamID, teamName, map[string]any{

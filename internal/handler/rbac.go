@@ -131,6 +131,20 @@ func checkCanGrantOrgRole(w http.ResponseWriter, r *http.Request, orgID uuid.UUI
 	return false
 }
 
+// checkCanGrantTeamRole returns true (and writes 403) if the actor may not
+// grant newRole in teamID.
+func checkCanGrantTeamRole(w http.ResponseWriter, r *http.Request, orgID, teamID uuid.UUID, newRole string) bool {
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return true
+	}
+	if err := RBAC.RequireCanGrantTeamRole(r, orgID, teamID, newRole); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return true
+	}
+	return false
+}
+
 // checkTeamRankAbove returns true if the rank check fails (and writes the error response).
 // Used for self-protection on team role change and removal operations. Org
 // admins/owners holding org.teams.manage pass via their org rank even when they
