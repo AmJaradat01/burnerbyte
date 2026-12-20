@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useAuthStore } from "@/stores/auth-store";
-import { api } from "@/lib/api";
+import { api, setAccessToken, setSessionHint } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -169,6 +169,11 @@ function ProfileForm({ user, onSaved }: { user: NonNullable<ReturnType<typeof us
   );
 }
 
+interface ChangePasswordResponse {
+  message: string;
+  tokens?: { access_token?: string } | null;
+}
+
 function PasswordCard() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -183,9 +188,28 @@ function PasswordCard() {
     if (!valid) return;
     setChanging(true);
     try {
-      await api.put("/auth/me/password", { current_password: currentPassword, new_password: newPassword });
-      toast.success("Password changed. Signing out…");
-      setTimeout(() => logout(), 1500);
+      // The server revokes every other session and keeps this one, returning
+      // a fresh access token (tokens minted before the change are rejected).
+      // use_cookie: if a new session had to be created, its refresh token is
+      // set as the httpOnly cookie rather than returned in the body.
+      const res = await api.put<ChangePasswordResponse>("/auth/me/password", {
+        current_password: currentPassword,
+        new_password: newPassword,
+        use_cookie: true,
+      });
+      const accessToken = res?.tokens?.access_token;
+      if (!accessToken) {
+        toast.success("Password changed. Signing out…");
+        setTimeout(() => logout(), 1500);
+        return;
+      }
+      setAccessToken(accessToken);
+      setSessionHint(true);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setChanging(false);
+      toast.success("Password changed. Other sessions were signed out.");
     } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); setChanging(false); }
   };
 
@@ -193,7 +217,7 @@ function PasswordCard() {
     <Card>
       <CardHeader>
         <CardTitle className="text-sm">Password</CardTitle>
-        <CardDescription>Changing your password signs out all sessions.</CardDescription>
+        <CardDescription>Changing your password signs out all other sessions.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
@@ -285,7 +309,6 @@ function DateTimeCard() {
   );
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
 interface SSOIdentity { id: string; provider: string; subject: string; email: string; display_name: string; linked_at: string; last_used_at: string; }
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
 interface SSOStatusResponse { enabled: boolean; providers?: SSOStatusProvider[]; enforce_sso?: boolean; }
@@ -293,6 +316,7 @@ interface SSOStatusResponse { enabled: boolean; providers?: SSOStatusProvider[];
 function ConnectedAccountsCard() {
   const qc = useQueryClient();
   const [unlinking, setUnlinking] = useState<string | null>(null);
+  const [linking, setLinking] = useState<string | null>(null);
 
   const { data: identities, isLoading } = useQuery({ queryKey: ["sso-identities"], queryFn: () => api.get<SSOIdentity[]>("/auth/me/sso") });
   const { data: ssoStatus } = useQuery({ queryKey: ["sso-status"], queryFn: () => api.get<SSOStatusResponse>("/auth/sso-status"), staleTime: 60000 });
@@ -310,6 +334,20 @@ function ConnectedAccountsCard() {
     try { await api.del(`/auth/me/sso/${provider}`); qc.invalidateQueries({ queryKey: ["sso-identities"] }); toast.success(`${provider} unlinked`); }
     catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setUnlinking(null); }
+  };
+
+  // Linking must be started by an authenticated request: a plain navigation
+  // carries no access token. The API records the link against this account,
+  // sets the state cookies and returns the provider URL to navigate to.
+  const handleLink = async (provider: string) => {
+    setLinking(provider);
+    try {
+      const res = await api.post<{ redirect_url: string }>(`/auth/sso/${encodeURIComponent(provider)}/link`);
+      window.location.href = res.redirect_url;
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to start linking");
+      setLinking(null);
+    }
   };
 
   if (!ssoStatus?.enabled || providers.length === 0) return null;
@@ -355,7 +393,7 @@ function ConnectedAccountsCard() {
                   </div>
                   <p className="text-sm text-muted-foreground">{p.label}</p>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => { window.location.href = `${API_BASE}/auth/sso/${p.name}?intent=link`; }}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
+                <Button variant="outline" size="sm" disabled={linking === p.name} onClick={() => handleLink(p.name)}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
               </div>
             ))}
           </>

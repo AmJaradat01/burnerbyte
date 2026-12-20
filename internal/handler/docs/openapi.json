@@ -1767,8 +1767,15 @@
         "responses": {
           "302": {
             "description": "Redirect to OIDC provider"
+          },
+          "400": {
+            "description": "intent=link is not accepted on this route"
+          },
+          "404": {
+            "description": "SSO provider not configured"
           }
-        }
+        },
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -1791,6 +1798,55 @@
         "responses": {
           "302": {
             "description": "Redirect to frontend with tokens, or redirect to /login#session_conflict=true&pending_token=...&limit=N when session limit is reached"
+          }
+        }
+      }
+    },
+    "/auth/sso/{provider}/link": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start linking an SSO identity",
+        "description": "Begins linking the given SSO provider to the signed-in account. The link intent is stored server-side against a random state value bound to the caller's user ID, the `sso_state`/`sso_origin` cookies are set (call with credentials), and the provider authorization URL is returned for the client to navigate to. The provider callback then links the returned identity to this account. Not available to API keys.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redirect_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "redirect_url"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys cannot link SSO identities"
+          },
+          "404": {
+            "description": "SSO provider not configured"
           }
         }
       }

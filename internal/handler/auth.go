@@ -67,6 +67,7 @@ func (h *AuthHandler) AuthenticatedRoutes(r chi.Router) {
 	r.Get("/auth/datetime-settings", h.GetDateTimeSettings)
 	r.Get("/auth/me/sso", h.ListSSOIdentities)
 	r.Delete("/auth/me/sso/{provider}", h.UnlinkSSO)
+	r.Post("/auth/sso/{provider}/link", h.SSOLinkStart)
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
@@ -596,45 +597,67 @@ func (h *AuthHandler) SSOStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// SSORedirect starts an SSO sign-in by navigating the browser to the
+// provider. It is a public route, so it only ever starts a login: linking
+// needs an authenticated caller and goes through SSOLinkStart.
 func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 	providerName := chi.URLParam(r, "provider")
 	if !h.sso.IsProviderConfigured(providerName) {
 		writeError(w, http.StatusNotFound, "SSO provider not configured")
 		return
 	}
+	if r.URL.Query().Get("intent") == "link" {
+		// A top-level navigation carries no bearer token, so the link
+		// intent could never be tied to an account here; the old flow
+		// silently fell through to "sign in before linking".
+		writeError(w, http.StatusBadRequest, "linking an SSO account must be started with POST /api/v1/auth/sso/{provider}/link")
+		return
+	}
+	redirectURL, ok := h.startSSO(w, r, providerName, "", nil)
+	if !ok {
+		return
+	}
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+}
+
+// SSOLinkStart begins linking an SSO identity to the signed-in account.
+//
+// The profile page used to navigate to GET /auth/sso/{provider}?intent=link.
+// A navigation sends no Authorization header, so the public redirect handler
+// never saw a user and every link attempt failed. This authenticated endpoint
+// records the link intent against the caller's own user ID server-side, sets
+// the state cookies (the client calls it with credentials), and returns the
+// provider URL for the client to navigate to.
+func (h *AuthHandler) SSOLinkStart(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	if uc == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	providerName := chi.URLParam(r, "provider")
+	if !h.sso.IsProviderConfigured(providerName) {
+		writeError(w, http.StatusNotFound, "SSO provider not configured")
+		return
+	}
+	userID := uc.UserID
+	redirectURL, ok := h.startSSO(w, r, providerName, "link", &userID)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"redirect_url": redirectURL})
+}
+
+// startSSO generates a state value, records its intent server-side, sets the
+// state and origin cookies and returns the provider's authorization URL. On
+// failure it writes the error response and returns ok == false.
+func (h *AuthHandler) startSSO(w http.ResponseWriter, r *http.Request, providerName, intent string, linkUser *uuid.UUID) (string, bool) {
 	state, err := h.sso.GenerateState()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate state")
-		return
+		return "", false
 	}
 
-	// Read intent (empty = login, "link" = account linking)
-	intent := r.URL.Query().Get("intent")
-
-	// Capture the frontend origin so the callback can redirect back
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		if ref := r.Header.Get("Referer"); ref != "" {
-			if u, err := url.Parse(ref); err == nil {
-				origin = u.Scheme + "://" + u.Host
-			}
-		}
-	}
-	if origin == "" {
-		origin = h.cfg.Server.FrontendURL // fallback to config
-	}
-
-	// Validate origin against allowed origins
-	validOrigin := false
-	for _, allowed := range h.cfg.CORS.AllowedOrigins {
-		if origin == allowed {
-			validOrigin = true
-			break
-		}
-	}
-	if !validOrigin {
-		origin = h.cfg.Server.FrontendURL
-	}
+	origin := h.ssoOrigin(r)
 	scheme := "http"
 	if clientip.IsHTTPSFrom(r) {
 		scheme = "https"
@@ -643,23 +666,16 @@ func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 	// The intent is recorded server-side against the random state value. The
 	// cookie carries only that opaque value, so a client that can write the
 	// cookie still cannot choose which account a link targets.
-	var linkUser *uuid.UUID
-	if intent == "link" {
-		uc := auth.GetUser(r.Context())
-		if uc == nil {
-			// A link must be started from an authenticated session. Without
-			// one there is no account to attach the identity to.
-			writeError(w, http.StatusUnauthorized, "sign in before linking an SSO account")
-			return
-		}
-		linkUser = &uc.UserID
-	} else {
-		intent = ""
-	}
 	if err := h.ssoState.Store(r.Context(), state, intent, origin, linkUser); err != nil {
 		slog.Error("failed to store SSO state", "error", err, "provider", providerName)
 		writeError(w, http.StatusInternalServerError, "failed to start SSO")
-		return
+		return "", false
+	}
+
+	redirectURL, err := h.sso.RedirectURL(r.Context(), providerName, state)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return "", false
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -672,12 +688,27 @@ func (h *AuthHandler) SSORedirect(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		Secure: scheme == "https",
 	})
-	redirectURL, err := h.sso.RedirectURL(r.Context(), providerName, state)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
+	return redirectURL, true
+}
+
+// ssoOrigin determines the frontend origin the callback redirects back to:
+// the request's Origin (or Referer) when it is an allowed CORS origin,
+// otherwise the configured frontend URL.
+func (h *AuthHandler) ssoOrigin(r *http.Request) string {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if ref := r.Header.Get("Referer"); ref != "" {
+			if u, err := url.Parse(ref); err == nil {
+				origin = u.Scheme + "://" + u.Host
+			}
+		}
 	}
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	for _, allowed := range h.cfg.CORS.AllowedOrigins {
+		if origin != "" && origin == allowed {
+			return origin
+		}
+	}
+	return h.cfg.Server.FrontendURL
 }
 
 func (h *AuthHandler) SSOCallback(w http.ResponseWriter, r *http.Request) {
