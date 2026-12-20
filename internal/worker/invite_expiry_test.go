@@ -155,7 +155,7 @@ type fakeSender struct {
 	failFor  map[string]bool // recipients whose Send should fail
 }
 
-func (f *fakeSender) Send(to, subject, templateName string, data any) error {
+func (f *fakeSender) SendContext(_ context.Context, to, subject, templateName string, data any) error {
 	f.attempts = append(f.attempts, to)
 	if f.failFor[to] {
 		return errors.New("simulated smtp failure")

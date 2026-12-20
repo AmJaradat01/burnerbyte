@@ -60,6 +60,11 @@ mailer:
   password: "CHANGE_ME"
   from: noreply@example.com
   tls: true
+  # TCP connect timeout, and the deadline for the whole send (connect, TLS,
+  # SMTP dialogue and message upload). A stalled relay can no longer hang a
+  # sender indefinitely.
+  dial_timeout: 10s
+  send_timeout: 30s
 
 sso:
   provider: ""

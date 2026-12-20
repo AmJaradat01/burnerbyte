@@ -177,6 +177,11 @@ type MailerConfig struct {
 	Password string `mapstructure:"password"`
 	From     string `mapstructure:"from"`
 	TLS      bool   `mapstructure:"tls"`
+	// DialTimeout bounds the TCP connect to the relay; SendTimeout bounds the
+	// whole transaction (connect, TLS, SMTP dialogue, DATA). Zero means the
+	// mailer's built-in defaults (10s / 30s).
+	DialTimeout time.Duration `mapstructure:"dial_timeout" json:"dial_timeout,omitempty"`
+	SendTimeout time.Duration `mapstructure:"send_timeout" json:"send_timeout,omitempty"`
 }
 
 type SSOConfig struct {
@@ -402,6 +407,8 @@ func Load() (*Config, error) {
 	v.SetDefault("mailer.password", "")
 	v.SetDefault("mailer.from", "")
 	v.SetDefault("mailer.tls", true)
+	v.SetDefault("mailer.dial_timeout", "10s")
+	v.SetDefault("mailer.send_timeout", "30s")
 
 	// SSO/OIDC. Same reason as the mailer: the admin UI is the normal way to set
 	// these (they persist to system_config and are overlaid at boot), but the
