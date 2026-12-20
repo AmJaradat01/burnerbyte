@@ -143,7 +143,7 @@ services:
       - ALL
 
   redis:
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     # Writes redis.conf (with requirepass) from the secret file, then hands
     # over to the image's own entrypoint. The password is never on a command
     # line, so neither `ps` nor `docker inspect` shows it.
@@ -172,7 +172,7 @@ services:
   # One-shot: apply a password rotated in .env to the running redis (which
   # only reads the file at start), using the previous password once.
   redis-sync-password:
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     entrypoint: ["/bin/sh", "/deploy/redis-sync-password.sh"]
     environment:
       REDIS_HOST: redis
