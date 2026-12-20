@@ -25,9 +25,11 @@ function email(over: Partial<Email> = {}): Email {
   } as unknown as Email;
 }
 
+const handlers = { onBack: vi.fn(), onToggleRead: vi.fn(), onDelete: vi.fn() };
+
 describe("EmailPreview HTML iframe", () => {
   it("sandboxes the message so links can open in a new tab but scripts cannot run", () => {
-    render(<EmailPreview email={email()} />);
+    render(<EmailPreview {...handlers} email={email()} />);
     const frame = screen.getByTitle("Email content");
     const tokens = (frame.getAttribute("sandbox") ?? "").split(/\s+/);
     expect(tokens).toEqual(expect.arrayContaining(["allow-popups", "allow-popups-to-escape-sandbox"]));
@@ -39,7 +41,7 @@ describe("EmailPreview HTML iframe", () => {
   });
 
   it("offers Load images for remote content and switches the policy to https on opt-in", () => {
-    render(<EmailPreview email={email({ body_html: '<img srcset="https://t.example/a.png 2x">' } as Partial<Email>)} />);
+    render(<EmailPreview {...handlers} email={email({ body_html: '<img srcset="https://t.example/a.png 2x">' } as Partial<Email>)} />);
     expect(screen.getByText(/remote images blocked/i)).toBeInTheDocument();
     expect(screen.getByTitle("Email content").getAttribute("srcdoc")).toContain("img-src data:");
     fireEvent.click(screen.getByRole("button", { name: /load images/i }));
@@ -48,7 +50,7 @@ describe("EmailPreview HTML iframe", () => {
   });
 
   it("explains that plain-http images stay blocked after opting in", () => {
-    render(<EmailPreview email={email({ body_html: '<img src="http://t.example/p.gif">' } as Partial<Email>)} />);
+    render(<EmailPreview {...handlers} email={email({ body_html: '<img src="http://t.example/p.gif">' } as Partial<Email>)} />);
     fireEvent.click(screen.getByRole("button", { name: /load images/i }));
     expect(screen.getByText(/insecure HTTP and stay blocked/i)).toBeInTheDocument();
   });
