@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.25.0 (December 2026) — Security hardening across auth, tenancy, SMTP, storage, frontend and deployment
 
 ### Security
 - **Next.js 16.3.5 → 16.5.3.** Clears three unauthenticated remote code execution advisories (`next/og`, server actions, `use cache`), an image-optimizer SSRF, a server-action denial of service and several SSG/ISR cache-poisoning and cross-root-param cache leaks. `eslint-config-next` moves with it. `pnpm audit` and `pnpm audit --prod` both report zero advisories: zod is raised to 4.6.7, sharp, source-map-js and semver are floored with `pnpm.overrides`, and the dev toolchain moves to vitest 5, vite 8, `@vitejs/plugin-react` 6, jsdom 31 and shadcn 4 (dropping the vulnerable MCP SDK / express / hono chain). `vite-tsconfig-paths` is replaced by vite's native `resolve.tsconfigPaths`.
