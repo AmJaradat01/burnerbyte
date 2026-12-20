@@ -76,8 +76,12 @@ interface Insights {
 export default function DashboardPage() {
   const org = useOrgStore((s) => s.currentOrg);
   const user = useAuthStore((s) => s.user);
-  const { hasPermission } = useOrgStore();
-  const isAdmin = hasPermission("org.analytics.view") || user?.is_system_admin;
+  const permissions = useOrgStore((s) => s.permissions);
+  const roleLoaded = useOrgStore((s) => s.roleLoaded);
+  const isAdmin = permissions.includes("org.analytics.view") || !!user?.is_system_admin;
+  // Until the role is loaded an empty permission list means "unknown", not
+  // "denied" — redirecting then bounced org admins off a hard-loaded page.
+  const accessKnown = roleLoaded || !!user?.is_system_admin;
   const router = useRouter();
 
   // Computed once on mount so render stays pure (the hour does not change mid-session).
@@ -91,11 +95,11 @@ export default function DashboardPage() {
   // Non-admin users are redirected to the home page (/) which has the
   // QuickCreate + inbox list — the dashboard is admin-only.
   useEffect(() => {
-    if (!isAdmin) router.replace("/");
-  }, [isAdmin, router]);
+    if (accessKnown && !isAdmin) router.replace("/");
+  }, [accessKnown, isAdmin, router]);
 
   if (!org) return <NoOrgState />;
-  if (!isAdmin) return null;
+  if (!accessKnown || !isAdmin) return null;
 
   return <AdminDashboard org={org} user={user} greeting={greeting} />;
 }

@@ -66,8 +66,11 @@ export function useOrgBootstrap() {
     if (currentOrg) fetchTeams(currentOrg.id);
   }, [currentOrg, fetchTeams]);
 
-  // Fetch role when org and user are available
+  // Fetch role when org and user are available. Keyed on the user's id, not
+  // the user object: a profile update replaces the object and must not
+  // re-resolve (and briefly invalidate) the role.
+  const userId = user?.id;
   useEffect(() => {
-    if (currentOrg && user) fetchRole(currentOrg.id);
-  }, [currentOrg, user, fetchRole]);
+    if (currentOrg && userId) fetchRole(currentOrg.id);
+  }, [currentOrg, userId, fetchRole]);
 }
