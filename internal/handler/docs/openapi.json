@@ -1095,6 +1095,48 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid field, or the requested auth-method lock cannot be applied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "is_system_admin": {
+                    "type": "boolean"
+                  },
+                  "email_verified": {
+                    "type": "boolean"
+                  },
+                  "auth_method_lock": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "sso",
+                      "password",
+                      "any",
+                      "none",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged. null, \"\", \"none\" or \"any\" clear the lock; \"sso\" or \"password\" set it (the user must be able to sign in that way)."
+                  },
+                  "max_sessions": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                }
+              }
+            }
           }
         }
       }

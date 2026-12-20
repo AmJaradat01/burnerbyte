@@ -389,8 +389,11 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		DisplayName    *string `json:"display_name,omitempty"`
 		IsSystemAdmin  *bool   `json:"is_system_admin,omitempty"`
 		EmailVerified  *bool   `json:"email_verified,omitempty"`
-		AuthMethodLock *string `json:"auth_method_lock,omitempty"`
-		MaxSessions    *int    `json:"max_sessions,omitempty"`
+		// Raw so an explicit null ("any method") can be told apart from an
+		// absent field. With *string both decoded to nil and the lock could
+		// never be cleared.
+		AuthMethodLock json.RawMessage `json:"auth_method_lock,omitempty"`
+		MaxSessions    *int            `json:"max_sessions,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -412,9 +415,28 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "max_sessions must be between 1 and 100")
 		return
 	}
+	lockSet, lock, err := parseAuthMethodLock(input.AuthMethodLock)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Fetch user before update for diff
 	beforeUser, _ := h.authSvc.GetMe(r.Context(), userID)
+
+	// The lock is applied first: it is the change that can be refused (no
+	// password / no linked identity), and refusing it after the other fields
+	// were saved left a half-applied update behind a 400.
+	if lockSet {
+		lockUser, lockErr := h.authSvc.SetAuthMethodLock(r.Context(), userID, lock)
+		if lockErr != nil {
+			writeError(w, http.StatusBadRequest, lockErr.Error())
+			return
+		}
+		auditRecordEnhanced(r, uuid.Nil, "admin.auth_method_lock_changed", "user", userID, lockUser.Email, map[string]any{
+			"auth_method_lock": authMethodLockLabel(lock),
+		})
+	}
 
 	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, input.DisplayName, input.IsSystemAdmin, input.EmailVerified, input.MaxSessions)
 	if err != nil {
@@ -422,26 +444,48 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Handle auth_method_lock if provided
-	if input.AuthMethodLock != nil {
-		lockUser, lockErr := h.authSvc.SetAuthMethodLock(r.Context(), userID, input.AuthMethodLock)
-		if lockErr != nil {
-			writeError(w, http.StatusBadRequest, lockErr.Error())
-			return
-		}
-		user = lockUser
-		auditRecordEnhanced(r, uuid.Nil, "admin.auth_method_lock_changed", "user", userID, user.Email, map[string]any{
-			"auth_method_lock": *input.AuthMethodLock,
-		})
+	var lockMeta any
+	if lockSet {
+		lockMeta = authMethodLockLabel(lock)
 	}
-
-	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": input.AuthMethodLock, "max_sessions": input.MaxSessions}
+	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": lockMeta, "max_sessions": input.MaxSessions}
 	if beforeUser != nil {
 		meta["before"] = map[string]any{"display_name": beforeUser.DisplayName, "is_system_admin": beforeUser.IsSystemAdmin, "email_verified": beforeUser.EmailVerified, "max_sessions": beforeUser.MaxSessions}
 		meta["after"] = map[string]any{"display_name": user.DisplayName, "is_system_admin": user.IsSystemAdmin, "email_verified": user.EmailVerified, "max_sessions": user.MaxSessions}
 	}
 	auditRecordEnhanced(r, uuid.Nil, "admin.user_updated", "user", userID, user.Email, meta)
 	writeJSON(w, http.StatusOK, user)
+}
+
+// parseAuthMethodLock decodes the auth_method_lock field of an admin user
+// update. set is false when the field was absent. null, "", "none" and "any"
+// clear the lock (lock == nil); "sso" and "password" set it.
+func parseAuthMethodLock(raw json.RawMessage) (set bool, lock *string, err error) {
+	if len(raw) == 0 {
+		return false, nil, nil
+	}
+	if string(raw) == "null" {
+		return true, nil, nil
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return false, nil, fmt.Errorf("auth_method_lock must be null, \"any\", \"sso\" or \"password\"")
+	}
+	switch v = strings.ToLower(strings.TrimSpace(v)); v {
+	case "", "none", "any":
+		return true, nil, nil
+	case "sso", "password":
+		return true, &v, nil
+	default:
+		return false, nil, fmt.Errorf("auth_method_lock must be null, \"any\", \"sso\" or \"password\"")
+	}
+}
+
+func authMethodLockLabel(lock *string) string {
+	if lock == nil {
+		return "any"
+	}
+	return *lock
 }
 
 func (h *AdminHandler) MigrateAuth(w http.ResponseWriter, r *http.Request) {
