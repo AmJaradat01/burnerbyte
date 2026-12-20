@@ -173,32 +173,64 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// LoginLimiter returns middleware for login endpoints (per-IP, per-minute).
-func (rl *RateLimiter) LoginLimiter(next http.Handler) http.Handler {
-	if !rl.cfg.Enabled {
-		return next
+// classLimiter returns per-IP middleware with its own bucket (keyed by
+// class), so traffic of one endpoint class never consumes another's budget.
+func (rl *RateLimiter) classLimiter(class string, limit, fallback int, window time.Duration) func(http.Handler) http.Handler {
+	if limit <= 0 {
+		limit = fallback
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := "login:" + rl.RealIP(r)
-		limit := rl.cfg.Login
-		if limit <= 0 {
-			limit = 5
+	return func(next http.Handler) http.Handler {
+		if !rl.cfg.Enabled {
+			return next
 		}
-		var allowed bool
-		var remaining int
-		var resetUnix int64
-		if rl.rdb != nil {
-			allowed, remaining, resetUnix = rl.allowRedis(r.Context(), key, limit, time.Minute)
-		} else {
-			allowed, remaining, resetUnix = rl.allow(key, limit, time.Minute)
-		}
-		writeRateLimitHeaders(w, limit, remaining, resetUnix)
-		if !allowed {
-			rejectRateLimit(w, limit, resetUnix)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := class + ":" + rl.RealIP(r)
+			var allowed bool
+			var remaining int
+			var resetUnix int64
+			if rl.rdb != nil {
+				allowed, remaining, resetUnix = rl.allowRedis(r.Context(), key, limit, window)
+			} else {
+				allowed, remaining, resetUnix = rl.allow(key, limit, window)
+			}
+			writeRateLimitHeaders(w, limit, remaining, resetUnix)
+			if !allowed {
+				rejectRateLimit(w, limit, resetUnix)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// LoginLimiter limits password sign-in attempts and the session-conflict
+// resolution that follows them (per IP, per minute).
+func (rl *RateLimiter) LoginLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("login", rl.cfg.Login, 5, time.Minute)(next)
+}
+
+// RegisterLimiter limits account registration (per IP, per hour).
+func (rl *RateLimiter) RegisterLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("register", rl.cfg.Register, 10, time.Hour)(next)
+}
+
+// SessionLimiter limits token refresh and logout (per IP, per minute). These
+// run on every page load and tab, so they get a generous budget of their own
+// instead of sharing — and exhausting — the login bucket.
+func (rl *RateLimiter) SessionLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("session", rl.cfg.Session, 60, time.Minute)(next)
+}
+
+// SSOLimiter limits the SSO redirect, callback, code exchange and link start
+// (per IP, per minute).
+func (rl *RateLimiter) SSOLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("sso", rl.cfg.SSO, 30, time.Minute)(next)
+}
+
+// TokenLimiter limits endpoints that redeem emailed tokens — email
+// verification and password reset — against guessing (per IP, per minute).
+func (rl *RateLimiter) TokenLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("token", rl.cfg.Token, 10, time.Minute)(next)
 }
 
 // DemoLimiter returns middleware for the public "try it" demo (per-IP,

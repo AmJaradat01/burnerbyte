@@ -206,6 +206,13 @@ type RateLimitConfig struct {
 	Unauthenticated int      `mapstructure:"unauthenticated"`
 	Login           int      `mapstructure:"login"`
 	ForgotPassword  int      `mapstructure:"forgot_password"`
+	// Per-endpoint-class budgets for the public auth routes, each counted in
+	// its own bucket so one class can't exhaust another (refreshing on every
+	// page load used to eat the login budget).
+	Register int `mapstructure:"register"` // per IP per hour
+	Session  int `mapstructure:"session"`  // refresh + logout, per IP per minute
+	SSO      int `mapstructure:"sso"`      // SSO redirect/callback/exchange/link, per IP per minute
+	Token    int `mapstructure:"token"`    // email verification + password reset, per IP per minute
 	TrustedProxies  []string `mapstructure:"trusted_proxies"`
 }
 
@@ -430,6 +437,10 @@ func Load() (*Config, error) {
 	v.SetDefault("rate_limit.unauthenticated", 60)
 	v.SetDefault("rate_limit.login", 10)
 	v.SetDefault("rate_limit.forgot_password", 3)
+	v.SetDefault("rate_limit.register", 10)
+	v.SetDefault("rate_limit.session", 60)
+	v.SetDefault("rate_limit.sso", 30)
+	v.SetDefault("rate_limit.token", 10)
 	// CIDRs whose X-Forwarded-For is trusted for client-IP resolution.
 	v.SetDefault("rate_limit.trusted_proxies", []string{})
 

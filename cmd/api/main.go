@@ -385,7 +385,7 @@ func main() {
 			r.Use(handler.APIKeyRouteGuard)
 
 			// Auth (authenticated)
-			authHandler.AuthenticatedRoutes(r)
+			authHandler.AuthenticatedRoutes(r, rateLimiter)
 
 			// Orgs
 			r.With(auth.RequireSystemAdmin).Post("/orgs", orgHandler.CreateOrg)

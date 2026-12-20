@@ -36,27 +36,31 @@ func NewAuthHandler(svc *service.AuthService, sso *auth.SSOManager, cfg *config.
 }
 
 func (h *AuthHandler) PublicRoutes(r chi.Router, rl *middleware.RateLimiter) {
-	r.With(rl.LoginLimiter).Post("/auth/register", h.Register)
-	r.With(rl.LoginLimiter).Post("/auth/login", h.Login)
-	r.With(rl.LoginLimiter).Post("/auth/login/resolve", h.ResolveLogin)
-	r.With(rl.LoginLimiter).Get("/auth/login/pending-sessions", h.GetPendingSessions)
-	// These two are the only endpoints that act on the httpOnly refresh
-	// cookie, so they are the only ones a cross-site POST could drive. Under
-	// the default SameSite=Lax the browser withholds the cookie anyway; the
-	// origin check is what covers auth_cookie.same_site = "none".
+	// Endpoints that issue or act on the httpOnly refresh cookie are guarded
+	// by an Origin check. Under the default SameSite=Lax the browser withholds
+	// the cookie on cross-site POSTs anyway; the check is what covers
+	// auth_cookie.same_site = "none". Login, register, conflict resolution
+	// and the SSO code exchange all set that cookie, so a cross-site form
+	// could otherwise sign the victim's browser in to an attacker's account
+	// (login CSRF). Non-browser clients send no Origin and are unaffected.
 	sameOrigin := middleware.SameOrigin(h.cfg.CORS.AllowedOrigins)
-	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/refresh", h.Refresh)
-	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/logout", h.Logout)
+
+	r.With(rl.RegisterLimiter, sameOrigin).Post("/auth/register", h.Register)
+	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/login", h.Login)
+	r.With(rl.LoginLimiter, sameOrigin).Post("/auth/login/resolve", h.ResolveLogin)
+	r.With(rl.LoginLimiter).Get("/auth/login/pending-sessions", h.GetPendingSessions)
+	r.With(rl.SessionLimiter, sameOrigin).Post("/auth/refresh", h.Refresh)
+	r.With(rl.SessionLimiter, sameOrigin).Post("/auth/logout", h.Logout)
 	r.With(rl.ForgotPasswordLimiter).Post("/auth/forgot-password", h.ForgotPassword)
-	r.With(rl.LoginLimiter).Post("/auth/reset-password", h.ResetPassword)
-	r.With(rl.LoginLimiter).Get("/auth/verify-email/{token}", h.VerifyEmail)
-	r.Get("/auth/sso/{provider}", h.SSORedirect)
-	r.With(rl.LoginLimiter).Get("/auth/sso/{provider}/callback", h.SSOCallback)
-	r.With(rl.LoginLimiter).Post("/auth/sso/exchange", h.SSOExchange)
+	r.With(rl.TokenLimiter).Post("/auth/reset-password", h.ResetPassword)
+	r.With(rl.TokenLimiter).Get("/auth/verify-email/{token}", h.VerifyEmail)
+	r.With(rl.SSOLimiter).Get("/auth/sso/{provider}", h.SSORedirect)
+	r.With(rl.SSOLimiter).Get("/auth/sso/{provider}/callback", h.SSOCallback)
+	r.With(rl.SSOLimiter, sameOrigin).Post("/auth/sso/exchange", h.SSOExchange)
 	r.Get("/auth/sso-status", h.SSOStatus)
 }
 
-func (h *AuthHandler) AuthenticatedRoutes(r chi.Router) {
+func (h *AuthHandler) AuthenticatedRoutes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Get("/auth/me", h.GetMe)
 	r.Patch("/auth/me", h.UpdateProfile)
 	r.Put("/auth/me/password", h.ChangePassword)
@@ -67,7 +71,7 @@ func (h *AuthHandler) AuthenticatedRoutes(r chi.Router) {
 	r.Get("/auth/datetime-settings", h.GetDateTimeSettings)
 	r.Get("/auth/me/sso", h.ListSSOIdentities)
 	r.Delete("/auth/me/sso/{provider}", h.UnlinkSSO)
-	r.Post("/auth/sso/{provider}/link", h.SSOLinkStart)
+	r.With(rl.SSOLimiter).Post("/auth/sso/{provider}/link", h.SSOLinkStart)
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
