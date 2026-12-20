@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Next.js 16.3.5 → 16.5.3.** Clears three unauthenticated remote code execution advisories (`next/og`, server actions, `use cache`), an image-optimizer SSRF, a server-action denial of service and several SSG/ISR cache-poisoning and cross-root-param cache leaks. `eslint-config-next` moves with it. `pnpm audit` and `pnpm audit --prod` both report zero advisories: zod is raised to 4.6.7, sharp, source-map-js and semver are floored with `pnpm.overrides`, and the dev toolchain moves to vitest 5, vite 8, `@vitejs/plugin-react` 6, jsdom 31 and shadcn 4 (dropping the vulnerable MCP SDK / express / hono chain). `vite-tsconfig-paths` is replaced by vite's native `resolve.tsconfigPaths`.
+- **Nonce-based Content-Security-Policy.** `script-src` was `'self' 'unsafe-inline' 'unsafe-eval'`, which no injected script would be stopped by. `src/proxy.ts` now issues a fresh nonce per request with `'strict-dynamic'`; `'unsafe-eval'` is only sent in development. The policy moved out of `next.config.mjs` into `src/lib/csp.ts`, and pages are now dynamically rendered, which per-request nonces require.
+- **The service worker no longer caches API responses.** Authenticated inbox lists were cached by URL, so the next person on a shared browser could be served the previous user's inboxes, and deleted mail lingered. The worker now ignores `/api/` and every cross-origin request, keeps cache-first static assets and a precached offline page, and its new cache version purges what older versions stored. Sign-out also clears Cache Storage and tells the worker to do the same.
+- **Open redirects.** `safeRedirect` could be bypassed with `/\evil.com`, `/\t/evil.com`, `%5C` and encoded-slash variants; it now rejects backslashes and control characters and resolves the target with the URL parser, requiring the same origin. The register page followed `?redirect=` without validating it at all.
+- **HTML email links** open in a new, unsandboxed tab with `rel="noopener noreferrer"` (the iframe still has no `allow-scripts` or `allow-same-origin`), and the remote-content check now also catches `srcset`, `<link href>`, `@import`, protocol-relative URLs and entity-quoted `url()`, so the "Load images" banner appears whenever something would load.
+
+### Fixed
+- A wrong password (or a spent SSO code, expired reset or verification token) showed "session expired" and cleared the local session; credential endpoints no longer go through the refresh-and-redirect path, so the server's message reaches the form.
+- The public `/try` demo redirected anonymous visitors to `/login`; it is public and rendered without app chrome.
+- Org admins were bounced off `/dashboard` on a hard load because the role was published before its permissions. Role and permissions are now committed together, stale results for a previously selected org are discarded, and pages wait for a `roleLoaded` flag before permission-based redirects. `fetchOrgs` also keeps the current org in step with the server, so the settings form stops reporting unsaved changes after a save.
+- "Deactivate user" reported success even when revoking the user's sessions was refused (it is a platform-admin endpoint); it now warns that the user may stay signed in and says why. Email read toggles, notification actions and the settings autosave surface server errors instead of swallowing them.
+- WebSocket reconnects stacked up and leaked sockets, profile updates tore connections down, and a deleted inbox was retried forever. Both live sockets now use capped exponential backoff, ignore events from replaced sockets, stop on terminal close codes or repeated refused handshakes, and wait for the network when offline.
+- The inbox page hijacked arrow keys everywhere. Shortcuts now share one guard that skips editable fields, open dialogs and menus, modifier keys and already-handled events, and only claim a key when the selection moves.
+- "Sign out & try again" on an invite for a different address now returns to the invite instead of dropping it.
+- `pnpm lint` reports zero warnings; the 27 previous warnings were fixed at the cause (derived state instead of effect-synced state, router navigation instead of `window.location.href`, pure renders).
+
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 
 ### Removed
