@@ -99,14 +99,27 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if input.UseCookie && tokens != nil {
+	auditRecordEnhanced(r, uuid.Nil, "user.registered", "user", user.ID, user.Email, map[string]any{"email": user.Email, "display_name": user.DisplayName, "ip_address": clientip.From(r), "verification_required": tokens == nil})
+	if tokens == nil {
+		// security.require_email_verification is on: no session until the
+		// address is confirmed.
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"user":                  user,
+			"tokens":                nil,
+			"verification_required": true,
+			"code":                  "email_unverified",
+			"message":               "account created; check your inbox and verify your email address before signing in",
+		})
+		return
+	}
+	if input.UseCookie {
 		setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
 		tokens = stripRefreshToken(tokens)
 	}
-	auditRecordEnhanced(r, uuid.Nil, "user.registered", "user", user.ID, user.Email, map[string]any{"email": user.Email, "display_name": user.DisplayName, "ip_address": clientip.From(r)})
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":   user,
-		"tokens": tokens,
+		"user":                  user,
+		"tokens":                tokens,
+		"verification_required": false,
 	})
 }
 
@@ -252,6 +265,17 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 			// The cookie is dead (expired, revoked, or reused); expire it so
 			// the browser stops replaying it.
 			clearRefreshCookie(w, r, h.cfg)
+		}
+		var unverified *service.EmailNotVerifiedError
+		if errors.As(err, &unverified) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "verify your email address before signing in",
+				"code":  "email_unverified",
+			})
+			return
+		}
+		if errors.Is(err, service.ErrRefreshTokenReused) {
+			auditRecordEnhanced(r, uuid.Nil, "session.refresh_reuse_detected", "session", uuid.Nil, "", map[string]any{"ip_address": clientip.From(r)})
 		}
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
@@ -429,22 +453,35 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var input domain.ChangePasswordInput
+	var input struct {
+		domain.ChangePasswordInput
+		UseCookie bool `json:"use_cookie"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	// Revoke all refresh sessions on password change. The current access token
-	// remains valid until expiry; the middleware's password_changed_at check
-	// ensures tokens issued before the change are rejected on next refresh.
-	if err := h.svc.ChangePassword(r.Context(), uc.UserID, input, uuid.Nil); err != nil {
+	// Every other session is revoked; the caller's own session (identified by
+	// the access token's sid claim) is kept. The password change invalidates
+	// all access tokens minted before it, so a fresh one is returned and the
+	// caller stays signed in.
+	tokens, err := h.svc.ChangePassword(r.Context(), uc.UserID, input.ChangePasswordInput, uc.SessionID, clientip.From(r), r.UserAgent())
+	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
+	currentKept := tokens != nil && tokens.RefreshToken == ""
+	if !currentKept && tokens != nil && input.UseCookie {
+		// No current session could be kept, so a new one was created.
+		setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
+		tokens = stripRefreshToken(tokens)
+	}
 
-	auditRecordEnhanced(r, uuid.Nil, "user.password_changed", "user", uc.UserID, uc.Email, map[string]any{"email": uc.Email, "sessions_revoked": true})
-	writeJSON(w, http.StatusOK, map[string]string{"message": "password changed"})
+	auditRecordEnhanced(r, uuid.Nil, "user.password_changed", "user", uc.UserID, uc.Email, map[string]any{
+		"email": uc.Email, "sessions_revoked": true, "current_session_kept": currentKept,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"message": "password changed", "tokens": tokens})
 }
 
 func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {

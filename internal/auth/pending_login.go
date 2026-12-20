@@ -22,6 +22,10 @@ type PendingLogin struct {
 	UserID    uuid.UUID `json:"user_id"`
 	IP        string    `json:"ip"`
 	UserAgent string    `json:"user_agent"`
+	// SSOProviderName is the provider the user signed in with, or nil for a
+	// password login. Carried so the session created on resolution has the
+	// same auth method as the login that was interrupted.
+	SSOProviderName *string `json:"sso_provider_name,omitempty"`
 }
 
 // PendingLoginStore is a Redis-backed store for pending login tokens used

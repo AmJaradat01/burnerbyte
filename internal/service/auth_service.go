@@ -56,9 +56,16 @@ type AuthService struct {
 	lockout           *auth.Lockout
 	mailer            *mailer.Mailer
 	cfg               *config.Config
-	revocationCache   *auth.SessionRevocationCache
+	revocationCache   revocationMarker
 	pendingLoginStore *auth.PendingLoginStore
 	ssoCodeStore      *auth.SSOCodeStore
+}
+
+// revocationMarker records that a user's sessions were revoked so access
+// tokens issued before now are rejected by the auth middleware.
+// *auth.SessionRevocationCache satisfies it.
+type revocationMarker interface {
+	MarkRevoked(ctx context.Context, userID uuid.UUID)
 }
 
 func NewAuthService(
@@ -80,13 +87,18 @@ func NewAuthService(
 	pendingLoginStore *auth.PendingLoginStore,
 	ssoCodeStore *auth.SSOCodeStore,
 ) *AuthService {
+	// Keep a nil *SessionRevocationCache from becoming a non-nil interface.
+	var marker revocationMarker
+	if revocationCache != nil {
+		marker = revocationCache
+	}
 	return &AuthService{
 		pool: pool, userRepo: userRepo, sessionRepo: sessionRepo,
 		resetRepo: resetRepo, emailVerifyRepo: emailVerifyRepo, orgRepo: orgRepo,
 		ssoIdentityRepo: ssoIdentityRepo, ssoProviderRepo: ssoProviderRepo, teamRepo: teamRepo,
 		domainMappingRepo: domainMappingRepo,
 		tokens:            tokens, lockout: lockout, mailer: mailer, cfg: cfg,
-		revocationCache:   revocationCache,
+		revocationCache:   marker,
 		pendingLoginStore: pendingLoginStore,
 		ssoCodeStore:      ssoCodeStore,
 	}
@@ -171,17 +183,25 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 		return nil, nil, err
 	}
 
-	tokenPair, err = s.createSession(ctx, sessionRepoTx, user, "", "", nil)
-	if err != nil {
-		return nil, nil, err
+	// With require_email_verification on, registering must not sign the
+	// account in: Login refuses unverified accounts, and issuing a session
+	// here (renewable through /auth/refresh) bypassed that entirely. The
+	// caller gets the user back with no tokens and is told to verify first.
+	requireVerification := s.cfg.Security.RequireEmailVerification
+	if !requireVerification {
+		tokenPair, err = s.createSession(ctx, sessionRepoTx, user, "", "", nil)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if err := pgxTx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("commit: %w", err)
 	}
 
-	// Send verification email (non-blocking)
-	if s.cfg.EmailVerificationEnabled() {
+	// Send verification email (non-blocking). Always when verification is
+	// required — otherwise the new account could never sign in.
+	if (s.cfg.EmailVerificationEnabled() || requireVerification) && s.emailVerifyRepo != nil && s.mailer != nil {
 		go func() {
 			token := generateSecureToken(32)
 			tokenHash := postgres.HashToken(token)
@@ -307,12 +327,12 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	}
 
 	// ── Session limit check (interactive for password login) ──
-	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent)
+	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent, nil)
 	if !proceed {
 		return nil, nil, limitErr
 	}
 
-	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent)
+	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -367,9 +387,10 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 		// Race condition: another login filled the slot
 		sessions, _ := s.sessionRepo.ListByUser(ctx, user.ID)
 		pendingToken, storeErr := s.pendingLoginStore.Store(ctx, auth.PendingLogin{
-			UserID:    user.ID,
-			IP:        pending.IP,
-			UserAgent: pending.UserAgent,
+			UserID:          user.ID,
+			IP:              pending.IP,
+			UserAgent:       pending.UserAgent,
+			SSOProviderName: pending.SSOProviderName,
 		})
 		if storeErr != nil {
 			return nil, nil, fmt.Errorf("failed to store new pending login: %w", storeErr)
@@ -382,7 +403,9 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 	}
 
 	// Step 7: Create new session using original IP/UA from pending login
-	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, pending.IP, pending.UserAgent)
+	// The pending login remembers how the user authenticated, so a login that
+	// went through SSO yields an SSO session here too.
+	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, pending.IP, pending.UserAgent, pending.SSOProviderName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -402,21 +425,26 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		return nil, err
 	}
 
-	// Token reuse detection — if session is revoked, revoke entire family
+	// Token reuse detection — a revoked token being presented again means it
+	// was copied: kill the whole family and every access token minted from it.
 	if session.Revoked {
-		slog.Warn("refresh token reuse detected, revoking family",
-			"family", session.TokenFamily, "user_id", session.UserID)
-		_ = s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily)
-		return nil, fmt.Errorf("refresh token reused — all sessions revoked")
+		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
 	if time.Now().After(session.ExpiresAt) {
 		return nil, fmt.Errorf("refresh token expired")
 	}
 
-	// Revoke old session
-	if err := s.sessionRepo.Revoke(ctx, session.ID); err != nil {
+	// Revoke the presented session atomically. Two concurrent refreshes of
+	// the same token both got past the check above; only one can flip the
+	// row from live to revoked. The other is a replay (or a stolen copy
+	// racing the owner) and is handled exactly like reuse.
+	won, err := s.sessionRepo.RevokeIfActive(ctx, session.ID)
+	if err != nil {
 		return nil, err
+	}
+	if !won {
+		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
 	user, err := s.userRepo.GetByID(ctx, session.UserID)
@@ -426,8 +454,14 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 
 	// Check session auth method matches user's lock
 	if err := checkSessionAuthMethodLock(user, session); err != nil {
-		_ = s.sessionRepo.Revoke(ctx, session.ID)
 		return nil, err
+	}
+
+	// require_email_verification: a session must not be renewable by an
+	// account that has not confirmed its address (e.g. a session created
+	// before the setting was turned on, or before an admin cleared the flag).
+	if s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
+		return nil, &EmailNotVerifiedError{Email: user.Email}
 	}
 
 	// Create new session in same family
@@ -435,13 +469,14 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 	if err != nil {
 		return nil, fmt.Errorf("generate refresh token: %w", err)
 	}
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	newSessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, newSessionID)
 	if err != nil {
 		return nil, err
 	}
 
 	newSession := &domain.Session{
-		ID:               uuid.New(),
+		ID:               newSessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      session.TokenFamily, // same family
@@ -461,6 +496,25 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		ExpiresIn:    int64(s.tokens.AccessTTL().Seconds()),
 	}, nil
 }
+
+// handleRefreshReuse responds to a refresh token presented after it was
+// rotated (or concurrently with its own rotation): the whole token family is
+// revoked and the revocation is published so access tokens already minted
+// from the family stop working immediately rather than living out their TTL.
+func (s *AuthService) handleRefreshReuse(ctx context.Context, session *domain.Session) error {
+	slog.Warn("refresh token reuse detected, revoking family",
+		"family", session.TokenFamily, "user_id", session.UserID, "session_id", session.ID)
+	if err := s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily); err != nil {
+		slog.Error("failed to revoke token family after reuse", "error", err, "family", session.TokenFamily)
+	}
+	if s.revocationCache != nil {
+		s.revocationCache.MarkRevoked(ctx, session.UserID)
+	}
+	return ErrRefreshTokenReused
+}
+
+// ErrRefreshTokenReused is returned when a refresh token is replayed.
+var ErrRefreshTokenReused = errors.New("refresh token reused — all sessions revoked")
 
 func (s *AuthService) GetMe(ctx context.Context, userID uuid.UUID) (*domain.User, error) {
 	return s.userRepo.GetByID(ctx, userID)
@@ -494,27 +548,40 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID uuid.UUID, input
 	return user, nil
 }
 
-func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input domain.ChangePasswordInput, currentSessionID uuid.UUID) error {
+// ChangePassword sets a new password and signs out every other session.
+//
+// The caller's own session (currentSessionID, from the access token's sid
+// claim) is kept, and because bumping password_changed_at invalidates every
+// access token minted before now — including the caller's — a fresh access
+// token for that session is returned so the user stays signed in. The
+// returned pair has no refresh token in that case: the session's existing
+// refresh token stays valid.
+//
+// When the current session cannot be identified (a token minted before the
+// sid claim existed, or a session that is no longer live) every session is
+// revoked and a new one is created; the returned pair then carries a refresh
+// token as well.
+func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input domain.ChangePasswordInput, currentSessionID uuid.UUID, ip, userAgent string) (*domain.TokenPair, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if user.PasswordHash == nil {
-		return fmt.Errorf("account uses SSO — no password to change")
+		return nil, fmt.Errorf("account uses SSO — no password to change")
 	}
 
 	if !auth.CheckPassword(*user.PasswordHash, input.CurrentPassword) {
-		return fmt.Errorf("current password is incorrect")
+		return nil, fmt.Errorf("current password is incorrect")
 	}
 
 	if err := auth.ValidatePassword(input.NewPassword, s.cfg.PasswordPolicy()); err != nil {
-		return err
+		return nil, err
 	}
 
 	hash, err := auth.HashPassword(input.NewPassword, s.cfg.PasswordPolicy())
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	now := time.Now()
@@ -522,11 +589,34 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 	user.PasswordChangedAt = &now
 
 	if err := s.userRepo.Update(ctx, user); err != nil {
-		return err
+		return nil, err
 	}
 
-	// Revoke all sessions except current
-	return s.sessionRepo.RevokeAllExcept(ctx, userID, currentSessionID)
+	var current *domain.Session
+	if currentSessionID != uuid.Nil {
+		if sess, err := s.sessionRepo.GetActiveByIDForUser(ctx, userID, currentSessionID); err == nil {
+			current = sess
+		}
+	}
+
+	if current != nil {
+		if err := s.sessionRepo.RevokeAllExcept(ctx, userID, current.ID); err != nil {
+			return nil, err
+		}
+		accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, current.ID)
+		if err != nil {
+			return nil, err
+		}
+		return &domain.TokenPair{
+			AccessToken: accessToken,
+			ExpiresIn:   int64(s.tokens.AccessTTL().Seconds()),
+		}, nil
+	}
+
+	if err := s.sessionRepo.RevokeAll(ctx, userID); err != nil {
+		return nil, err
+	}
+	return s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent, nil)
 }
 
 // IsPasswordChangeBlocked returns true when the user belongs to an org that enforces SSO.
@@ -864,12 +954,12 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 	}
 
 	// ── Session limit check (interactive for SSO login) ──
-	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent)
+	providerName := result.Provider
+	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent, &providerName)
 	if !proceed {
 		return nil, nil, limitErr
 	}
 
-	providerName := result.Provider
 	tokenPair, err := s.createSession(ctx, s.sessionRepo, user, ip, userAgent, &providerName)
 	if err != nil {
 		return nil, nil, err
@@ -1054,7 +1144,7 @@ func isDomainAllowed(emailDomain, allowedDomains string) bool {
 // oldest sessions to make room.
 // Returns (true, nil) if the caller should proceed to create a session,
 // or (false, err) if a SessionLimitError or other error should be returned.
-func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User, ip, userAgent string) (proceed bool, err error) {
+func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User, ip, userAgent string, ssoProviderName *string) (proceed bool, err error) {
 	limit := s.resolveSessionLimit(user)
 	activeCount, countErr := s.sessionRepo.CountActiveByUser(ctx, user.ID)
 	if countErr != nil {
@@ -1074,9 +1164,10 @@ func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User
 			return false, fmt.Errorf("failed to list sessions: %w", listErr)
 		}
 		pendingToken, storeErr := s.pendingLoginStore.Store(ctx, auth.PendingLogin{
-			UserID:    user.ID,
-			IP:        ip,
-			UserAgent: userAgent,
+			UserID:          user.ID,
+			IP:              ip,
+			UserAgent:       userAgent,
+			SSOProviderName: ssoProviderName,
 		})
 		if storeErr != nil {
 			// Redis unavailable — fall back to auto-revoking oldest session
@@ -1118,7 +1209,8 @@ func (s *AuthService) updateLastLoginAt(ctx context.Context, user *domain.User) 
 
 func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1157,7 +1249,7 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 	}
 
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),
@@ -1180,10 +1272,14 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 
 // createSessionDirect creates a session without any session limit enforcement.
 // Used by Login() (under-limit path) and ResolveLogin() after the caller has
-// already verified there is room for a new session.
-func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string) (*domain.TokenPair, error) {
+// already verified there is room for a new session. ssoProviderName records
+// how the user authenticated (nil for password); it must survive the
+// session-limit detour, or an SSO-locked user is signed out at the first
+// refresh because the session looks like a password session.
+func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1202,12 +1298,13 @@ func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.Se
 	}
 
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),
 		IPAddress:        ipPtr,
 		UserAgent:        uaPtr,
+		SSOProviderName:  ssoProviderName,
 		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
 	}
 

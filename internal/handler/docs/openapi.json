@@ -1418,7 +1418,66 @@
         "summary": "Change password",
         "responses": {
           "200": {
-            "description": "Password changed"
+            "description": "Password changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "properties": {
+                        "access_token": {
+                          "type": "string"
+                        },
+                        "refresh_token": {
+                          "type": "string"
+                        },
+                        "expires_in": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Current password incorrect or new password fails policy"
+          },
+          "403": {
+            "description": "Password changes disabled (SSO enforced) or API key used"
+          }
+        },
+        "description": "Changes the password, revokes every other session and keeps the caller's own session. Because the change invalidates all access tokens issued before it, a fresh access token is returned in `tokens`. If the caller's session cannot be identified, all sessions are revoked and a new session is created; `tokens` then also carries a refresh token (or, with use_cookie, sets the refresh cookie). API keys are refused.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "current_password",
+                  "new_password"
+                ],
+                "properties": {
+                  "current_password": {
+                    "type": "string"
+                  },
+                  "new_password": {
+                    "type": "string"
+                  },
+                  "use_cookie": {
+                    "type": "boolean",
+                    "description": "Browser clients: deliver a newly created refresh token as an httpOnly cookie."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1468,7 +1527,7 @@
           "Auth"
         ],
         "summary": "Refresh tokens",
-        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body.",
+        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body. Presenting a token that was already rotated, or racing two refreshes of the same token, is treated as theft: the whole token family is revoked and access tokens already issued from it stop working. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
         "security": [],
         "requestBody": {
           "required": false,
@@ -1539,7 +1598,32 @@
         },
         "responses": {
           "201": {
-            "description": "User created"
+            "description": "User created. When security.require_email_verification is enabled no session is issued: `tokens` is null, `verification_required` is true and `code` is `email_unverified`; the user must confirm the address and then sign in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "type": "object"
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "nullable": true
+                    },
+                    "verification_required": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "409": {
             "description": "Email exists"
@@ -4168,9 +4252,28 @@
         "summary": "Issue a WebSocket auth ticket",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "Ticket issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ticket": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys and ticket-authenticated requests cannot obtain tickets"
           }
-        }
+        },
+        "description": "Issues a single-use ticket (valid 30 seconds) that a browser presents as ?ticket= on a /ws/* upgrade request, which cannot carry an Authorization header. Tickets are accepted only on the /ws/* upgrade routes. Only interactive (JWT) sessions may request one; API keys are refused and should send their Authorization header on the upgrade instead."
       }
     }
   }

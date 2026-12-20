@@ -516,7 +516,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create session for admin
-	accessToken, err := h.tokens.GenerateAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := h.tokens.GenerateSessionAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
@@ -527,7 +528,7 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           adminUser.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),

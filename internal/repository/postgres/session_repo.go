@@ -71,11 +71,21 @@ func (r *SessionRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]domai
 }
 
 func (r *SessionRepo) Revoke(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE id = $1`, id)
+	_, err := r.RevokeIfActive(ctx, id)
+	return err
+}
+
+// RevokeIfActive atomically flips a live session to revoked and reports
+// whether this call did it. Refresh rotation relies on it: two concurrent
+// refreshes of the same token both read the session as live, but only one
+// UPDATE can match "revoked = FALSE" — the loser sees false and treats the
+// request as token reuse instead of minting a second token chain.
+func (r *SessionRepo) RevokeIfActive(ctx context.Context, id uuid.UUID) (bool, error) {
+	tag, err := r.db.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE id = $1 AND revoked = FALSE`, id)
 	if err != nil {
-		return fmt.Errorf("revoke session: %w", err)
+		return false, fmt.Errorf("revoke session: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r *SessionRepo) RevokeAll(ctx context.Context, userID uuid.UUID) error {
@@ -106,6 +116,15 @@ func (r *SessionRepo) RevokeAllByUser(ctx context.Context, userID uuid.UUID) err
 	return err
 }
 
+// GetActiveByIDForUser returns the session only if it belongs to the user and
+// is neither revoked nor expired.
+func (r *SessionRepo) GetActiveByIDForUser(ctx context.Context, userID, sessionID uuid.UUID) (*domain.Session, error) {
+	return r.scanOne(ctx,
+		`SELECT id, user_id, refresh_token_hash, token_family, ip_address::text, user_agent,
+		        last_used_at, expires_at, revoked, created_at, sso_provider_name
+		 FROM sessions WHERE id = $1 AND user_id = $2 AND revoked = FALSE AND expires_at > NOW()`, sessionID, userID)
+}
+
 func (r *SessionRepo) RevokeForUser(ctx context.Context, userID, sessionID uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE id = $1 AND user_id = $2`, sessionID, userID)
 	if err != nil {
@@ -125,7 +144,7 @@ func (r *SessionRepo) RevokeAllExcept(ctx context.Context, userID uuid.UUID, exc
 }
 
 func (r *SessionRepo) RevokeByFamily(ctx context.Context, family uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE token_family = $1`, family)
+	_, err := r.db.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE token_family = $1 AND revoked = FALSE`, family)
 	if err != nil {
 		return fmt.Errorf("revoke family: %w", err)
 	}
