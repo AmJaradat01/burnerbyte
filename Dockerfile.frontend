@@ -3,7 +3,8 @@
 # build-script policy, and without it pnpm 10+ aborts with ERR_PNPM_IGNORED_BUILDS.
 # The pnpm version itself comes from the "packageManager" field via corepack, so
 # the image installs exactly the pnpm that produced pnpm-lock.yaml.
-FROM node:22-alpine AS deps
+# Pinned by digest (tag kept for readability); Dependabot proposes updates.
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS deps
 WORKDIR /app
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
@@ -14,7 +15,7 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # ── Build stage ──
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 RUN corepack enable
 COPY --from=deps /app/node_modules ./node_modules
@@ -40,7 +41,7 @@ RUN pnpm build
 # next.config.mjs sets output: 'standalone', so the server and its pruned
 # node_modules come from .next/standalone; static assets and public/ are copied
 # next to it because standalone does not bundle them.
-FROM node:22-alpine AS runner
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1

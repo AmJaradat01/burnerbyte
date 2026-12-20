@@ -1,5 +1,8 @@
 # ── Build stage ──
-FROM golang:1.26.8-alpine3.23 AS builder
+# Base images are pinned by digest so a rebuild cannot silently pick up a
+# different image under the same tag; Dependabot proposes digest updates. The
+# tag is kept alongside for readability and is not what gets pulled.
+FROM golang:1.26.8-alpine3.23@sha256:a8fa79c5bd40d880b52bd3b6d7669ecdcfd00e85facdd427d279efb5ddd79cb1 AS builder
 
 RUN apk add --no-cache git
 
@@ -22,8 +25,11 @@ RUN CGO_ENABLED=0 go build -ldflags "-X main.Version=${VERSION}" -o /bin/smtpd .
 # (every operational key has a registered default since v1.0.3), and config.yaml
 # is gitignored/per-deployment, so copying it would break the build on a clean
 # checkout. Mount one at /etc/burnerbyte/config.yaml to override via file instead.
-FROM alpine:3.23 AS api
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -H appuser
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS api
+# uid 1000 is fixed rather than "next free" because docker-compose.yml's
+# init-secrets chowns the secret files to it, and existing attachment volumes
+# are already owned by it.
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/api /usr/local/bin/api
 COPY migrations /migrations
 RUN mkdir -p /data/attachments && chown appuser:appuser /data/attachments
@@ -32,8 +38,8 @@ EXPOSE 8080
 ENTRYPOINT ["api"]
 
 # ── SMTP image ──
-FROM alpine:3.23 AS smtpd
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -H appuser
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS smtpd
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/smtpd /usr/local/bin/smtpd
 # Same local-storage fallback as the api image: if MinIO is unreachable at boot
 # the binary falls back to ./data/attachments, which must be writable by appuser.
