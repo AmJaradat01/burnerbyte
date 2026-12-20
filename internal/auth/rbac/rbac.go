@@ -179,6 +179,9 @@ var (
 	ErrNotTeamMember    = fmt.Errorf("not a member of this team")
 	ErrInsufficientOrg  = fmt.Errorf("insufficient org permissions")
 	ErrInsufficientTeam = fmt.Errorf("insufficient team permissions")
+	// ErrAPIKeyWrongTeam is returned when an API key is used on a team route
+	// for a team other than the one it was issued for.
+	ErrAPIKeyWrongTeam = fmt.Errorf("API key is not valid for this team")
 )
 
 type Checker struct {
@@ -228,6 +231,13 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
 		return ErrUnauthorized
+	}
+	// An API key is issued for exactly one team. Without this check it acted
+	// with every membership its creator holds, so a key minted for team A
+	// could drive team B's routes (and, for an org admin's key, every team in
+	// the org) as long as its scopes matched.
+	if uc.IsAPIKey() && uc.APIKeyTeamID != teamID {
+		return ErrAPIKeyWrongTeam
 	}
 	if uc.IsSystemAdmin {
 		return nil

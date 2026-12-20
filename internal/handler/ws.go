@@ -93,6 +93,21 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"forbidden: not your inbox"}`, http.StatusForbidden)
 		return
 	}
+	// An API key (sending its Authorization header on the upgrade) may only
+	// stream inboxes on its own team's domains.
+	if uc.IsAPIKey() {
+		teams, ok := h.inboxGetter.(interface {
+			TeamIDOf(ctx context.Context, inboxID uuid.UUID) (uuid.UUID, error)
+		})
+		if !ok {
+			http.Error(w, `{"error":"forbidden: inbox is outside this API key's team"}`, http.StatusForbidden)
+			return
+		}
+		if teamID, err := teams.TeamIDOf(r.Context(), inboxID); err != nil || teamID != uc.APIKeyTeamID {
+			http.Error(w, `{"error":"forbidden: inbox is outside this API key's team"}`, http.StatusForbidden)
+			return
+		}
+	}
 	if !inbox.IsActive || time.Now().After(inbox.ExpiresAt) {
 		http.Error(w, `{"error":"inbox expired"}`, http.StatusGone)
 		return

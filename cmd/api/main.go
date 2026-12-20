@@ -276,9 +276,11 @@ func main() {
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
-	// Auth middleware
-	ticketResolver := auth.NewTicketResolver(rdb)
-	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketResolver)
+	// Auth middleware. One-time WebSocket tickets are honoured only by
+	// wsAuthMw, which is mounted on the /ws/* upgrade routes alone.
+	ticketStore := auth.NewTicketStore(rdb, auth.DefaultTicketTTL)
+	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache)
+	wsAuthMw := auth.WSMiddleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketStore)
 
 	// Rate limiter
 	rateLimiter := mw.NewRateLimiter(cfg.RateLimit)
@@ -375,6 +377,9 @@ func main() {
 		r.Group(func(r chi.Router) {
 			r.Use(authMw)
 			r.Use(rateLimiter.Middleware)
+			// API keys are confined to their own team's routes and the
+			// inbox/email endpoints; everything else refuses them.
+			r.Use(handler.APIKeyRouteGuard)
 
 			// Auth (authenticated)
 			authHandler.AuthenticatedRoutes(r)
@@ -785,22 +790,19 @@ func main() {
 				w.Write(data)
 			})
 
-			// WebSocket ticket endpoint - generates a short-lived ticket for WS auth
-			r.Post("/ws/ticket", func(w http.ResponseWriter, r *http.Request) {
-				uc := auth.GetUser(r.Context())
-				if uc == nil {
-					// Unreachable inside the authenticated group, but the
-					// dereference below is one route-move from a panic.
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-				ticket := uuid.New().String()
-				rdb.Set(r.Context(), "ws_ticket:"+ticket, uc.UserID.String(), 30*time.Second)
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
-			})
+			// WebSocket ticket endpoint: a short-lived, single-use ticket a
+			// browser presents on the upgrade (which cannot carry headers).
+			// Interactive sessions only — API keys are refused.
+			r.Post("/ws/ticket", auth.IssueWSTicketHandler(ticketStore))
+		})
 
-			// WebSocket
+		// WebSocket upgrades. ?ticket= is accepted here and nowhere else;
+		// clients that can send headers authenticate as usual.
+		r.Group(func(r chi.Router) {
+			r.Use(wsAuthMw)
+			r.Use(rateLimiter.Middleware)
+			r.Use(handler.APIKeyRouteGuard)
+
 			r.Get("/ws/inboxes/{inboxId}", wsHandler.InboxWS)
 			r.Get("/ws/notifications", notifWSHandler.NotificationsWS)
 			r.Get("/ws/admin-stats", adminWSHandler.AdminStatsWS)

@@ -74,13 +74,42 @@ func (r *InboxRepo) GetByFullAddress(ctx context.Context, addr string) (*domain.
 	return &i, nil
 }
 
-func (r *InboxRepo) ListByUserWithStatus(ctx context.Context, userID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
-	return r.listByUser(ctx, userID, status, search, page, perPage)
+// TeamIDOf returns the team whose domain assignment the inbox was created
+// under. It is how an API key's team binding is enforced on the flat
+// /inboxes and /emails routes. ErrNotFound when the inbox does not exist or
+// its assignment is gone.
+func (r *InboxRepo) TeamIDOf(ctx context.Context, inboxID uuid.UUID) (uuid.UUID, error) {
+	var teamID uuid.UUID
+	err := r.db.QueryRow(ctx,
+		`SELECT da.team_id FROM inboxes i
+		 JOIN domain_assignments da ON i.domain_assignment_id = da.id
+		 WHERE i.id = $1`, inboxID).Scan(&teamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, ErrNotFound
+		}
+		return uuid.Nil, fmt.Errorf("inbox team: %w", err)
+	}
+	return teamID, nil
 }
 
-func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+func (r *InboxRepo) ListByUserWithStatus(ctx context.Context, userID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+	return r.listByUser(ctx, userID, nil, status, search, page, perPage)
+}
+
+// ListByUserInTeamWithStatus is ListByUserWithStatus restricted to inboxes
+// created on one team's domain assignments.
+func (r *InboxRepo) ListByUserInTeamWithStatus(ctx context.Context, userID, teamID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+	return r.listByUser(ctx, userID, &teamID, status, search, page, perPage)
+}
+
+func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, teamID *uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
 	where := `WHERE i.created_by = $1` + statusClause(status)
 	args := []any{userID}
+	if teamID != nil {
+		args = append(args, *teamID)
+		where += fmt.Sprintf(` AND i.domain_assignment_id IN (SELECT da.id FROM domain_assignments da WHERE da.team_id = $%d)`, len(args))
+	}
 	if search != "" {
 		args = append(args, "%"+search+"%")
 		where += fmt.Sprintf(` AND i.full_address ILIKE $%d`, len(args))
