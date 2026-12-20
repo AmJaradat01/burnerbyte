@@ -42,6 +42,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -166,7 +167,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event strin
 	}
 
 	for _, wh := range webhooks {
-		go d.deliver(wh, event, body)
+		bgtask.Go("webhook-delivery", func(ctx context.Context) { d.deliver(ctx, wh, event, body) })
 	}
 }
 
@@ -193,10 +194,11 @@ func (d *Dispatcher) budget() time.Duration {
 	return total + 5*time.Second
 }
 
-func (d *Dispatcher) deliver(wh domain.Webhook, event string, body []byte) {
-	// Background context: delivery must outlive the HTTP/SMTP request that
-	// triggered it.
-	ctx, cancel := context.WithTimeout(context.Background(), d.budget())
+// deliver runs one event's delivery with retries. parent is the background
+// task's context: not tied to the HTTP/SMTP request that triggered the event
+// (delivery must outlive it), and cancelled only when shutdown stops waiting.
+func (d *Dispatcher) deliver(parent context.Context, wh domain.Webhook, event string, body []byte) {
+	ctx, cancel := context.WithTimeout(parent, d.budget())
 	defer cancel()
 
 	deliveryID := fmt.Sprintf("%s:%s", uuid.New(), wh.ID)
@@ -247,6 +249,13 @@ attempts:
 			}
 			return
 		}
+	}
+
+	// Shutdown cut the delivery short. That says nothing about the endpoint,
+	// so it must not count towards auto-disabling it.
+	if parent.Err() != nil {
+		slog.Warn("webhook delivery abandoned at shutdown", "webhook_id", wh.ID, "event", event, "last_error", lastErr)
+		return
 	}
 
 	// Every attempt failed. Use a fresh context: the delivery budget may be

@@ -17,6 +17,15 @@ func TestRedactDSN(t *testing.T) {
 		{"whitespace only", "   ", "(not configured)"},
 		{"no host", "postgres://", "(unparsable)"},
 		{"garbage", "://:::", "(unparsable)"},
+		{"keyword/value", "host=db port=5432 user=app password=s3cret dbname=mail sslmode=disable", "db:5432/mail"},
+		{"keyword/value spaced and quoted", "host = 'pg.internal' dbname='my app' password='s 3 \\'cret'", "pg.internal/my app"},
+		{"keyword/value no port or db", "host=db password=x", "db"},
+		{"keyword/value multi-host", "host=a,b port=5432,5433 dbname=app", "a:5432/app"},
+		{"keyword/value hostaddr", "hostaddr=10.0.0.5 dbname=app", "10.0.0.5/app"},
+		{"keyword/value unix socket", "host=/var/run/postgresql dbname=app", "unix:/var/run/postgresql/app"},
+		{"keyword/value no host", "dbname=app password=x", "(unparsable)"},
+		{"keyword/value unterminated quote", "host='db password=x", "(unparsable)"},
+		{"keyword/value missing equals", "host db=1", "(unparsable)"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -35,6 +44,11 @@ func TestRedactDSNNeverLeaksPassword(t *testing.T) {
 		"postgres://user:hunter2@host:5432/db?sslmode=verify-full&x=1",
 		"not-a-url-hunter2",
 		"://:hunter2",
+		"host=db password=hunter2 dbname=app",
+		"host=db password='hunter2' dbname=app",
+		"password=hunter2 host=db",
+		"host='db password=hunter2",
+		"dbname=app password=hunter2",
 	} {
 		if got := redactDSN(dsn); contains(got, "hunter2") {
 			t.Errorf("redactDSN(%q) = %q, leaks the password", dsn, got)
