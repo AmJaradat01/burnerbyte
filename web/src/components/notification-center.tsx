@@ -10,6 +10,7 @@ import { Bell, Check, ChevronDown, ChevronRight, Clock, Inbox, Mail, Trash2, X }
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFaviconBadge } from "@/hooks/use-favicon-badge";
+import { errorMessage } from "@/lib/errors";
 
 interface Notification {
   id: string;
@@ -225,7 +226,7 @@ export function NotificationCenter() {
           prev?.map((n) => ({ ...n, is_read: true })) ?? []
         );
       })
-      .catch(() => toast.error("Failed"));
+      .catch((err) => toast.error(errorMessage(err, "Failed to mark notifications as read")));
   }, [qc]);
 
   const markRead = useCallback(
@@ -237,7 +238,7 @@ export function NotificationCenter() {
             prev?.map((n) => (n.id === id ? { ...n, is_read: true } : n)) ?? []
           );
         })
-        .catch(() => toast.error("Failed"));
+        .catch((err) => toast.error(errorMessage(err, "Failed to mark notification as read")));
     },
     [qc]
   );
@@ -251,7 +252,7 @@ export function NotificationCenter() {
             prev?.filter((n) => n.id !== id) ?? []
           );
         })
-        .catch(() => toast.error("Failed"));
+        .catch((err) => toast.error(errorMessage(err, "Failed to dismiss notification")));
     },
     [qc]
   );
@@ -262,7 +263,7 @@ export function NotificationCenter() {
       .then(() => {
         qc.setQueryData<Notification[]>(["notifications"], []);
       })
-      .catch(() => toast.error("Failed"));
+      .catch((err) => toast.error(errorMessage(err, "Failed to clear notifications")));
   }, [qc]);
 
   const grouped = groupNotifications(notifications);

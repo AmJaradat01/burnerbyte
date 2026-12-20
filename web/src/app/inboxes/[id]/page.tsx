@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { EmailSummary, Email, Inbox, PaginatedResponse } from "@/types";
+import { errorMessage } from "@/lib/errors";
 
 /* ── Countdown ──
    Renders the time remaining as monospace text. Color promotes to destructive
@@ -165,6 +166,7 @@ export default function InboxDetailPage() {
       qc.invalidateQueries({ queryKey: ["emails", id] });
       qc.invalidateQueries({ queryKey: ["email", selectedEmailId] });
     },
+    onError: (err) => toast.error(errorMessage(err, "Failed to update email")),
   });
 
   const deleteEmail = useMutation({

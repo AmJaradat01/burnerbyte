@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/error-state";
 import { EmailPreview } from "@/components/inbox/email-preview";
 import { ArrowLeft } from "lucide-react";
 import type { Email } from "@/types";
+import { errorMessage } from "@/lib/errors";
 
 export default function EmailDetailPage() {
   const { emailId } = useParams<{ emailId: string }>();
@@ -24,6 +25,7 @@ export default function EmailDetailPage() {
   const toggleRead = useMutation({
     mutationFn: (is_read: boolean) => api.patch(`/emails/${emailId}`, { is_read }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["email", emailId] }),
+    onError: (err) => toast.error(errorMessage(err, "Failed to update email")),
   });
 
   const deleteEmail = useMutation({

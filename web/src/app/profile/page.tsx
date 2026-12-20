@@ -140,8 +140,9 @@ function ProfileForm({ user, onSaved }: { user: NonNullable<ReturnType<typeof us
     try {
       await api.patch("/auth/me", { display_name: displayName.trim() });
       toast.success("Profile updated");
-      // Refresh user data — non-critical, don't block on failure
-      onSaved().catch(() => {});
+      // Refresh user data. The save itself succeeded, so a failed refresh is
+      // not an error for the user — but it should not vanish silently either.
+      onSaved().catch((err) => console.warn("profile refresh after save failed", err));
     } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setSaving(false); }
   };

@@ -70,7 +70,9 @@ export function CommandPalette() {
     try {
       const stored = localStorage.getItem("cmd-recents");
       if (stored) setRecents(JSON.parse(stored));
-    } catch {}
+    } catch {
+      // Corrupt or inaccessible storage: start with no recents.
+    }
   }, []);
 
   useEffect(() => {
@@ -107,7 +109,8 @@ export function CommandPalette() {
       // Track recent
       const updated = [item.label, ...recents.filter((r) => r !== item.label)].slice(0, 5);
       setRecents(updated);
-      try { localStorage.setItem("cmd-recents", JSON.stringify(updated)); } catch {}
+      // Recents are a convenience; a full or blocked storage must not break navigation.
+      try { localStorage.setItem("cmd-recents", JSON.stringify(updated)); } catch { /* storage unavailable */ }
 
       if (item.action === "logout") {
         logout();
