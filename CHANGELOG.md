@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## v1.25.1 (December 2026) — Clean shutdown, keyword/value database URLs and complete migration rollbacks
+
+### Fixed
+- **The API waits for its background work on shutdown.** It cancelled the scheduled workers and exited at once, closing the database pool and Redis client under a cleanup pass or DNS recheck still running. It now waits for them, within `server.shutdown_timeout`.
+- **Emails, webhook deliveries and domain auto-verification survive a restart's shutdown.** Verification, password-reset, lockout and invite emails, webhook deliveries and the DNS check after adding a domain ran in untracked goroutines and could be cut off mid-way. Both the API and smtpd now wait for them; if the deadline passes they are told to stop, and the number abandoned is logged. A panic in one is logged rather than crashing the process. A webhook delivery cut short by shutdown no longer counts as a failure towards auto-disabling the endpoint.
+- **Keyword/value database URLs work.** `DATABASE_URL=host=db user=app dbname=app ...` failed because the default connect timeout was appended as `?connect_timeout=5`. The timeout is now applied after parsing; a `connect_timeout` in the URL or `PGCONNECT_TIMEOUT` still takes precedence. Parse errors no longer quote the URL, and the setup wizard shows host, port and database for this form too. (The golang-migrate CLI used by `make migrate-*` and the compose `migrate` service still needs the `postgres://` form.)
+- **Migration rollbacks are complete.**
+  - `000036` down restores the NOT NULL constraints on `api_keys`, `webhooks` and `inboxes.created_by`. A column with rows whose creator was deleted is left nullable, with a `NOTICE`, rather than deleting those rows.
+  - `000037` down revokes `org.members.role` from the admin role and removes the team `viewer` role, so roles and grants match a fresh install.
+  - `000044` down moves platform-level audit rows to `audit_logs_platform_archive` instead of deleting them, and re-applying `000044` restores them.
+- The v1.25.0 notes referred to the email-normalisation migration as 59; it is 54.
+
 ## v1.25.0 (December 2026) — Security hardening across auth, tenancy, SMTP, storage, frontend and deployment
 
 ### Security
@@ -66,7 +78,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **`security.require_email_verification`** is enforced at registration (no tokens until verified; the register and invite pages say so) and at refresh.
 - **Changing your password keeps your current session** and returns a fresh access token; all other sessions are signed out.
 - **A session-limit conflict resolved after SSO sign-in** keeps its SSO provider, so auth-method checks on the new session work.
-- **Email addresses are normalised** (trimmed, lower-cased) on every write and lookup, including the setup wizard and team member lookup. Migration 59 normalises existing rows (collisions are reported with `NOTICE` and left for an administrator) and adds a case-insensitive unique index when no duplicates remain.
+- **Email addresses are normalised** (trimmed, lower-cased) on every write and lookup, including the setup wizard and team member lookup. Migration 54 normalises existing rows (collisions are reported with `NOTICE` and left for an administrator) and adds a case-insensitive unique index when no duplicates remain.
 - **Domain-mapping provisioning is atomic.** Identity and memberships were written outside the transaction that created the user and their errors were discarded.
 - **Admins can clear an auth-method lock.** The explicit `null` the UI sends for "any method" was indistinguishable from an absent field.
 - **Per-endpoint-class rate limits.** Refresh shared the 10/min login bucket, so normal browsing throttled sign-in. New `rate_limit.register`, `session`, `sso` and `token` budgets; the SSO redirect is now limited too.
