@@ -42,7 +42,7 @@ func fakeSMTP(t *testing.T, greeting string) (addr string, quit chan bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	quit = make(chan bool, 1)
 	go func() {
 		conn, err := ln.Accept()
@@ -99,7 +99,7 @@ func TestProbeSMTPUnhealthy(t *testing.T) {
 		t.Fatal(err)
 	}
 	closed := ln.Addr().String()
-	ln.Close()
+	_ = ln.Close()
 	if err := probeSMTP(closed, 200*time.Millisecond); err == nil {
 		t.Error("probe succeeded with nothing listening")
 	}
