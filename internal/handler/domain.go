@@ -43,11 +43,7 @@ func (h *DomainHandler) CreateDomain(w http.ResponseWriter, r *http.Request) {
 
 	d, err := h.svc.AddDomain(r.Context(), orgID, input)
 	if err != nil {
-		status := http.StatusBadRequest
-		if err.Error() == "domain already registered" {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err.Error())
+		writeServiceError(w, err)
 		return
 	}
 

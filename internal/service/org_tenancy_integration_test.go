@@ -259,3 +259,37 @@ func TestIntegration_DeleteOrg_KeepsAuditLogs(t *testing.T) {
 		t.Fatalf("org_id=%v deleted_org_id=%q", orgID, deletedOrg)
 	}
 }
+
+// Membership roles are validated against the roles table (migration 000052):
+// custom roles can be granted, unknown or wrong-scope roles cannot, and an
+// assigned role cannot be deleted.
+func TestIntegration_MembershipRolesReferenceRolesTable(t *testing.T) {
+	pool := svcTestPool(t)
+	ctx := context.Background()
+	org := seedOrg2(t, pool)
+	team := seedTeam(t, pool, org, false)
+	value := "auditor-" + uuid.New().String()[:8]
+	var roleID uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO roles (scope, value, label, rank) VALUES ('org', $1, 'Auditor', 1) RETURNING id`, value).Scan(&roleID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM org_memberships WHERE role=$1`, value)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM roles WHERE scope='org' AND value=$1`, value)
+	})
+
+	u := newUser(t, pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO org_memberships (id, user_id, org_id, role) VALUES ($1,$2,$3,$4)`, uuid.New(), u, org, value); err != nil {
+		t.Fatalf("custom org role rejected: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO org_memberships (id, user_id, org_id, role) VALUES ($1,$2,$3,'nonexistent')`, uuid.New(), newUser(t, pool), org); err == nil {
+		t.Fatal("unknown org role accepted")
+	}
+	// Scope-aware: an org-only role is not a valid team role.
+	if _, err := pool.Exec(ctx, `INSERT INTO team_memberships (id, user_id, team_id, role) VALUES ($1,$2,$3,$4)`, uuid.New(), u, team, value); err == nil {
+		t.Fatal("org role accepted as a team role")
+	}
+	if err := postgres.NewRoleRepo(pool).DeleteRole(ctx, roleID); !errors.Is(err, postgres.ErrRoleInUse) {
+		t.Fatalf("deleting an assigned role: %v", err)
+	}
+}
