@@ -503,6 +503,12 @@ func Load() (*Config, error) {
 	v.BindEnv("logging.level", "LOG_LEVEL")
 	v.BindEnv("logging.format", "LOG_FORMAT")
 
+	// <NAME>_FILE variants of the secret-bearing variables above. Applied
+	// after the bindings so the precedence rules in applyFileSecrets hold.
+	if err := applyFileSecrets(v); err != nil {
+		return nil, err
+	}
+
 	if err := v.ReadInConfig(); err != nil {
 		// A missing config file is fine: env + defaults drive the config, and the
 		// first-run installer writes one. Tolerate both the search-path "not found"
