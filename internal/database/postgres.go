@@ -2,8 +2,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
+	"net/url"
+	"os"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,19 +24,15 @@ type DBTX interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func NewPostgres(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
-	// Ensure a connect timeout is present in the DSN
-	if !strings.Contains(cfg.URL, "connect_timeout") {
-		sep := "?"
-		if strings.Contains(cfg.URL, "?") {
-			sep = "&"
-		}
-		cfg.URL += sep + "connect_timeout=5"
-	}
+// defaultConnectTimeout bounds each connection attempt when the DSN does not
+// choose its own timeout, so an unreachable database fails startup promptly
+// instead of hanging on the operating system's TCP timeout.
+const defaultConnectTimeout = 5 * time.Second
 
-	poolCfg, err := pgxpool.ParseConfig(cfg.URL)
+func NewPostgres(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
+	poolCfg, err := parsePoolConfig(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
+		return nil, err
 	}
 
 	poolCfg.MaxConns = int32(cfg.MaxOpenConns)
@@ -53,6 +52,63 @@ func NewPostgres(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool,
 	}
 
 	return pool, nil
+}
+
+// parsePoolConfig parses a DSN in either form libpq accepts — a URL
+// (postgres://user@host/db?sslmode=disable) or keyword/value pairs
+// (host=db user=app dbname=app sslmode=disable) — and applies the default
+// connect timeout. The timeout used to be appended to the string as
+// "?connect_timeout=5", which corrupted keyword/value DSNs; setting it on the
+// parsed config works for both. A connect_timeout in the DSN, or the libpq
+// PGCONNECT_TIMEOUT environment variable, is left as configured (including 0,
+// which means wait indefinitely).
+func parsePoolConfig(dsn string) (*pgxpool.Config, error) {
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// pgx error messages can quote the DSN, password included.
+		return nil, fmt.Errorf("parse database url: %w", redactParseError(err))
+	}
+	if !dsnSetsConnectTimeout(dsn) {
+		poolCfg.ConnConfig.ConnectTimeout = defaultConnectTimeout
+	}
+	return poolCfg, nil
+}
+
+// dsnSetsConnectTimeout reports whether the operator chose a connect timeout,
+// either as a connect_timeout parameter in the DSN (URL query or keyword/value
+// pair) or through PGCONNECT_TIMEOUT.
+func dsnSetsConnectTimeout(dsn string) bool {
+	if _, ok := os.LookupEnv("PGCONNECT_TIMEOUT"); ok {
+		return true
+	}
+	return connectTimeoutRe.MatchString(dsn)
+}
+
+// connectTimeoutRe matches connect_timeout as a parameter name: after "?" or
+// "&" in a URL, or at the start of a keyword/value pair, followed by "=" (with
+// optional spaces, which keyword/value syntax allows).
+var connectTimeoutRe = regexp.MustCompile(`(^|[?&\s])connect_timeout\s*=`)
+
+// redactParseError replaces a pgconn.ParseConfigError, whose message quotes
+// the connection string, with one that cannot carry a credential. pgx masks
+// the password itself, but the wrapped cause can be a *url.Error, which quotes
+// the raw URL; only that error's inner reason is kept.
+func redactParseError(err error) error {
+	var pe *pgconn.ParseConfigError
+	if !errors.As(err, &pe) {
+		return err
+	}
+	cause := pe.Unwrap()
+	var ue *url.Error
+	if errors.As(cause, &ue) {
+		cause = ue.Err
+	}
+	if cause == nil {
+		// No wrapped cause: the message is pgx's own, with the password
+		// already masked by pgconn.
+		return errors.New(pe.Error())
+	}
+	return fmt.Errorf("invalid connection string: %w", cause)
 }
 
 // WithTx executes fn inside a PostgreSQL transaction. It commits on success

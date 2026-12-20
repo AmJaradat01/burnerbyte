@@ -25,6 +25,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
@@ -236,11 +237,16 @@ type SetupInput struct {
 
 // redactDSN reduces a connection string to "host:port/database" — enough for an
 // operator to confirm which instance they are about to write to, with the
-// credentials removed. A DSN that will not parse is reported as "(unparsable)"
-// rather than echoed back, so a malformed value can never leak its password.
+// credentials removed. Both URL DSNs and libpq keyword/value DSNs
+// ("host=db port=5432 dbname=app password=...") are understood. A DSN that will
+// not parse is reported as "(unparsable)" rather than echoed back, so a
+// malformed value can never leak its password.
 func redactDSN(dsn string) string {
 	if strings.TrimSpace(dsn) == "" {
 		return "(not configured)"
+	}
+	if !strings.Contains(dsn, "://") && strings.Contains(dsn, "=") {
+		return redactKeywordDSN(dsn)
 	}
 	u, err := url.Parse(dsn)
 	if err != nil || u.Host == "" {
@@ -250,6 +256,95 @@ func redactDSN(dsn string) string {
 		return u.Host + "/" + path
 	}
 	return u.Host
+}
+
+// redactKeywordDSN summarises a libpq keyword/value DSN from its host, port and
+// dbname keys only; no other value (password, sslkey, ...) can reach the
+// output. Only the first host of a multi-host list is shown.
+func redactKeywordDSN(dsn string) string {
+	kv, ok := parseKeywordDSN(dsn)
+	if !ok {
+		return "(unparsable)"
+	}
+	host := strings.TrimSpace(strings.Split(kv["host"], ",")[0])
+	if host == "" {
+		host = strings.TrimSpace(strings.Split(kv["hostaddr"], ",")[0])
+	}
+	if host == "" {
+		return "(unparsable)"
+	}
+	if strings.HasPrefix(host, "/") {
+		host = "unix:" + host
+	}
+	if port := strings.TrimSpace(strings.Split(kv["port"], ",")[0]); port != "" {
+		host += ":" + port
+	}
+	if db := kv["dbname"]; db != "" {
+		return host + "/" + db
+	}
+	return host
+}
+
+// parseKeywordDSN parses libpq keyword/value syntax: whitespace-separated
+// key=value pairs, spaces allowed around "=", values optionally single-quoted
+// with \' and \\ escapes. It reports false on any syntax error.
+func parseKeywordDSN(s string) (map[string]string, bool) {
+	out := map[string]string{}
+	i, n := 0, len(s)
+	skipSpace := func() {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+	}
+	for {
+		skipSpace()
+		if i >= n {
+			return out, len(out) > 0
+		}
+		start := i
+		for i < n && s[i] != '=' && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		key := s[start:i]
+		skipSpace()
+		if key == "" || i >= n || s[i] != '=' {
+			return nil, false
+		}
+		i++ // '='
+		skipSpace()
+		var val strings.Builder
+		if i < n && s[i] == '\'' {
+			i++
+			closed := false
+			for i < n {
+				c := s[i]
+				if c == '\\' && i+1 < n {
+					val.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				if c == '\'' {
+					closed = true
+					i++
+					break
+				}
+				val.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+		} else {
+			for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+				if s[i] == '\\' && i+1 < n {
+					i++
+				}
+				val.WriteByte(s[i])
+				i++
+			}
+		}
+		out[key] = val.String()
+	}
 }
 
 func (h *SetupHandler) Status(w http.ResponseWriter, r *http.Request) {
@@ -566,10 +661,10 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 
 	// Send invites asynchronously after commit
 	if len(inviteRecords) > 0 {
-		go func() {
+		bgtask.Go("setup-invite-email", func(ctx context.Context) {
 			for _, inv := range inviteRecords {
 				inviteURL := fmt.Sprintf("%s/invite?token=%s", h.cfg.Server.FrontendURL, inv.Token)
-				if err := h.mailer.Send(inv.Email, "You're invited to "+org.Name, "invite.html", map[string]string{
+				if err := h.mailer.SendContext(ctx, inv.Email, "You're invited to "+org.Name, "invite.html", map[string]string{
 					"OrgName":     org.Name,
 					"InviterName": "The platform admin",
 					"AcceptURL":   inviteURL,
@@ -578,7 +673,7 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 					slog.Error("failed to send invite", "error", err, "email", inv.Email)
 				}
 			}
-		}()
+		})
 	}
 
 	respTokens := domain.TokenPair{
