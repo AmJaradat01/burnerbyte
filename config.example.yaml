@@ -100,8 +100,14 @@ rate_limit:
   trusted_proxies: []
 
 lockout:
+  # Failed passwords from one client IP before that IP is locked out of the
+  # address for `duration`.
   max_attempts: 5
   duration: 15m
+  # Failures across all IPs before the address is locked for every IP that
+  # has not signed in to it successfully within `trusted_ip_ttl`.
+  account_max_attempts: 20
+  trusted_ip_ttl: 720h
 
 password_policy:
   min_length: 8

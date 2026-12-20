@@ -112,7 +112,7 @@ func main() {
 		slog.Warn("security.allow_token_query_param is enabled: access tokens passed as ?token= are captured by reverse-proxy access logs and browser history; prefer the one-time /ws/ticket flow")
 	}
 	tokenMgr := auth.NewTokenManager(cfg.JWT)
-	lockout := auth.NewLockout(rdb, cfg.Lockout.MaxAttempts, cfg.Lockout.Duration)
+	lockout := auth.NewLockoutWithPolicy(rdb, cfg.LockoutPolicy)
 
 	// Repositories
 	userRepo := postgres.NewUserRepo(pool)

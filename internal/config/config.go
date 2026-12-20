@@ -210,8 +210,17 @@ type RateLimitConfig struct {
 }
 
 type LockoutConfig struct {
+	// MaxAttempts is the number of failed passwords from one client IP that
+	// locks that IP out of the address for Duration.
 	MaxAttempts int           `mapstructure:"max_attempts"`
 	Duration    time.Duration `mapstructure:"duration"`
+	// AccountMaxAttempts is the number of failures across all IPs that locks
+	// the address for every IP without a recent successful sign-in.
+	// 0 means 4 × MaxAttempts.
+	AccountMaxAttempts int `mapstructure:"account_max_attempts"`
+	// TrustedIPTTL is how long a successful sign-in exempts its IP from the
+	// account-wide lock.
+	TrustedIPTTL time.Duration `mapstructure:"trusted_ip_ttl"`
 }
 
 type PasswordConfig struct {
@@ -427,6 +436,8 @@ func Load() (*Config, error) {
 	// Account lockout
 	v.SetDefault("lockout.max_attempts", 5)
 	v.SetDefault("lockout.duration", "15m")
+	v.SetDefault("lockout.account_max_attempts", 20)
+	v.SetDefault("lockout.trusted_ip_ttl", "720h")
 
 	// Password policy
 	v.SetDefault("password_policy.min_length", 8)

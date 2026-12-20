@@ -176,12 +176,23 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		reason := "invalid_credentials"
-		if strings.Contains(err.Error(), "SSO login required") {
+		msg := err.Error()
+		var reason string
+		switch {
+		case errors.Is(err, service.ErrInvalidCredentials):
+			reason = "invalid_credentials"
+		case strings.Contains(msg, "SSO login required"):
+			// Only reachable with the correct password.
 			reason = "sso_enforced"
+		case strings.Contains(msg, "locked to"):
+			reason = "auth_method_locked"
+		default:
+			slog.Error("login failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal server error")
+			return
 		}
 		auditRecordEnhanced(r, uuid.Nil, "user.login_failed", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "reason": reason})
-		writeError(w, http.StatusUnauthorized, err.Error())
+		writeError(w, http.StatusUnauthorized, msg)
 		return
 	}
 

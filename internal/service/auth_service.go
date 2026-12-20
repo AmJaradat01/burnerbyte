@@ -230,18 +230,10 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
 	input.Email = domain.NormalizeEmail(input.Email)
-	user, err := s.userRepo.GetByEmail(ctx, input.Email)
-	if err != nil {
-		if errors.Is(err, postgres.ErrNotFound) {
-			// Perform a dummy bcrypt comparison to prevent timing-based user enumeration.
-			auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
-			return nil, nil, fmt.Errorf("invalid email or password")
-		}
-		return nil, nil, err
-	}
 
-	// Check lockout
-	locked, retryAfter, err := s.lockout.IsLocked(ctx, user.ID)
+	// Throttling is keyed on the address and client IP, not the user ID, so
+	// unknown addresses are throttled exactly like real ones.
+	locked, retryAfter, err := s.lockout.Check(ctx, input.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
@@ -249,26 +241,48 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 		return nil, nil, &LockedError{RetryAfter: retryAfter}
 	}
 
-	// Check auth method lock
-	if err := checkAuthMethodLock(user, "password"); err != nil {
+	// Every outcome that does not prove knowledge of the password — unknown
+	// address, SSO-only account, wrong password — returns the same error
+	// after the same bcrypt work. Account properties (auth-method lock, SSO
+	// enforcement, unverified email) are only disclosed once the password
+	// is correct; reporting them earlier answered "this address has an
+	// account" to anyone who asked.
+	user, err := s.userRepo.GetByEmail(ctx, input.Email)
+	if err != nil && !errors.Is(err, postgres.ErrNotFound) {
 		return nil, nil, err
 	}
-
-	if user.PasswordHash == nil {
-		return nil, nil, fmt.Errorf("account uses SSO login only")
+	passwordOK := false
+	if user != nil && user.PasswordHash != nil {
+		passwordOK = auth.CheckPassword(*user.PasswordHash, input.Password)
+	} else {
+		auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
 	}
-
-	if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-		wasLocked, _ := s.lockout.RecordFailure(ctx, user.ID)
-		if wasLocked {
+	if !passwordOK {
+		res, lockErr := s.lockout.RecordFailure(ctx, input.Email, ip)
+		if lockErr != nil {
+			slog.Error("lockout record failed", "error", lockErr)
+		}
+		if res.AccountLocked && user != nil && s.mailer != nil {
+			policy := s.cfg.LockoutPolicy()
+			to := user.Email
 			go func() {
-				_ = s.mailer.Send(user.Email, "Account locked", "lockout.html", map[string]string{
-					"Attempts": fmt.Sprintf("%d", s.cfg.LockoutPolicy().MaxAttempts),
-					"Duration": s.cfg.LockoutPolicy().Duration.String(),
+				_ = s.mailer.Send(to, "Account locked", "lockout.html", map[string]string{
+					"Attempts": fmt.Sprintf("%d", policy.MaxAttempts),
+					"Duration": policy.Duration.String(),
 				})
 			}()
 		}
-		return nil, nil, fmt.Errorf("invalid email or password")
+		return nil, nil, ErrInvalidCredentials
+	}
+
+	// The password is correct: this IP is now trusted for the address.
+	if err := s.lockout.RecordSuccess(ctx, input.Email, ip); err != nil {
+		slog.Warn("lockout success record failed", "error", err)
+	}
+
+	// Check auth method lock
+	if err := checkAuthMethodLock(user, "password"); err != nil {
+		return nil, nil, err
 	}
 
 	// Checked after the password, not before: answering "verify your email"
@@ -276,9 +290,6 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	if s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
 		return nil, nil, &EmailNotVerifiedError{Email: user.Email}
 	}
-
-	// Reset lockout on success
-	_ = s.lockout.Reset(ctx, user.ID)
 
 	// Check enforce_sso: if any of user's orgs enforce SSO, reject password login
 	// Enhanced: only block users who have linked SSO identities
@@ -772,6 +783,11 @@ func (s *AuthService) ResetPassword(ctx context.Context, input domain.ResetPassw
 		return uuid.Nil, "", err
 	}
 	// Revoke all sessions so stolen refresh tokens can't mint new access tokens
+	// Resetting proves control of the address: lift the account-wide
+	// sign-in lock so the owner is not kept out by an ongoing attack.
+	if err := s.lockout.ResetAccount(ctx, user.Email); err != nil {
+		slog.Warn("lockout reset after password reset failed", "error", err)
+	}
 	return user.ID, user.Email, s.sessionRepo.RevokeAll(ctx, user.ID)
 }
 
@@ -1720,12 +1736,16 @@ func (s *AuthService) GetPendingSessions(ctx context.Context, token string) ([]d
 }
 
 // LockedError indicates the account is locked.
+// ErrInvalidCredentials is the single answer for every failed password
+// sign-in, whether or not the address has an account.
+var ErrInvalidCredentials = errors.New("invalid email or password")
+
 type LockedError struct {
 	RetryAfter time.Duration
 }
 
 func (e *LockedError) Error() string {
-	return fmt.Sprintf("account locked, retry after %s", e.RetryAfter)
+	return fmt.Sprintf("too many failed sign-in attempts, retry after %s", e.RetryAfter.Round(time.Second))
 }
 
 // SessionLimitError is returned by Login() when the session limit is reached

@@ -2,68 +2,219 @@ package auth
 
 import (
 	"context"
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+
+	"github.com/amjaradat01/burnerbyte/internal/config"
 )
 
-// Lockout tracks failed login attempts in Redis and enforces account lockout.
+// Lockout throttles password guessing in Redis.
+//
+// It used to count failures per user ID and lock the whole account after
+// max_attempts. That let anyone lock any user out from anywhere by typing
+// wrong passwords for their address, and — because only existing accounts
+// were counted — answering "locked" for real addresses and "invalid
+// password" forever for unknown ones revealed which addresses had accounts.
+//
+// Failures are now counted per (address, client IP) and, separately, per
+// address across all IPs:
+//
+//   - max_attempts failures from one IP lock that IP out of that address.
+//   - account_max_attempts failures in total lock the address for every IP
+//     that has not signed in to it successfully before. IPs with a recent
+//     successful sign-in ("trusted" for trusted_ip_ttl) keep working, so a
+//     distributed attack cannot lock the owner out of their usual network.
+//
+// Keys are derived from the normalised address, not the user ID, so unknown
+// addresses are throttled exactly like real ones. The address and IP are
+// hashed so no personal data is stored in Redis key names.
 type Lockout struct {
-	rdb         *redis.Client
-	maxAttempts int
-	duration    time.Duration
+	rdb    *redis.Client
+	policy func() config.LockoutConfig
 }
 
+// NewLockout builds a lockout with a fixed policy.
 func NewLockout(rdb *redis.Client, maxAttempts int, duration time.Duration) *Lockout {
-	return &Lockout{rdb: rdb, maxAttempts: maxAttempts, duration: duration}
+	p := config.LockoutConfig{MaxAttempts: maxAttempts, Duration: duration}
+	return &Lockout{rdb: rdb, policy: func() config.LockoutConfig { return p }}
 }
 
-func (l *Lockout) keyAttempts(userID uuid.UUID) string {
-	return fmt.Sprintf("lockout:attempts:%s", userID)
+// NewLockoutWithPolicy builds a lockout that reads its policy on every call,
+// so changes made at runtime (admin settings) apply immediately.
+func NewLockoutWithPolicy(rdb *redis.Client, policy func() config.LockoutConfig) *Lockout {
+	return &Lockout{rdb: rdb, policy: policy}
 }
 
-func (l *Lockout) keyLocked(userID uuid.UUID) string {
-	return fmt.Sprintf("lockout:locked:%s", userID)
+// Default derived limits when the policy leaves them unset.
+const (
+	defaultAccountAttemptsFactor = 4
+	defaultTrustedIPTTL          = 30 * 24 * time.Hour
+)
+
+type lockoutLimits struct {
+	perIP      int
+	perAccount int
+	duration   time.Duration
+	trustedTTL time.Duration
 }
 
-func (l *Lockout) IsLocked(ctx context.Context, userID uuid.UUID) (bool, time.Duration, error) {
-	ttl, err := l.rdb.TTL(ctx, l.keyLocked(userID)).Result()
-	if err != nil {
+func (l *Lockout) limits() lockoutLimits {
+	p := l.policy()
+	lim := lockoutLimits{perIP: p.MaxAttempts, perAccount: p.AccountMaxAttempts, duration: p.Duration, trustedTTL: p.TrustedIPTTL}
+	if lim.perIP <= 0 {
+		lim.perIP = 5
+	}
+	if lim.duration <= 0 {
+		lim.duration = 15 * time.Minute
+	}
+	if lim.perAccount <= 0 {
+		lim.perAccount = lim.perIP * defaultAccountAttemptsFactor
+	}
+	if lim.perAccount < lim.perIP {
+		lim.perAccount = lim.perIP
+	}
+	if lim.trustedTTL <= 0 {
+		lim.trustedTTL = defaultTrustedIPTTL
+	}
+	return lim
+}
+
+func lockoutDigest(kind, v string) string {
+	sum := sha256.Sum256([]byte(kind + ":" + v))
+	return hex.EncodeToString(sum[:16])
+}
+
+type lockoutKeys struct {
+	pairAttempts, pairLocked, acctAttempts, acctLocked, trusted string
+}
+
+func lockoutKeysFor(email, ip string) lockoutKeys {
+	subj := lockoutDigest("email", strings.ToLower(strings.TrimSpace(email)))
+	ipk := lockoutDigest("ip", ip)
+	return lockoutKeys{
+		pairAttempts: "lockout:v2:pair:" + subj + ":" + ipk + ":attempts",
+		pairLocked:   "lockout:v2:pair:" + subj + ":" + ipk + ":locked",
+		acctAttempts: "lockout:v2:acct:" + subj + ":attempts",
+		acctLocked:   "lockout:v2:acct:" + subj + ":locked",
+		trusted:      "lockout:v2:trusted:" + subj + ":" + ipk,
+	}
+}
+
+// Check reports whether password attempts for email from ip are currently
+// refused, and for how long.
+func (l *Lockout) Check(ctx context.Context, email, ip string) (bool, time.Duration, error) {
+	if l == nil || l.rdb == nil {
+		return false, 0, nil
+	}
+	k := lockoutKeysFor(email, ip)
+	pipe := l.rdb.Pipeline()
+	pairTTL := pipe.PTTL(ctx, k.pairLocked)
+	acctTTL := pipe.PTTL(ctx, k.acctLocked)
+	trusted := pipe.Exists(ctx, k.trusted)
+	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, redis.Nil) {
 		return false, 0, err
 	}
-	if ttl > 0 {
-		return true, ttl, nil
+	if d := pairTTL.Val(); d > 0 {
+		return true, d, nil
+	}
+	if d := acctTTL.Val(); d > 0 && trusted.Val() == 0 {
+		return true, d, nil
 	}
 	return false, 0, nil
 }
 
-func (l *Lockout) RecordFailure(ctx context.Context, userID uuid.UUID) (locked bool, err error) {
-	key := l.keyAttempts(userID)
-	count, err := l.rdb.Incr(ctx, key).Result()
-	if err != nil {
-		return false, err
-	}
-
-	// Set expiry on first attempt
-	if count == 1 {
-		l.rdb.Expire(ctx, key, l.duration)
-	}
-
-	if int(count) >= l.maxAttempts {
-		l.rdb.Set(ctx, l.keyLocked(userID), "1", l.duration)
-		l.rdb.Del(ctx, key)
-		return true, nil
-	}
-
-	return false, nil
+// FailureResult describes what a recorded failure triggered.
+type FailureResult struct {
+	// Locked is true when this IP is now refused for this address.
+	Locked bool
+	// AccountLocked is true when this failure tripped the account-wide
+	// threshold (reported once, when it happens).
+	AccountLocked bool
 }
 
-func (l *Lockout) Reset(ctx context.Context, userID uuid.UUID) error {
-	pipe := l.rdb.Pipeline()
-	pipe.Del(ctx, l.keyAttempts(userID))
-	pipe.Del(ctx, l.keyLocked(userID))
+// RecordFailure counts a failed password attempt for email from ip.
+func (l *Lockout) RecordFailure(ctx context.Context, email, ip string) (FailureResult, error) {
+	var res FailureResult
+	if l == nil || l.rdb == nil {
+		return res, nil
+	}
+	lim := l.limits()
+	k := lockoutKeysFor(email, ip)
+
+	pairCount, err := l.incrWithWindow(ctx, k.pairAttempts, lim.duration)
+	if err != nil {
+		return res, err
+	}
+	acctCount, err := l.incrWithWindow(ctx, k.acctAttempts, lim.duration)
+	if err != nil {
+		return res, err
+	}
+
+	if pairCount >= int64(lim.perIP) {
+		pipe := l.rdb.TxPipeline()
+		pipe.Set(ctx, k.pairLocked, "1", lim.duration)
+		pipe.Del(ctx, k.pairAttempts)
+		if _, err := pipe.Exec(ctx); err != nil {
+			return res, err
+		}
+		res.Locked = true
+	}
+	if acctCount >= int64(lim.perAccount) {
+		// SetNX so the notification fires once per lock period.
+		set, err := l.rdb.SetNX(ctx, k.acctLocked, "1", lim.duration).Result()
+		if err != nil {
+			return res, err
+		}
+		if set {
+			res.AccountLocked = true
+			l.rdb.Del(ctx, k.acctAttempts)
+		}
+		trusted, _ := l.rdb.Exists(ctx, k.trusted).Result()
+		if trusted == 0 {
+			res.Locked = true
+		}
+	}
+	return res, nil
+}
+
+func (l *Lockout) incrWithWindow(ctx context.Context, key string, window time.Duration) (int64, error) {
+	n, err := l.rdb.Incr(ctx, key).Result()
+	if err != nil {
+		return 0, err
+	}
+	if n == 1 {
+		l.rdb.Expire(ctx, key, window)
+	}
+	return n, nil
+}
+
+// RecordSuccess clears this IP's failures for email and marks the IP as
+// trusted for the address, exempting it from the account-wide lock.
+func (l *Lockout) RecordSuccess(ctx context.Context, email, ip string) error {
+	if l == nil || l.rdb == nil {
+		return nil
+	}
+	lim := l.limits()
+	k := lockoutKeysFor(email, ip)
+	pipe := l.rdb.TxPipeline()
+	pipe.Del(ctx, k.pairAttempts, k.pairLocked)
+	pipe.Set(ctx, k.trusted, "1", lim.trustedTTL)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+// ResetAccount lifts the account-wide lock for email, e.g. after the owner
+// proved control of the address by resetting the password. Per-IP locks
+// expire on their own.
+func (l *Lockout) ResetAccount(ctx context.Context, email string) error {
+	if l == nil || l.rdb == nil {
+		return nil
+	}
+	k := lockoutKeysFor(email, "")
+	return l.rdb.Del(ctx, k.acctAttempts, k.acctLocked).Err()
 }
