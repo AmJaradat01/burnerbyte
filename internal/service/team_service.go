@@ -243,7 +243,7 @@ func (s *TeamService) assignInitialDomains(ctx context.Context, tx pgx.Tx, teamI
 
 func (s *TeamService) resolveUser(ctx context.Context, input domain.AddTeamMemberInput) (uuid.UUID, string, error) {
 	if input.Email != "" {
-		user, err := s.userRepo.GetByEmail(ctx, strings.TrimSpace(input.Email))
+		user, err := s.userRepo.GetByEmail(ctx, domain.NormalizeEmail(input.Email))
 		if err != nil {
 			return uuid.Nil, input.Email, fmt.Errorf("user not found with email: %s", input.Email)
 		}

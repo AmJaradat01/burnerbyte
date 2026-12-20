@@ -218,6 +218,7 @@ func (r *OrgRepo) CountOwners(ctx context.Context, orgID uuid.UUID) (int, error)
 // ── Invites ──
 
 func (r *OrgRepo) CreateInvite(ctx context.Context, inv *domain.Invite) error {
+	inv.Email = domain.NormalizeEmail(inv.Email)
 	allowedAuth, _ := json.Marshal(inv.AllowedAuth)
 	if len(inv.AllowedAuth) == 0 {
 		allowedAuth = []byte(`["any"]`)
@@ -445,9 +446,9 @@ func (r *OrgRepo) GetPendingInviteByEmail(ctx context.Context, email string) (*d
 	err := r.db.QueryRow(ctx,
 		`SELECT id, org_id, team_id, email, org_role, team_role, token_hash, invited_by, accepted_at, expires_at, created_at, allowed_auth
 		 FROM invites
-		 WHERE email = $1 AND accepted_at IS NULL AND expires_at > NOW()
+		 WHERE LOWER(email) = $1 AND accepted_at IS NULL AND expires_at > NOW()
 		 ORDER BY created_at DESC
-		 LIMIT 1`, email).
+		 LIMIT 1`, domain.NormalizeEmail(email)).
 		Scan(&inv.ID, &inv.OrgID, &inv.TeamID, &inv.Email, &inv.OrgRole, &inv.TeamRole,
 			&inv.Token, &inv.InvitedBy, &inv.AcceptedAt, &inv.ExpiresAt, &inv.CreatedAt, &allowedAuth)
 	if err != nil {

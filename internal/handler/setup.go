@@ -286,6 +286,13 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Store addresses in canonical form: users.email and invites.email are
+	// matched exactly at login and invite acceptance.
+	input.Admin.Email = domain.NormalizeEmail(input.Admin.Email)
+	for i := range input.Invites {
+		input.Invites[i].Email = domain.NormalizeEmail(input.Invites[i].Email)
+	}
+
 	// Validate required fields
 	if input.Admin.Email == "" || input.Admin.Password == "" || input.Admin.DisplayName == "" {
 		writeError(w, http.StatusBadRequest, "admin email, password, and display name are required")

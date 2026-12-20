@@ -29,6 +29,9 @@ func (r *UserRepo) WithTx(tx database.DBTX) *UserRepo {
 }
 
 func (r *UserRepo) Create(ctx context.Context, u *domain.User) error {
+	// users.email is compared exactly; store only the canonical form so an
+	// address can't be registered twice with different case or spacing.
+	u.Email = domain.NormalizeEmail(u.Email)
 	_, err := r.db.Exec(ctx,
 		`INSERT INTO users (id, email, display_name, password_hash, sso_provider, sso_subject, is_system_admin, email_verified, password_changed_at, auth_method_lock, max_sessions)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
@@ -55,10 +58,11 @@ func (r *UserRepo) GetByEmail(ctx context.Context, email string) (*domain.User, 
 	return r.scanOne(ctx,
 		`SELECT id, email, display_name, password_hash, sso_provider, sso_subject,
 		        is_system_admin, email_verified, password_changed_at, timezone, date_format, time_format, auth_method_lock, max_sessions, created_at, updated_at
-		 FROM users WHERE email = $1`, email)
+		 FROM users WHERE email = $1`, domain.NormalizeEmail(email))
 }
 
 func (r *UserRepo) Update(ctx context.Context, u *domain.User) error {
+	u.Email = domain.NormalizeEmail(u.Email)
 	_, err := r.db.Exec(ctx,
 		`UPDATE users SET email=$1, display_name=$2, password_hash=$3,
 		 sso_provider=$4, sso_subject=$5, is_system_admin=$6, email_verified=$7, password_changed_at=$8,

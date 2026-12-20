@@ -1163,7 +1163,7 @@ func (h *AdminHandler) PreviewDomainMapping(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	// Validate email format
-	input.Email = strings.TrimSpace(strings.ToLower(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	if input.Email == "" || !strings.Contains(input.Email, "@") {
 		writeError(w, http.StatusBadRequest, "invalid email format")
 		return

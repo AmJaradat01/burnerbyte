@@ -114,7 +114,7 @@ func (s *AuthService) ExchangeSSOCode(ctx context.Context, code string) (*auth.S
 }
 
 func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput) (*domain.User, *domain.TokenPair, error) {
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	if _, err := mail.ParseAddress(input.Email); err != nil {
 		return nil, nil, fmt.Errorf("invalid email format")
 	}
@@ -229,7 +229,7 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 
 func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	user, err := s.userRepo.GetByEmail(ctx, input.Email)
 	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
@@ -704,7 +704,7 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) (*domain.
 }
 
 func (s *AuthService) ForgotPassword(ctx context.Context, input domain.ForgotPasswordInput) error {
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	user, err := s.userRepo.GetByEmail(ctx, input.Email)
 	if err != nil {
 		return nil // Don't reveal whether email exists
@@ -1470,7 +1470,7 @@ func (s *AuthService) LinkSSOIdentity(ctx context.Context, userID uuid.UUID, res
 		UserID:      userID,
 		Provider:    result.Provider,
 		Subject:     result.Subject,
-		Email:       strings.ToLower(result.Email),
+		Email:       domain.NormalizeEmail(result.Email),
 		DisplayName: result.DisplayName,
 		Metadata:    result.Claims,
 	}
