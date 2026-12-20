@@ -197,10 +197,11 @@ func writeInternalError(w http.ResponseWriter, err error) {
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, postgres.ErrNotFound), errors.Is(err, pgx.ErrNoRows):
-		writeError(w, http.StatusNotFound, postgres.ErrNotFound.Error())
+		// Sentinel-wrapping errors carry only service-authored text.
+		writeError(w, http.StatusNotFound, err.Error())
 		return
 	case errors.Is(err, postgres.ErrConflict):
-		writeError(w, http.StatusConflict, postgres.ErrConflict.Error())
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	case isInternalError(err):
 		writeInternalError(w, err)

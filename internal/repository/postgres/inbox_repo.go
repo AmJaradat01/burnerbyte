@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,8 +83,10 @@ func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, status, se
 	where := `WHERE i.created_by = $1` + statusClause(status)
 	args := []any{userID}
 	if search != "" {
-		args = append(args, "%"+search+"%")
-		where += fmt.Sprintf(` AND i.full_address ILIKE $%d`, len(args))
+		// Escape LIKE metacharacters so the search is a literal substring
+		// match: "%" or "_" in the query used to act as wildcards.
+		args = append(args, "%"+EscapeLike(search)+"%")
+		where += fmt.Sprintf(` AND i.full_address ILIKE $%d ESCAPE '\'`, len(args))
 	}
 
 	var total int
@@ -185,6 +188,120 @@ func (r *InboxRepo) ExtendTTL(ctx context.Context, id uuid.UUID, newExpiry time.
 	return err
 }
 
+// ExtendEmailsTTL moves the expiry of an inbox's stored emails out to
+// newExpiry. Emails are stamped with the inbox's expiry when received, so
+// without this an extended inbox kept losing its mail at the old deadline.
+// Run it in the same transaction as ExtendTTL.
+func (r *InboxRepo) ExtendEmailsTTL(ctx context.Context, inboxID uuid.UUID, newExpiry time.Time) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE emails SET expires_at = GREATEST(expires_at, $1) WHERE inbox_id = $2`, newExpiry, inboxID)
+	return err
+}
+
+// EscapeLike escapes the LIKE/ILIKE metacharacters (backslash, % and _) for
+// use with ESCAPE '\'.
+func EscapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// GetAccessibleByID returns the inbox only when userID created it AND is still
+// a member of the team that holds the inbox's domain assignment. Anything else
+// (unknown id, someone else's inbox, a member who has since left or been
+// removed from the team or org) is ErrNotFound, so callers can answer 404
+// without revealing whether the inbox exists.
+func (r *InboxRepo) GetAccessibleByID(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+	var i domain.Inbox
+	err := r.db.QueryRow(ctx,
+		`SELECT i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+		        (i.is_active AND i.expires_at > NOW()), i.expires_at, i.created_at, i.original_ttl,
+		        d.domain_name, d.org_id, da.team_id
+		 FROM inboxes i
+		 JOIN domains d ON i.domain_id = d.id
+		 JOIN domain_assignments da ON da.id = i.domain_assignment_id
+		 JOIN teams t ON t.id = da.team_id AND t.org_id = d.org_id
+		 JOIN team_memberships tm ON tm.team_id = da.team_id AND tm.user_id = $2
+		 WHERE i.id = $1 AND i.created_by = $2`, id, userID).
+		Scan(&i.ID, &i.DomainAssignmentID, &i.DomainID, &i.CreatedBy, &i.Address, &i.FullAddress,
+			&i.IsActive, &i.ExpiresAt, &i.CreatedAt, &i.OriginalTTL, &i.DomainName, &i.OrgID, &i.TeamID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &i, nil
+}
+
+// expireReturning expires the active inboxes matched by where (which may use
+// $1.. for args) and returns their full addresses so the caller can drop the
+// Redis address keys. Expiring rather than deleting hands the rows to the
+// cleanup worker, which removes emails and attachments on its normal path.
+func (r *InboxRepo) expireReturning(ctx context.Context, where string, args ...any) ([]string, error) {
+	rows, err := r.db.Query(ctx,
+		`UPDATE inboxes i SET is_active = FALSE, expires_at = LEAST(i.expires_at, NOW())
+		 WHERE i.is_active = TRUE AND i.expires_at > NOW() AND `+where+`
+		 RETURNING i.full_address`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ExpireByAssignment expires every active inbox on a domain assignment.
+func (r *InboxRepo) ExpireByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx, `i.domain_assignment_id = $1`, assignmentID)
+}
+
+// ExpireByDomain expires every active inbox on a domain.
+func (r *InboxRepo) ExpireByDomain(ctx context.Context, domainID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx, `i.domain_id = $1`, domainID)
+}
+
+// ExpireByTeam expires every active inbox on any of the team's assignments.
+func (r *InboxRepo) ExpireByTeam(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx,
+		`i.domain_assignment_id IN (SELECT id FROM domain_assignments WHERE team_id = $1)`, teamID)
+}
+
+// ExpireForUserInTeam expires the user's active inboxes on the team's assignments.
+func (r *InboxRepo) ExpireForUserInTeam(ctx context.Context, userID, teamID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx,
+		`i.created_by = $1 AND i.domain_assignment_id IN (SELECT id FROM domain_assignments WHERE team_id = $2)`,
+		userID, teamID)
+}
+
+// ExpireForUserInOrg expires the user's active inboxes on the org's domains.
+func (r *InboxRepo) ExpireForUserInOrg(ctx context.Context, userID, orgID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx,
+		`i.created_by = $1 AND i.domain_id IN (SELECT id FROM domains WHERE org_id = $2)`, userID, orgID)
+}
+
+// ExpireOldestForUser expires the user's oldest active inboxes so that at most
+// keep remain active. Used to bound the public demo user's inboxes.
+func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, keep int) ([]string, error) {
+	if keep < 0 {
+		keep = 0
+	}
+	return r.expireReturning(ctx,
+		`i.id IN (SELECT id FROM inboxes WHERE created_by = $1 AND is_active = TRUE AND expires_at > NOW()
+		          ORDER BY created_at DESC OFFSET $2)`, userID, keep)
+}
+
+// ListActiveByAssignment lists the active inboxes on one domain assignment,
+// with creator email and email count, for the unassign-conflict response.
+func (r *InboxRepo) ListActiveByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]DomainInboxImpact, error) {
+	return r.listImpact(ctx, `i.domain_assignment_id = $1`, assignmentID)
+}
+
 func (r *InboxRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `DELETE FROM inboxes WHERE id = $1`, id)
 	return err
@@ -248,20 +365,24 @@ type DomainInboxImpact struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 	CreatedAt      time.Time `json:"created_at"`
 	DomainName     string    `json:"domain_name"`
-	CreatedByEmail string    `json:"created_by_email"`
+	CreatedByEmail string    `json:"created_by_email,omitempty"`
 	EmailCount     int       `json:"email_count"`
 }
 
 func (r *InboxRepo) ListActiveByDomain(ctx context.Context, domainID uuid.UUID) ([]DomainInboxImpact, error) {
+	return r.listImpact(ctx, `i.domain_id = $1`, domainID)
+}
+
+func (r *InboxRepo) listImpact(ctx context.Context, where string, args ...any) ([]DomainInboxImpact, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT i.id, i.address, i.full_address, i.is_active, i.expires_at, i.created_at,
-		        d.domain_name, u.email as created_by_email,
+		        d.domain_name, COALESCE(u.email, '') as created_by_email,
 		        (SELECT COUNT(*) FROM emails e WHERE e.inbox_id = i.id) as email_count
 		 FROM inboxes i
 		 JOIN domains d ON i.domain_id = d.id
-		 JOIN users u ON i.created_by = u.id
-		 WHERE i.domain_id = $1 AND i.is_active = TRUE AND i.expires_at > NOW()
-		 ORDER BY i.created_at DESC`, domainID)
+		 LEFT JOIN users u ON i.created_by = u.id
+		 WHERE `+where+` AND i.is_active = TRUE AND i.expires_at > NOW()
+		 ORDER BY i.created_at DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

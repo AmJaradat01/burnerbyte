@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -38,7 +39,11 @@ func (h *DomainAssignmentHandler) ListMyDomains(w http.ResponseWriter, r *http.R
 
 func (h *DomainAssignmentHandler) AssignDomain(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
 	teamID, err := uuid.Parse(chi.URLParam(r, "teamId"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team ID")
@@ -52,13 +57,11 @@ func (h *DomainAssignmentHandler) AssignDomain(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	a, err := h.svc.AssignDomain(r.Context(), teamID, input, uc.UserID, orgID)
+	// The service binds both the team and the domain to orgID; the permission
+	// above is evaluated against orgID only.
+	a, err := h.svc.AssignDomain(r.Context(), orgID, teamID, input, uc.UserID)
 	if err != nil {
-		status := http.StatusBadRequest
-		if err.Error() == "domain already assigned to this team" {
-			status = http.StatusConflict
-		}
-		writeError(w, status, err.Error())
+		writeServiceError(w, err)
 		return
 	}
 	domainName := a.DomainName
@@ -73,12 +76,17 @@ func (h *DomainAssignmentHandler) AssignDomain(w http.ResponseWriter, r *http.Re
 }
 
 func (h *DomainAssignmentHandler) ListAssignments(w http.ResponseWriter, r *http.Request) {
-	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
 	teamID, err := uuid.Parse(chi.URLParam(r, "teamId"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team ID")
 		return
 	}
+	// checkTeamPermission binds teamID to orgID before granting anything.
 	if checkTeamPermission(w, r, orgID, teamID, "team.domains.view") {
 		return
 	}
@@ -92,7 +100,11 @@ func (h *DomainAssignmentHandler) ListAssignments(w http.ResponseWriter, r *http
 }
 
 func (h *DomainAssignmentHandler) UpdateAssignment(w http.ResponseWriter, r *http.Request) {
-	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
 	teamID, err := uuid.Parse(chi.URLParam(r, "teamId"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team ID")
@@ -112,27 +124,37 @@ func (h *DomainAssignmentHandler) UpdateAssignment(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// Fetch before state for diff
-	beforeAssignment, _ := h.svc.GetByTeamAndDomain(r.Context(), teamID, domainID)
+	// access_level and attachments_enabled are org-controlled: a team lead
+	// (team.domains.manage) may only narrow max_inbox_ttl.
+	orgLevel := RBAC != nil && !denyScopeSilently(r, "org.domains.manage") && RBAC.HasOrgPermission(r, orgID, "org.domains.manage")
 
-	a, err := h.svc.UpdateAssignment(r.Context(), teamID, domainID, input)
+	// Fetch before state for diff (bound to the org)
+	beforeAssignment, err := h.svc.GetInOrg(r.Context(), orgID, teamID, domainID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
-	meta := map[string]any{}
-	domainName := a.DomainName
-	if beforeAssignment != nil {
-		meta["before"] = map[string]any{"access_level": beforeAssignment.AccessLevel, "settings": beforeAssignment.Settings}
-		meta["after"] = map[string]any{"access_level": a.AccessLevel, "settings": a.Settings}
+	a, err := h.svc.UpdateAssignment(r.Context(), orgID, teamID, domainID, input, orgLevel)
+	if err != nil {
+		writeServiceError(w, err)
+		return
 	}
-	auditRecordEnhanced(r, orgID, "domain_assignment.updated", "domain_assignment", a.ID, domainName, meta)
+
+	meta := map[string]any{
+		"before": map[string]any{"access_level": beforeAssignment.AccessLevel, "settings": beforeAssignment.Settings},
+		"after":  map[string]any{"access_level": a.AccessLevel, "settings": a.Settings},
+	}
+	auditRecordEnhanced(r, orgID, "domain_assignment.updated", "domain_assignment", a.ID, a.DomainName, meta)
 	writeJSON(w, http.StatusOK, a)
 }
 
 func (h *DomainAssignmentHandler) Unassign(w http.ResponseWriter, r *http.Request) {
-	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
 	teamID, err := uuid.Parse(chi.URLParam(r, "teamId"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid team ID")
@@ -147,31 +169,40 @@ func (h *DomainAssignmentHandler) Unassign(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Look up assignment to get its ID for inbox count check
-	assignment, err := h.svc.GetByTeamAndDomain(r.Context(), teamID, domainID)
+	force := r.URL.Query().Get("force") == "true"
+	res, err := h.svc.Unassign(r.Context(), orgID, teamID, domainID, force)
+	if errors.Is(err, service.ErrAssignmentHasActiveInboxes) {
+		inboxes := res.Inboxes
+		if inboxes == nil {
+			inboxes = []postgres.DomainInboxImpact{}
+		}
+		// Creator emails are member PII: only show them to callers who may
+		// list the org's members.
+		if RBAC == nil || !RBAC.HasOrgPermission(r, orgID, "org.members.view") {
+			for i := range inboxes {
+				inboxes[i].CreatedByEmail = ""
+			}
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":          "domain assignment has active inboxes",
+			"active_inboxes": res.ActiveInboxes,
+			"inboxes":        inboxes,
+			"message":        "Add ?force=true to unassign this domain and expire its active inboxes",
+		})
+		return
+	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-
-	// Check for active inboxes — require force=true to unassign with active inboxes
-	activeCount, _ := h.inboxRepo.CountActiveByAssignment(r.Context(), assignment.ID)
-	if activeCount > 0 && r.URL.Query().Get("force") != "true" {
-		inboxes, _ := h.inboxRepo.ListActiveByDomain(r.Context(), domainID)
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":          "domain assignment has active inboxes",
-			"active_inboxes": activeCount,
-			"inboxes":        inboxes,
-			"message":        "Add ?force=true to unassign this domain and delete all its active inboxes",
-		})
-		return
-	}
-
-	if err := h.svc.Unassign(r.Context(), teamID, domainID); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	domainName := assignment.DomainName
-	auditRecordEnhanced(r, orgID, "domain.unassigned", "domain_assignment", domainID, domainName, map[string]any{"domain_id": domainID.String(), "team_id": teamID.String(), "domain_name": domainName, "force": activeCount > 0, "active_inboxes_deleted": activeCount})
+	domainName := res.Assignment.DomainName
+	auditRecordEnhanced(r, orgID, "domain.unassigned", "domain_assignment", domainID, domainName, map[string]any{"domain_id": domainID.String(), "team_id": teamID.String(), "domain_name": domainName, "force": force, "active_inboxes_expired": res.ExpiredInboxes})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// denyScopeSilently reports whether an API-key request lacks permissionKey,
+// without writing a response.
+func denyScopeSilently(r *http.Request, permissionKey string) bool {
+	uc := auth.GetUser(r.Context())
+	return uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), permissionKey)
 }

@@ -176,7 +176,7 @@ func (s *DomainService) GetDomain(ctx context.Context, orgID, id uuid.UUID) (*do
 		return nil, err
 	}
 	if d.OrgID != orgID {
-		return nil, fmt.Errorf("domain not found")
+		return nil, notFound("domain not found")
 	}
 	d.VerificationRecord = dnspkg.GenerateVerificationRecord(d.ID.String())
 	d.Status = ComputeStatus(d)
@@ -208,7 +208,7 @@ func (s *DomainService) UpdateDomain(ctx context.Context, orgID, id uuid.UUID, i
 		return nil, err
 	}
 	if d.OrgID != orgID {
-		return nil, fmt.Errorf("domain not found")
+		return nil, notFound("domain not found")
 	}
 
 	// Update description
@@ -272,7 +272,7 @@ func (s *DomainService) DeleteDomain(ctx context.Context, orgID, id uuid.UUID) e
 		return err
 	}
 	if d.OrgID != orgID {
-		return fmt.Errorf("domain not found")
+		return notFound("domain not found")
 	}
 
 	// Clean up Redis inbox keys for this domain's active inboxes
@@ -294,7 +294,7 @@ func (s *DomainService) TriggerVerify(ctx context.Context, orgID, id uuid.UUID) 
 		return nil, err
 	}
 	if d.OrgID != orgID {
-		return nil, fmt.Errorf("domain not found")
+		return nil, notFound("domain not found")
 	}
 
 	expectedTXT := dnspkg.GenerateVerificationRecord(d.ID.String())
@@ -490,7 +490,7 @@ func (s *DomainService) TransferDomain(ctx context.Context, orgID, domainID, tar
 		return nil, err
 	}
 	if d.OrgID != orgID {
-		return nil, fmt.Errorf("domain not found")
+		return nil, notFound("domain not found")
 	}
 
 	// Verify target org exists and has capacity
@@ -556,7 +556,7 @@ func (s *DomainService) GetVerificationHistory(ctx context.Context, orgID, domai
 		return nil, 0, err
 	}
 	if d.OrgID != orgID {
-		return nil, 0, fmt.Errorf("domain not found")
+		return nil, 0, notFound("domain not found")
 	}
 
 	return s.verHistoryRepo.ListByDomain(ctx, domainID, page, perPage)

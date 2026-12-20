@@ -109,39 +109,53 @@ func (r *SettingsResolver) ResolveDefaultInboxTTLWithTeam(ctx context.Context, a
 }
 
 // ResolveMaxInboxTTL returns the maximum allowed TTL.
-// Cascade: assignment → domain → org → system default.
+// Cascade: assignment → domain → org → system default. An assignment-level
+// value can only narrow the inherited maximum, never widen it: it is clamped
+// to the domain/org/system maximum even if an older row stored a larger value.
 func (r *SettingsResolver) ResolveMaxInboxTTL(ctx context.Context, assignmentID uuid.UUID) time.Duration {
 	assignment, err := r.assignmentRepo.GetByID(ctx, assignmentID)
 	if err != nil {
 		return r.defaults.MaxInboxTTL
 	}
-	// 1. Assignment level
+	parent := r.ResolveDomainMaxInboxTTL(ctx, assignment.DomainID)
 	if assignment.Settings.MaxInboxTTL != nil {
-		if d, err := time.ParseDuration(*assignment.Settings.MaxInboxTTL); err == nil {
+		if d, err := time.ParseDuration(*assignment.Settings.MaxInboxTTL); err == nil && d > 0 && d < parent {
 			return d
 		}
 	}
+	return parent
+}
 
-	// 2. Domain level
-	dom, err := r.domainRepo.GetByID(ctx, assignment.DomainID)
+// ResolveDomainMaxInboxTTL returns the maximum TTL inherited by assignments of
+// a domain. Cascade: domain → org → system default. Non-positive or
+// unparseable values are ignored.
+func (r *SettingsResolver) ResolveDomainMaxInboxTTL(ctx context.Context, domainID uuid.UUID) time.Duration {
+	dom, err := r.domainRepo.GetByID(ctx, domainID)
 	if err != nil {
 		return r.defaults.MaxInboxTTL
 	}
 	if dom.Settings.MaxInboxTTL != nil {
-		if d, err := time.ParseDuration(*dom.Settings.MaxInboxTTL); err == nil {
+		if d, err := time.ParseDuration(*dom.Settings.MaxInboxTTL); err == nil && d > 0 {
 			return d
 		}
 	}
-
-	// 3. Org level
 	org, _ := r.orgRepo.GetByID(ctx, dom.OrgID)
 	if org != nil && org.Settings.MaxInboxTTL != nil {
-		if d, err := time.ParseDuration(*org.Settings.MaxInboxTTL); err == nil {
+		if d, err := time.ParseDuration(*org.Settings.MaxInboxTTL); err == nil && d > 0 {
 			return d
 		}
 	}
+	return r.defaults.MaxInboxTTL
+}
 
-	// 4. System default
+// ResolveOrgMaxInboxTTL returns the org's maximum inbox TTL (org → system).
+func (r *SettingsResolver) ResolveOrgMaxInboxTTL(ctx context.Context, orgID uuid.UUID) time.Duration {
+	org, _ := r.orgRepo.GetByID(ctx, orgID)
+	if org != nil && org.Settings.MaxInboxTTL != nil {
+		if d, err := time.ParseDuration(*org.Settings.MaxInboxTTL); err == nil && d > 0 {
+			return d
+		}
+	}
 	return r.defaults.MaxInboxTTL
 }
 
@@ -170,22 +184,22 @@ func (r *SettingsResolver) ResolveMaxInboxesPerDomain(ctx context.Context, assig
 	if err != nil {
 		return r.defaults.MaxInboxesPerDomain
 	}
-
-	// 1. Domain level
 	dom, err := r.domainRepo.GetByID(ctx, assignment.DomainID)
 	if err != nil {
 		return r.defaults.MaxInboxesPerDomain
 	}
-	if dom.Settings.MaxInboxesPerDomain != nil {
+	return r.maxInboxesForDomain(ctx, dom)
+}
+
+// maxInboxesForDomain resolves max_inboxes_per_domain for an already-loaded
+// domain: domain → org → system default. Non-positive values are ignored.
+func (r *SettingsResolver) maxInboxesForDomain(ctx context.Context, dom *domain.Domain) int {
+	if dom.Settings.MaxInboxesPerDomain != nil && *dom.Settings.MaxInboxesPerDomain > 0 {
 		return *dom.Settings.MaxInboxesPerDomain
 	}
-
-	// 2. Org level
 	org, _ := r.orgRepo.GetByID(ctx, dom.OrgID)
-	if org != nil && org.Settings.MaxInboxesPerDomain != nil {
+	if org != nil && org.Settings.MaxInboxesPerDomain != nil && *org.Settings.MaxInboxesPerDomain > 0 {
 		return *org.Settings.MaxInboxesPerDomain
 	}
-
-	// 3. System default
 	return r.defaults.MaxInboxesPerDomain
 }

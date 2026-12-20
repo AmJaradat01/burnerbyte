@@ -265,7 +265,7 @@ func (s *TeamService) GetTeam(ctx context.Context, orgID, id uuid.UUID) (*domain
 		return nil, err
 	}
 	if t.OrgID != orgID {
-		return nil, fmt.Errorf("team not found")
+		return nil, notFound("team not found")
 	}
 	return t, nil
 }
@@ -276,7 +276,7 @@ func (s *TeamService) GetTeamDetail(ctx context.Context, orgID, id uuid.UUID) (*
 		return nil, err
 	}
 	if td.OrgID != orgID {
-		return nil, fmt.Errorf("team not found")
+		return nil, notFound("team not found")
 	}
 	// Fetch total_emails_received from counter repo
 	if s.counterRepo != nil {
@@ -324,7 +324,7 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 		return nil, err
 	}
 	if team.OrgID != orgID {
-		return nil, fmt.Errorf("team not found")
+		return nil, notFound("team not found")
 	}
 	if team.IsArchived {
 		return nil, fmt.Errorf("cannot update an archived team")
@@ -375,7 +375,7 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 		return err
 	}
 	if t.OrgID != orgID {
-		return fmt.Errorf("team not found")
+		return notFound("team not found")
 	}
 	// Cascade invite revocation before delete (for audit logging and partial assignment removal)
 	if s.orgSvc != nil {
@@ -392,7 +392,7 @@ func (s *TeamService) ArchiveTeam(ctx context.Context, orgID, id uuid.UUID) (*do
 		return nil, err
 	}
 	if team.OrgID != orgID {
-		return nil, fmt.Errorf("team not found")
+		return nil, notFound("team not found")
 	}
 	if team.IsArchived {
 		return nil, fmt.Errorf("team is already archived")
@@ -415,7 +415,7 @@ func (s *TeamService) RestoreTeam(ctx context.Context, orgID, id uuid.UUID) (*do
 		return nil, err
 	}
 	if team.OrgID != orgID {
-		return nil, fmt.Errorf("team not found")
+		return nil, notFound("team not found")
 	}
 	if !team.IsArchived {
 		return nil, fmt.Errorf("team is not archived")
@@ -443,7 +443,7 @@ func (s *TeamService) LeaveTeam(ctx context.Context, orgID, teamID, userID uuid.
 		return err
 	}
 	if team.OrgID != orgID {
-		return fmt.Errorf("team not found")
+		return notFound("team not found")
 	}
 	membership, err := s.teamRepo.GetMembership(ctx, userID, teamID)
 	if err != nil {
@@ -664,7 +664,7 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 		return nil, err
 	}
 	if team.OrgID != orgID {
-		return nil, fmt.Errorf("team not found in this organization")
+		return nil, notFound("team not found in this organization")
 	}
 	if team.IsArchived {
 		return nil, fmt.Errorf("cannot transfer an archived team")
