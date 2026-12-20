@@ -167,6 +167,10 @@ workers:
   webhook_retry_interval: 1m
   reconciler_interval: 1m
   analytics_interval: 5m
+  retention_interval: 6h           # how often the retention purge runs
+  audit_log_retention: 8760h       # delete audit logs older than this (0 = keep forever)
+  webhook_delivery_retention: 720h # delete webhook delivery logs older than this (0 = keep forever)
+  unverified_domain_ttl: 168h      # release never-verified, unused domain claims after this (0 = never)
 
 # Encryption at rest for sensitive DB values (SSO client secrets, SMTP passwords,
 # object-storage credentials). Strongly recommended. Env var: ENCRYPTION_KEY.

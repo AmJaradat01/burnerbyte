@@ -78,7 +78,7 @@ func updateDomainHarness(orgID, domainID uuid.UUID) (*DomainService, *bool) {
 			return pgconn.NewCommandTag("OK"), nil
 		},
 	}
-	svc := NewDomainService(postgres.NewDomainRepo(db), nil, nil, nil, nil, &config.Config{})
+	svc := NewDomainService(db, postgres.NewDomainRepo(db), nil, nil, nil, nil, &config.Config{})
 	return svc, &updateCalled
 }
 

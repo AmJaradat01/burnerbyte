@@ -18,6 +18,8 @@ const (
 	LockOrgOwners        = "org-owners"         // last-owner protection
 	LockTeamLeads        = "team-leads"         // last-lead protection
 	LockOrgTeams         = "org-teams"          // per-org team limit
+	LockOrgDomains       = "org-domains"        // per-org domain limit
+	LockDomainName       = "domain-name"        // claiming a domain name
 	LockDemoInboxes      = "demo-inboxes"       // demo inbox cap + eviction
 )
 
@@ -28,6 +30,16 @@ const (
 func AdvisoryXactLock(ctx context.Context, tx database.DBTX, namespace string, id uuid.UUID) error {
 	if _, err := tx.Exec(ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "bb:"+namespace+":"+id.String()); err != nil {
+		return fmt.Errorf("acquire %s lock: %w", namespace, err)
+	}
+	return nil
+}
+
+// AdvisoryXactLockKey is AdvisoryXactLock for a string key (e.g. a domain
+// name) rather than a UUID.
+func AdvisoryXactLockKey(ctx context.Context, tx database.DBTX, namespace, key string) error {
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "bb:"+namespace+":"+key); err != nil {
 		return fmt.Errorf("acquire %s lock: %w", namespace, err)
 	}
 	return nil

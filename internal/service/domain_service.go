@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	dnspkg "github.com/amjaradat01/burnerbyte/internal/dns"
@@ -20,6 +21,7 @@ import (
 var domainNameRe = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
 
 type DomainService struct {
+	db             TxBeginner
 	domainRepo     *postgres.DomainRepo
 	orgRepo        *postgres.OrgRepo
 	inboxRepo      *postgres.InboxRepo
@@ -34,6 +36,7 @@ type RedisInboxDeleter interface {
 }
 
 func NewDomainService(
+	db TxBeginner,
 	domainRepo *postgres.DomainRepo,
 	orgRepo *postgres.OrgRepo,
 	inboxRepo *postgres.InboxRepo,
@@ -42,6 +45,7 @@ func NewDomainService(
 	cfg *config.Config,
 ) *DomainService {
 	return &DomainService{
+		db:             db,
 		domainRepo:     domainRepo,
 		orgRepo:        orgRepo,
 		inboxRepo:      inboxRepo,
@@ -96,14 +100,6 @@ func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input do
 		maxDomains = *org.Settings.MaxDomains
 	}
 
-	count, err := s.domainRepo.CountByOrg(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	if count >= maxDomains {
-		return nil, fmt.Errorf("domain limit reached (%d)", maxDomains)
-	}
-
 	d := &domain.Domain{
 		ID:          uuid.New(),
 		OrgID:       orgID,
@@ -111,11 +107,53 @@ func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input do
 		Description: input.Description,
 	}
 
-	if err := s.domainRepo.Create(ctx, d); err != nil {
-		if errors.Is(err, postgres.ErrConflict) {
-			return nil, fmt.Errorf("domain already registered")
+	var released *domain.Domain
+	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
+		// Serialize per org (quota) and per name (claim), so the checks
+		// below can't be raced.
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgDomains, orgID); err != nil {
+			return err
 		}
+		if err := postgres.AdvisoryXactLockKey(ctx, tx, postgres.LockDomainName, name); err != nil {
+			return err
+		}
+		domainRepoTx := s.domainRepo.WithTx(tx)
+		count, err := domainRepoTx.CountByOrg(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		if count >= maxDomains {
+			return fmt.Errorf("domain limit reached (%d)", maxDomains)
+		}
+
+		// A name another org added but never proved ownership of (and never
+		// used) only blocks the name for the squatting window; after that
+		// it is released to whoever adds it. Verified names stay unique.
+		existing, err := domainRepoTx.GetByName(ctx, name)
+		if err != nil && !errors.Is(err, postgres.ErrNotFound) {
+			return err
+		}
+		if existing != nil {
+			if existing.OrgID == orgID || !s.releaseStaleClaim(ctx, domainRepoTx, existing) {
+				return fmt.Errorf("domain already registered")
+			}
+			released = existing
+		}
+
+		if err := domainRepoTx.Create(ctx, d); err != nil {
+			if errors.Is(err, postgres.ErrConflict) {
+				return fmt.Errorf("domain already registered")
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
+	}
+	if released != nil {
+		slog.Info("released stale unverified domain claim",
+			"domain", name, "previous_org_id", released.OrgID, "new_org_id", orgID)
 	}
 
 	d.Status = ComputeStatus(d)
@@ -124,6 +162,30 @@ func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input do
 	go s.autoVerify(d.ID, d.DomainName)
 
 	return d, nil
+}
+
+// unverifiedDomainTTL is how long an unproven domain claim blocks the name
+// (0 = forever).
+func (s *DomainService) unverifiedDomainTTL() time.Duration {
+	if s.cfg == nil {
+		return 0
+	}
+	return s.cfg.Workers.UnverifiedDomainTTL
+}
+
+// releaseStaleClaim deletes existing if it is a stale, unused, unverified
+// claim and reports whether it did.
+func (s *DomainService) releaseStaleClaim(ctx context.Context, repo *postgres.DomainRepo, existing *domain.Domain) bool {
+	ttl := s.unverifiedDomainTTL()
+	if ttl <= 0 || existing.TXTVerified {
+		return false
+	}
+	ok, err := repo.ReleaseIfStaleUnverified(ctx, existing.ID, time.Now().Add(-ttl))
+	if err != nil {
+		slog.Error("release stale domain claim", "domain_id", existing.ID, "error", err)
+		return false
+	}
+	return ok
 }
 
 func (s *DomainService) autoVerify(domainID uuid.UUID, domainName string) {
@@ -493,49 +555,70 @@ func (s *DomainService) TransferDomain(ctx context.Context, orgID, domainID, tar
 		return nil, notFound("domain not found")
 	}
 
-	// Verify target org exists and has capacity
-	targetOrg, err := s.orgRepo.GetByID(ctx, targetOrgID)
-	if err != nil {
-		return nil, fmt.Errorf("target organization not found")
+	if targetOrgID == orgID {
+		return nil, fmt.Errorf("domain already belongs to this organization")
 	}
 
+	// Verify target org exists
+	targetOrg, err := s.orgRepo.GetByID(ctx, targetOrgID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("target organization not found")
+		}
+		return nil, err
+	}
 	maxDomains := s.cfg.RuntimeDefaults().MaxDomains
 	if targetOrg.Settings.MaxDomains != nil {
 		maxDomains = *targetOrg.Settings.MaxDomains
 	}
-	targetCount, err := s.domainRepo.CountByOrg(ctx, targetOrgID)
+
+	// Expire the domain's inboxes before their assignments go away (the
+	// assignment FK cascades), then move the domain — all in one
+	// transaction. Redis keys are dropped once it commits.
+	//
+	// Note: inboxes.domain_assignment_id is ON DELETE CASCADE, so removing
+	// the assignments also removes the (already expired) inbox rows.
+	var addresses []string
+	var removedAssignments int
+	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgDomains, targetOrgID); err != nil {
+			return err
+		}
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID); err != nil {
+			return err
+		}
+		domainRepoTx := s.domainRepo.WithTx(tx)
+		targetCount, err := domainRepoTx.CountByOrg(ctx, targetOrgID)
+		if err != nil {
+			return err
+		}
+		if targetCount >= maxDomains {
+			return fmt.Errorf("target organization domain limit reached (%d)", maxDomains)
+		}
+		if s.inboxRepo != nil {
+			addresses, err = s.inboxRepo.WithTx(tx).ExpireByDomain(ctx, domainID)
+			if err != nil {
+				return fmt.Errorf("expire inboxes: %w", err)
+			}
+		}
+		removedAssignments, err = domainRepoTx.DeleteAssignmentsByDomain(ctx, domainID)
+		if err != nil {
+			return fmt.Errorf("remove assignments: %w", err)
+		}
+		if err := domainRepoTx.UpdateOrgID(ctx, domainID, targetOrgID); err != nil {
+			return fmt.Errorf("transfer domain: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if targetCount >= maxDomains {
-		return nil, fmt.Errorf("target organization domain limit reached (%d)", maxDomains)
-	}
-
-	// Delete all domain assignments
-	removedAssignments, err := s.domainRepo.DeleteAssignmentsByDomain(ctx, domainID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to remove assignments: %w", err)
-	}
-
-	// Clean up Redis keys and deactivate inboxes
-	deactivatedInboxes := 0
-	if s.redisInboxRepo != nil && s.inboxRepo != nil {
-		addresses, err := s.inboxRepo.ListActiveAddressesByDomain(ctx, domainID)
-		if err == nil {
-			for _, addr := range addresses {
-				_ = s.redisInboxRepo.Delete(ctx, addr)
+	if s.redisInboxRepo != nil {
+		for _, addr := range addresses {
+			if err := s.redisInboxRepo.Delete(ctx, addr); err != nil {
+				slog.Error("redis: failed to delete inbox address key", "address", addr, "error", err)
 			}
 		}
-	}
-	count, err := s.domainRepo.DeactivateInboxesByDomain(ctx, domainID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to deactivate inboxes: %w", err)
-	}
-	deactivatedInboxes = count
-
-	// Update org_id
-	if err := s.domainRepo.UpdateOrgID(ctx, domainID, targetOrgID); err != nil {
-		return nil, fmt.Errorf("failed to transfer domain: %w", err)
 	}
 
 	d.OrgID = targetOrgID
@@ -545,7 +628,7 @@ func (s *DomainService) TransferDomain(ctx context.Context, orgID, domainID, tar
 	return &domain.TransferResult{
 		Domain:                  d,
 		RemovedAssignmentsCount: removedAssignments,
-		DeactivatedInboxesCount: deactivatedInboxes,
+		DeactivatedInboxesCount: len(addresses),
 	}, nil
 }
 

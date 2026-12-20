@@ -304,6 +304,18 @@ type WorkersConfig struct {
 	WebhookRetryInterval time.Duration `mapstructure:"webhook_retry_interval"`
 	ReconcilerInterval   time.Duration `mapstructure:"reconciler_interval"`
 	AnalyticsInterval    time.Duration `mapstructure:"analytics_interval"`
+
+	// RetentionInterval is how often the retention job runs. Each of the
+	// durations below is a retention window; 0 disables that purge.
+	RetentionInterval time.Duration `mapstructure:"retention_interval"`
+	// AuditLogRetention: audit log rows older than this are deleted.
+	AuditLogRetention time.Duration `mapstructure:"audit_log_retention"`
+	// WebhookDeliveryRetention: webhook delivery logs older than this are deleted.
+	WebhookDeliveryRetention time.Duration `mapstructure:"webhook_delivery_retention"`
+	// UnverifiedDomainTTL: a domain whose ownership (TXT) was never verified,
+	// and which holds no assignments or inboxes, is released after this long
+	// so the name can be claimed by an organization that can prove ownership.
+	UnverifiedDomainTTL time.Duration `mapstructure:"unverified_domain_ttl"`
 }
 
 func Load() (*Config, error) {
@@ -487,6 +499,10 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.webhook_retry_interval", "1m")
 	v.SetDefault("workers.reconciler_interval", "1m")
 	v.SetDefault("workers.analytics_interval", "5m")
+	v.SetDefault("workers.retention_interval", "6h")
+	v.SetDefault("workers.audit_log_retention", "8760h")
+	v.SetDefault("workers.webhook_delivery_retention", "720h")
+	v.SetDefault("workers.unverified_domain_ttl", "168h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

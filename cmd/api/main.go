@@ -209,7 +209,7 @@ func main() {
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
 	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
 	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
-	domainSvc := service.NewDomainService(domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
+	domainSvc := service.NewDomainService(pool, domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
 	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
@@ -923,6 +923,14 @@ func main() {
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))
+	wm.Add("retention", cfg.Workers.RetentionInterval, worker.RetentionJob(auditRepo, webhookRepo, domainRepo, auditRecorder,
+		func() worker.RetentionSettings {
+			return worker.RetentionSettings{
+				AuditLogs:         cfg.Workers.AuditLogRetention,
+				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
+				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
+			}
+		}))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
