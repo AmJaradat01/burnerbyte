@@ -69,7 +69,7 @@ export default function InvitePage() {
   // Fetch invite preview (public, no auth needed)
   const { data: preview, error: previewError, isLoading: previewLoading } = useQuery({
     queryKey: ["invite-preview", token],
-    queryFn: () => api.get<InvitePreview>(`/invites/${token}/preview`),
+    queryFn: () => api.get<InvitePreview>(`/invites/${encodeURIComponent(token ?? "")}/preview`),
     enabled: !!token,
     retry: false,
   });
@@ -112,7 +112,7 @@ export default function InvitePage() {
 
   const acceptInvite = async () => {
     try {
-      await api.post(`/invites/${token}/accept`);
+      await api.post(`/invites/${encodeURIComponent(token ?? "")}/accept`);
       // Refresh orgs so the new membership is reflected in the sidebar
       await fetchOrgs();
       setStatus("accepted");
@@ -192,10 +192,10 @@ export default function InvitePage() {
       const pending = sessionStorage.getItem("pending_invite_token");
       if (pending) {
         sessionStorage.removeItem("pending_invite_token");
-        window.location.href = `/invite?token=${pending}`;
+        router.replace(`/invite?token=${encodeURIComponent(pending)}`);
       }
     }
-  }, [user, token]);
+  }, [user, token, router]);
 
   // Team assignments from preview
   const teamAssignments = preview?.team_assignments ?? [];

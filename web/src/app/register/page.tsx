@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { Eye, EyeOff, Check, X, User, Mail, Lock, Info } from "lucide-react";
 import { AuthShell } from "@/components/layout/auth-shell";
 import { ProviderIcon } from "@/components/provider-icon";
+import { safeRedirect } from "@/lib/safe-redirect";
 
 interface PasswordPolicy {
   min_length: number;
@@ -124,8 +125,8 @@ export default function RegisterPage() {
     setLoading(true);
     try {
       await register(email, password, displayName);
-      const redirect = searchParams.get("redirect") || "/";
-      router.push(redirect);
+      // Never follow ?redirect= verbatim: it is attacker-controllable.
+      router.push(safeRedirect(searchParams.get("redirect")));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Registration failed");
     } finally {
