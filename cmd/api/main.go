@@ -935,14 +935,20 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
-			logger.Info("request",
+			// Paths and queries can carry bearer secrets (verification and
+			// invite tokens, SSO codes, WebSocket tickets); never log them raw.
+			attrs := []any{
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", mw.RedactPath(r.URL.Path),
 				"status", ww.Status(),
 				"duration_ms", time.Since(start).Milliseconds(),
 				"request_id", chimw.GetReqID(r.Context()),
 				"remote_addr", clientip.From(r),
-			)
+			}
+			if q := mw.RedactQuery(r.URL.RawQuery); q != "" {
+				attrs = append(attrs, "query", q)
+			}
+			logger.Info("request", attrs...)
 		})
 	}
 }
