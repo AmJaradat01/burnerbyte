@@ -21,10 +21,16 @@ web/.next/
 web/out/
 web/.env*.local
 
-# Environment
+# Environment — at any depth; only the committed templates are tracked.
 .env
 .env.local
 .env.*.local
+**/.env
+**/.env.*
+!**/.env.example
+
+# TLS material for smtpd (mounted via SMTPD_TLS_DIR, never committed)
+certs/
 
 # IDE
 .idea/

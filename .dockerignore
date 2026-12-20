@@ -1,7 +1,32 @@
+# Everything here stays out of the build context: either it is not needed to
+# build an image, or it holds secrets that must never be baked into a layer
+# (COPY . . in the Go builder copies the whole context).
 .git
+
+# Environment files, at any depth — a web/.env.local or a stray copy in a
+# subdirectory carries the same secrets as the root .env. The committed
+# templates are the only exception.
 .env
 .env.*
 *.env
+**/.env
+**/.env.*
+**/*.env
+!.env.example
+!**/.env.example
+
+# Per-deployment configuration written by hand or by the first-run installer;
+# holds the database URL, JWT secret and encryption key.
+config.yaml
+config.yml
+**/config.yaml
+**/config.yml
+
+# TLS material for smtpd is mounted at run time (SMTPD_TLS_DIR), never built in.
+certs/
+*.pem
+*.key
+
 node_modules
 web/node_modules
 web/.next
@@ -11,6 +36,9 @@ web/.next
 .agents
 .impeccable
 data/
+bin/
+coverage.out
+coverage.html
 api
 smtpd
 *.exe
