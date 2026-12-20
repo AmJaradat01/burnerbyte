@@ -1271,7 +1271,7 @@
             "description": "Login successful"
           },
           "401": {
-            "description": "Invalid credentials"
+            "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
             "description": "Session limit reached \u2014 returns pending token and active sessions list",
@@ -1284,7 +1284,13 @@
             }
           },
           "423": {
-            "description": "Account locked"
+            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); see Retry-After"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1382,6 +1388,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1669,6 +1681,12 @@
           },
           "409": {
             "description": "Email exists"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1785,6 +1803,12 @@
           },
           "401": {
             "description": "Invalid or expired code"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }

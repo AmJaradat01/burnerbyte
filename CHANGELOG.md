@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **API keys can no longer become full sessions.** `POST /ws/ticket` minted a WebSocket ticket for any caller, and the general auth middleware accepted `?ticket=` on every route, so an API key could trade itself for a ticket carrying full user (and admin) rights. Tickets are now 256-bit values bound to the issuing JWT session, issued only to JWT sessions, redeemed only on WebSocket upgrades under `/ws`, and re-checked against session revocation and password changes.
+- **API keys are bound to their team.** A key could reach every team, org route and inbox its owner could. Keys are now confined to an allow-list of inbox/email routes and to `/orgs/{orgId}/teams/{teamId}` routes of the key's own team; RBAC, inbox, email, attachment and WebSocket checks reject other teams, and keys without a team or scopes are refused.
+- **SSO account pre-hijacking.** A provider identity was linked automatically to any existing account with the same address, so a password account squatted on an unverified address kept working after the real owner signed in with SSO. Automatic linking now requires the local account to have a verified address (or no password and no linked identity); otherwise the owner signs in and links from the profile.
+- **Unverified provider emails no longer drive provisioning.** Invite matching, domain-mapping provisioning, `allowed_domains` and account creation all require the provider to have verified the address, and an unverified assertion no longer marks a local account verified.
+- **`allowed_domains` and `auto_provision` apply to config-file providers and fail closed.** They were read from the database only, and a lookup error skipped the domain check.
+- **Login no longer reveals whether an address has an account.** Unknown address, SSO-only account, auth-method-locked account and wrong password get the same error after the same bcrypt work; SSO enforcement, auth-method locks and unverified email are reported only after a correct password.
+- **Lockout is per address and IP.** Failures lock only the offending IP out of the address; an account-wide threshold (`lockout.account_max_attempts`) locks every IP that has not signed in successfully within `lockout.trusted_ip_ttl`. Unknown addresses are throttled like real ones, and attackers can no longer lock users out from anywhere.
+- **Login CSRF.** `/auth/login`, `/auth/register`, `/auth/login/resolve` and `/auth/sso/exchange` set the refresh cookie and now carry the same Origin check as refresh and logout.
+- **Refresh-token rotation race.** Two concurrent refreshes of one token could both succeed and fork the session. Rotation now revokes conditionally; the loser is treated as token reuse, the family is revoked and the revocation published to live access tokens (also on replay of an already-revoked token).
+- **Access tokens issued in the same second as a password change** are rejected (millisecond `iat_ms` claim).
+- **Request logs no longer contain bearer secrets**: verification and invite tokens in paths, and SSO codes/state, WebSocket tickets and pending-login tokens in queries, are redacted.
+
+### Fixed
+- **Linking an SSO provider from the profile page works.** It navigated to the public redirect without credentials, so the link was always refused. The new authenticated `POST /auth/sso/{provider}/link` returns the provider URL; `GET /auth/sso/{provider}?intent=link` now returns 400.
+- **`security.require_email_verification`** is enforced at registration (no tokens until verified; the register and invite pages say so) and at refresh.
+- **Changing your password keeps your current session** and returns a fresh access token; all other sessions are signed out.
+- **A session-limit conflict resolved after SSO sign-in** keeps its SSO provider, so auth-method checks on the new session work.
+- **Email addresses are normalised** (trimmed, lower-cased) on every write and lookup, including the setup wizard and team member lookup. Migration 59 normalises existing rows (collisions are reported with `NOTICE` and left for an administrator) and adds a case-insensitive unique index when no duplicates remain.
+- **Domain-mapping provisioning is atomic.** Identity and memberships were written outside the transaction that created the user and their errors were discarded.
+- **Admins can clear an auth-method lock.** The explicit `null` the UI sends for "any method" was indistinguishable from an absent field.
+- **Per-endpoint-class rate limits.** Refresh shared the 10/min login bucket, so normal browsing throttled sign-in. New `rate_limit.register`, `session`, `sso` and `token` budgets; the SSO redirect is now limited too.
+
+### Note
+- The documentation site should be updated for the SSO linking endpoint, the email-verification behaviour, the new `lockout.*` and `rate_limit.*` settings, and the automatic-linking rules.
+
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 
 ### Removed
