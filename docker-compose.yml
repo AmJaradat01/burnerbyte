@@ -91,7 +91,7 @@ services:
       - FOWNER
 
   postgres:
-    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-burnerbyte}
       POSTGRES_DB: ${POSTGRES_DB:-burnerbyte}
@@ -122,7 +122,7 @@ services:
   # so a volume from an older release, or a password changed in .env later,
   # would otherwise lock api, smtpd and migrate out.
   postgres-sync-password:
-    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     entrypoint: ["/bin/sh", "/deploy/postgres-sync-password.sh"]
     # The postgres user of the alpine image, which owns the password file.
     user: "70:70"
