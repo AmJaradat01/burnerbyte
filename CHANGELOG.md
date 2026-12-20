@@ -5,6 +5,37 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Docker Compose generates its own secrets.** A one-shot `init-secrets` service creates the JWT signing key, the encryption key (for a new database), and the Postgres, Redis and MinIO passwords on first boot, keeps them in a `secrets` volume, and hands them over as files. No secret is in a container's environment, in `docker inspect`, or on a command line: Postgres and MinIO read `*_FILE`, Redis renders its config from the file instead of `--requirepass`, and migrate/api/smtpd read `DATABASE_URL_FILE`, `JWT_SECRET_FILE` and friends. A value set in `.env` always wins and rotates the stored one; `postgres-sync-password` and `redis-sync-password` apply rotations to running servers and to volumes created by older releases.
+- **api and smtpd no longer use the MinIO root credential.** `minio-init` creates the bucket, a policy limited to object access in it, and an application user (`MINIO_APP_USER`) bound to that policy.
+- **The API warns at startup when Postgres, Redis or MinIO use a published default password** (the development values in `.env.example`, the old Makefile/CI values, image defaults). It warns rather than refuses, because those are the intended values for a local `make docker-infra` stack.
+- **The development overlay binds Postgres, Redis and MinIO to 127.0.0.1** instead of every interface.
+- **`.dockerignore` excludes `config.yaml`, `.env`/`.env.*` at any depth, `certs/`, `*.pem` and `*.key`**, which the Go builder's `COPY . .` previously baked into a layer.
+- **Images are pinned by digest** (golang, alpine, node, postgres, redis, migrate) and **CI actions by commit SHA**; golang-migrate is checksum-verified in CI and govulncheck is pinned. CI runs with a read-only token, scans the api, smtpd and frontend images with Trivy (fixable HIGH/CRITICAL fail the build), and Dependabot keeps all of it current.
+
+### Fixed
+- **`docker compose up` on a clean checkout crash-looped the API**, because compose fell back to a JWT secret the API refuses by design, and the frontend never started. The quick start now really needs no `.env`.
+- **Most `.env` settings never reached the containers.** api and smtpd now load `.env` as an optional `env_file`, so `BB_METRICS_TOKEN`, `BB_RATE_LIMIT_TRUSTED_PROXIES`, `BB_SMTP_TLS_*`, `BB_SECURITY_*`, lockout, password policy, mailer and SSO settings apply. Container connection settings stay fixed in `environment:` so host-mode values cannot leak in.
+- **The from-source workflow could not connect.** The Makefile and `.env.example` used `postgres:password@` while compose created `burnerbyte/burnerbyte`, `REDIS_URL` had no password for a Redis that requires one, and `JWT_SECRET` was a rejected placeholder. Credentials are now aligned across the Makefile, `.env.example`, `config.example.yaml`, compose and CI; `JWT_SECRET` is empty with generation instructions, and `make dev-env` writes a `.env` with one generated.
+- **`make migrate-up` / `migrate-down` ignored `.env`.** They now load it, with the command line and environment taking precedence.
+- **`make migrate-test` only exercised migration 1, against `DATABASE_URL`.** It now requires `TEST_DATABASE_URL`, walks every migration up one step at a time verifying the version and round-tripping each step (down 1, up 1), then runs a full down and a full up; CI runs it too.
+- **`.env.example` entries such as `BB_SSO_TENANT_ID=   # azure`** were read by Docker Compose as the literal value `# azure`; the comments moved to their own lines.
+- The Postgres healthcheck probes TCP, so it no longer reports ready during first-boot initialisation, when only a temporary socket-only server is running.
+
+### Added
+- **`<NAME>_FILE` variants for every secret-bearing setting**: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, `BB_MINIO_ACCESS_KEY`, `BB_MINIO_SECRET_KEY`, `BB_MAILER_USERNAME`, `BB_MAILER_PASSWORD`, `BB_SSO_CLIENT_SECRET`, `BB_METRICS_TOKEN`. A non-empty `<NAME>` wins; an unreadable file fails startup.
+- **`smtpd -healthcheck`**, which requires a 220 greeting from the local listener; the compose service uses it.
+- **Optional STARTTLS certificate mount for smtpd**: `SMTPD_TLS_DIR` is mounted read-only at `/certs`.
+- A golangci-lint CI job (v2.16.0, built with Go 1.26; only new issues fail), compose-config and shellcheck checks, and `.github/dependabot.yml`.
+
+### Changed
+- The containers' `appuser` has a fixed uid 1000 (the value it already had), since secret files are owned by it.
+- MinIO's default root user is `burnerbyte-root`; api and smtpd sign in as `burnerbyte-app`.
+- The README quick start and production-hardening sections, `SECURITY.md` and `CONTRIBUTING.md` describe the generated-secrets setup; the documented Go version is 1.26.8 (from `go.mod`), and the version-stamping description matches the Makefile.
+- **Upgrading:** the first `up` generates new infrastructure passwords and applies them to existing volumes. It does not generate an encryption key for an existing database, which may hold plaintext secrets; set `ENCRYPTION_KEY` in `.env` and re-save SSO/SMTP/storage settings to encrypt them.
+
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 
 ### Removed
