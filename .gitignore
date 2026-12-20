@@ -62,7 +62,6 @@ scripts/test-*.sh
 .kiro/
 .agents/
 .impeccable/
-.claude/
 skills-lock.json
 
 # rapid property-test failure corpora — regenerated on demand, never committed
