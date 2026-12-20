@@ -386,9 +386,9 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		DisplayName    *string `json:"display_name,omitempty"`
-		IsSystemAdmin  *bool   `json:"is_system_admin,omitempty"`
-		EmailVerified  *bool   `json:"email_verified,omitempty"`
+		DisplayName   *string `json:"display_name,omitempty"`
+		IsSystemAdmin *bool   `json:"is_system_admin,omitempty"`
+		EmailVerified *bool   `json:"email_verified,omitempty"`
 		// Raw so an explicit null ("any method") can be told apart from an
 		// absent field. With *string both decoded to nil and the lock could
 		// never be cleared.

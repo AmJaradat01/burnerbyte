@@ -9,18 +9,32 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
-	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/pkg/randaddr"
 )
 
+// RedisInboxStore is the SMTP routing-key store for inbox addresses.
+type RedisInboxStore interface {
+	Set(ctx context.Context, fullAddress, inboxID string, ttl time.Duration) error
+	Delete(ctx context.Context, fullAddress string) error
+}
+
+// maxActiveInboxesPerUser caps the active inboxes of one ordinary user.
+const maxActiveInboxesPerUser = 50
+
+// defaultDemoMaxInboxes bounds the shared demo user's active inboxes when
+// demo.max_inboxes is unset.
+const defaultDemoMaxInboxes = 200
+
 type InboxService struct {
+	db             TxBeginner
 	inboxRepo      *postgres.InboxRepo
-	redisInboxRepo *redisrepo.InboxRepo
+	redisInboxRepo RedisInboxStore
 	assignmentRepo *postgres.DomainAssignmentRepo
 	domainRepo     *postgres.DomainRepo
 	orgRepo        *postgres.OrgRepo
@@ -30,8 +44,9 @@ type InboxService struct {
 }
 
 func NewInboxService(
+	db TxBeginner,
 	inboxRepo *postgres.InboxRepo,
-	redisInboxRepo *redisrepo.InboxRepo,
+	redisInboxRepo RedisInboxStore,
 	assignmentRepo *postgres.DomainAssignmentRepo,
 	domainRepo *postgres.DomainRepo,
 	orgRepo *postgres.OrgRepo,
@@ -40,7 +55,7 @@ func NewInboxService(
 	cfg *config.Config,
 ) *InboxService {
 	return &InboxService{
-		inboxRepo: inboxRepo, redisInboxRepo: redisInboxRepo,
+		db: db, inboxRepo: inboxRepo, redisInboxRepo: redisInboxRepo,
 		assignmentRepo: assignmentRepo, domainRepo: domainRepo,
 		orgRepo: orgRepo, teamRepo: teamRepo, counterRepo: counterRepo, cfg: cfg,
 	}
@@ -48,12 +63,31 @@ func NewInboxService(
 
 var aliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$`)
 
+// demoUser reports whether userID is the configured public-demo user, and the
+// demo inbox cap. The demo user is shared by every anonymous visitor, so it is
+// exempt from the per-user cap and instead bounded by evicting its oldest
+// inboxes.
+func (s *InboxService) demoUser(userID uuid.UUID) (bool, int) {
+	if s.cfg == nil || s.cfg.Demo.UserID == "" {
+		return false, 0
+	}
+	id, err := uuid.Parse(s.cfg.Demo.UserID)
+	if err != nil || id != userID {
+		return false, 0
+	}
+	limit := s.cfg.Demo.MaxInboxes
+	if limit <= 0 {
+		limit = defaultDemoMaxInboxes
+	}
+	return true, limit
+}
+
 func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID uuid.UUID, input domain.CreateInboxInput) (*domain.Inbox, error) {
 	// Check assignment exists and access level
 	assignment, err := s.assignmentRepo.GetByTeamAndDomain(ctx, teamID, domainID)
 	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
-			return nil, fmt.Errorf("domain not assigned to this team")
+			return nil, notFound("domain not assigned to this team")
 		}
 		return nil, err
 	}
@@ -61,7 +95,6 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 		return nil, fmt.Errorf("read-only access — cannot create inboxes")
 	}
 
-	// Check quota
 	dom, err := s.domainRepo.GetByID(ctx, domainID)
 	if err != nil {
 		return nil, err
@@ -73,23 +106,17 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 	if err != nil {
 		return nil, err
 	}
-	maxInboxes := s.cfg.RuntimeDefaults().MaxInboxesPerDomain
-	if org.Settings.MaxInboxesPerDomain != nil {
-		maxInboxes = *org.Settings.MaxInboxesPerDomain
-	}
-	count, err := s.inboxRepo.CountActiveByDomain(ctx, domainID)
+	team, err := s.teamRepo.GetByID(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
-	if count >= maxInboxes {
-		return nil, fmt.Errorf("inbox limit reached for this domain (%d)", maxInboxes)
+	if team.OrgID != dom.OrgID {
+		return nil, notFound("domain not assigned to this team")
 	}
-
-	// Per-user limit (max 50 active inboxes)
-	userInboxCount, err := s.inboxRepo.CountActiveByUser(ctx, userID)
-	if err == nil && userInboxCount >= 50 {
-		return nil, fmt.Errorf("maximum active inboxes per user reached (50)")
+	if team.IsArchived {
+		return nil, fmt.Errorf("cannot create inboxes for an archived team")
 	}
+	teamSettings := &team.Settings
 
 	// Generate or validate address
 	var address string
@@ -104,29 +131,21 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 			return nil, err
 		}
 	}
-
 	fullAddress := address + "@" + dom.DomainName
 
-	// Resolve TTL via settings cascade (including team-level override)
+	// Resolve TTL via settings cascade (including team-level override). The
+	// default can never exceed the effective max, whatever the settings say.
 	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.cfg.RuntimeDefaults())
-
-	// Look up team settings for team-level default_inbox_ttl
-	team, _ := s.teamRepo.GetByID(ctx, teamID)
-	var teamSettings *domain.TeamSettings
-	if team != nil {
-		teamSettings = &team.Settings
-	}
-
-	// Check team-level max_inboxes_per_domain
-	if teamSettings != nil && teamSettings.MaxInboxesPerDomain != nil {
-		teamMax := *teamSettings.MaxInboxesPerDomain
-		if count >= teamMax {
-			return nil, fmt.Errorf("team inbox limit reached for this domain (%d)", teamMax)
-		}
-	}
-
 	defaultTTL := resolver.ResolveDefaultInboxTTLWithTeam(ctx, assignment.ID, teamSettings)
 	maxTTL := resolver.ResolveMaxInboxTTL(ctx, assignment.ID)
+	if teamSettings.MaxInboxTTL != nil {
+		if d, err := time.ParseDuration(*teamSettings.MaxInboxTTL); err == nil && d > 0 && (maxTTL <= 0 || d < maxTTL) {
+			maxTTL = d
+		}
+	}
+	if maxTTL > 0 && defaultTTL > maxTTL {
+		defaultTTL = maxTTL
+	}
 	ttl := defaultTTL
 	ttlStr := defaultTTL.String() // store the resolved duration for renewal
 	if input.TTL != nil {
@@ -134,15 +153,18 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 		if err != nil {
 			return nil, fmt.Errorf("invalid TTL format")
 		}
-		if parsed <= 0 || parsed < time.Minute {
+		if parsed < time.Minute {
 			return nil, fmt.Errorf("TTL must be at least 1 minute")
 		}
-		if parsed > maxTTL {
+		if maxTTL > 0 && parsed > maxTTL {
 			return nil, fmt.Errorf("TTL exceeds maximum (%s)", maxTTL)
 		}
 		ttl = parsed
 		ttlStr = *input.TTL
 	}
+
+	domainMax := resolver.maxInboxesForDomain(ctx, dom)
+	isDemo, demoMax := s.demoUser(userID)
 
 	inbox := &domain.Inbox{
 		ID:                 uuid.New(),
@@ -156,11 +178,73 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 		OriginalTTL:        &ttlStr,
 	}
 
-	if err := s.inboxRepo.Create(ctx, inbox); err != nil {
-		if errors.Is(err, postgres.ErrConflict) {
-			return nil, fmt.Errorf("address already taken")
+	// Quota checks and the insert run in one transaction under advisory
+	// locks on the domain and the user, so concurrent creates can't all pass
+	// a "count < limit" check and overshoot it. A count that can't be read
+	// fails the request rather than skipping the limit.
+	var evicted []string
+	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID); err != nil {
+			return err
 		}
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaUser, userID); err != nil {
+			return err
+		}
+		inboxTx := s.inboxRepo.WithTx(tx)
+
+		if isDemo {
+			// Make room by expiring the demo user's oldest inboxes.
+			addrs, err := inboxTx.ExpireOldestForUser(ctx, userID, demoMax-1)
+			if err != nil {
+				return fmt.Errorf("evict demo inboxes: %w", err)
+			}
+			evicted = addrs
+		}
+
+		domainCount, err := inboxTx.CountActiveByDomain(ctx, domainID)
+		if err != nil {
+			return fmt.Errorf("count domain inboxes: %w", err)
+		}
+		if domainCount >= domainMax {
+			return fmt.Errorf("inbox limit reached for this domain (%d)", domainMax)
+		}
+
+		if teamSettings.MaxInboxesPerDomain != nil && *teamSettings.MaxInboxesPerDomain > 0 {
+			teamMax := *teamSettings.MaxInboxesPerDomain
+			teamCount, err := inboxTx.CountActiveByAssignment(ctx, assignment.ID)
+			if err != nil {
+				return fmt.Errorf("count team inboxes: %w", err)
+			}
+			if teamCount >= teamMax {
+				return fmt.Errorf("team inbox limit reached for this domain (%d)", teamMax)
+			}
+		}
+
+		if !isDemo {
+			userCount, err := inboxTx.CountActiveByUser(ctx, userID)
+			if err != nil {
+				return fmt.Errorf("count user inboxes: %w", err)
+			}
+			if userCount >= maxActiveInboxesPerUser {
+				return fmt.Errorf("maximum active inboxes per user reached (%d)", maxActiveInboxesPerUser)
+			}
+		}
+
+		if err := inboxTx.Create(ctx, inbox); err != nil {
+			if errors.Is(err, postgres.ErrConflict) {
+				return fmt.Errorf("address already taken")
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
+	}
+	for _, a := range evicted {
+		if err := s.redisInboxRepo.Delete(ctx, a); err != nil {
+			slog.Error("redis: failed to delete evicted demo inbox", "address", a, "error", err)
+		}
 	}
 
 	// Increment all-time inbox counter on domain
@@ -196,25 +280,30 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 	return inbox, nil
 }
 
-func (s *InboxService) GetInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
-	inbox, err := s.inboxRepo.GetByID(ctx, id)
+// errInboxNotFound is returned for unknown inboxes and for inboxes the caller
+// may not access alike, so ids can't be probed.
+func errInboxNotFound() error { return notFound("inbox not found") }
+
+// accessibleInbox loads the inbox if userID created it and is still a member
+// of the team holding its domain assignment.
+func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+	inbox, err := s.inboxRepo.GetAccessibleByID(ctx, id, userID)
 	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, errInboxNotFound()
+		}
 		return nil, err
 	}
-	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
-		return nil, err
+	// An API key may only reach inboxes on its own team's domains; anything
+	// else looks the same as an inbox that does not exist.
+	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID); err != nil {
+		return nil, errInboxNotFound()
 	}
 	return inbox, nil
 }
 
-// authorizeInbox is the access rule for the flat /inboxes routes: the caller
-// must own the inbox and, for an API key, the inbox must live on the key's
-// team.
-func (s *InboxService) authorizeInbox(ctx context.Context, inbox *domain.Inbox, userID uuid.UUID) error {
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your inbox")
-	}
-	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID)
+func (s *InboxService) GetInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+	return s.accessibleInbox(ctx, id, userID)
 }
 
 func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID uuid.UUID, status string, page, perPage int) ([]domain.Inbox, int, error) {
@@ -228,11 +317,8 @@ func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID 
 }
 
 func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, extension string) (*domain.Inbox, error) {
-	inbox, err := s.inboxRepo.GetByID(ctx, id)
+	inbox, err := s.accessibleInbox(ctx, id, userID)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
 		return nil, err
 	}
 
@@ -249,6 +335,9 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 			return nil, fmt.Errorf("invalid extension format")
 		}
 	}
+	if ext <= 0 {
+		return nil, fmt.Errorf("extension must be a positive duration")
+	}
 
 	newExpiry := time.Now().Add(ext)
 	maxTTL := resolver.ResolveMaxInboxTTL(ctx, inbox.DomainAssignmentID)
@@ -257,7 +346,16 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 		return nil, fmt.Errorf("extension would exceed max TTL (%s)", maxTTL)
 	}
 
-	if err := s.inboxRepo.ExtendTTL(ctx, id, newExpiry); err != nil {
+	// The inbox and its stored emails move together, or the emails would
+	// still be purged at the old deadline.
+	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
+		inboxTx := s.inboxRepo.WithTx(tx)
+		if err := inboxTx.ExtendTTL(ctx, id, newExpiry); err != nil {
+			return err
+		}
+		return inboxTx.ExtendEmailsTTL(ctx, id, newExpiry)
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -319,11 +417,8 @@ func (s *InboxService) resolveRenewalDuration(ctx context.Context, inbox *domain
 }
 
 func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) error {
-	inbox, err := s.inboxRepo.GetByID(ctx, id)
+	inbox, err := s.accessibleInbox(ctx, id, userID)
 	if err != nil {
-		return err
-	}
-	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
 		return err
 	}
 
@@ -354,10 +449,16 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 func (s *InboxService) CreateInboxByAssignment(ctx context.Context, assignmentID, userID uuid.UUID, input domain.CreateInboxInput) (*domain.Inbox, error) {
 	assignment, err := s.assignmentRepo.GetByID(ctx, assignmentID)
 	if err != nil {
-		return nil, fmt.Errorf("domain assignment not found")
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("domain assignment not found")
+		}
+		return nil, err
 	}
 	if _, err := s.teamRepo.GetMembership(ctx, userID, assignment.TeamID); err != nil {
-		return nil, fmt.Errorf("domain assignment not found")
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("domain assignment not found")
+		}
+		return nil, err
 	}
 	// An API key may only create inboxes on its own team's assignments. The
 	// creator's membership of another team does not extend to the key.

@@ -33,10 +33,8 @@ func (s *WebhookService) Create(ctx context.Context, teamID, userID uuid.UUID, i
 	if err := validateWebhookURL(input.URL); err != nil {
 		return nil, err
 	}
-	for _, e := range input.Events {
-		if !validEvents[e] {
-			return nil, fmt.Errorf("invalid event: %s", e)
-		}
+	if err := validateWebhookEvents(input.Events); err != nil {
+		return nil, err
 	}
 
 	b := make([]byte, 32)
@@ -78,7 +76,7 @@ func (s *WebhookService) GetByID(ctx context.Context, teamID, id uuid.UUID) (*do
 		return nil, err
 	}
 	if w.TeamID != teamID {
-		return nil, fmt.Errorf("webhook not found")
+		return nil, notFound("webhook not found")
 	}
 	w.Secret = ""
 	return w, nil
@@ -90,7 +88,7 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 		return nil, err
 	}
 	if w.TeamID != teamID {
-		return nil, fmt.Errorf("webhook not found")
+		return nil, notFound("webhook not found")
 	}
 	if input.URL != nil {
 		if err := validateWebhookURL(*input.URL); err != nil {
@@ -99,6 +97,11 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 		w.URL = *input.URL
 	}
 	if input.Events != nil {
+		// Same rule as Create: an unknown event used to be stored verbatim and
+		// silently never fire.
+		if err := validateWebhookEvents(input.Events); err != nil {
+			return nil, err
+		}
 		w.Events = input.Events
 	}
 	if input.Active != nil {
@@ -114,10 +117,13 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 func (s *WebhookService) Delete(ctx context.Context, teamID, id uuid.UUID) error {
 	w, err := s.webhookRepo.GetByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return notFound("webhook not found")
+		}
 		return err
 	}
 	if w.TeamID != teamID {
-		return fmt.Errorf("webhook not found")
+		return notFound("webhook not found")
 	}
 	return s.webhookRepo.Delete(ctx, id)
 }
@@ -128,7 +134,7 @@ func (s *WebhookService) ListDeliveryLogs(ctx context.Context, teamID, webhookID
 		return nil, 0, err
 	}
 	if w.TeamID != teamID {
-		return nil, 0, fmt.Errorf("webhook not found")
+		return nil, 0, notFound("webhook not found")
 	}
 	if page < 1 {
 		page = 1
@@ -139,8 +145,30 @@ func (s *WebhookService) ListDeliveryLogs(ctx context.Context, teamID, webhookID
 	return s.webhookRepo.ListDeliveryLogs(ctx, webhookID, page, perPage)
 }
 
-func (s *WebhookService) GetWebhookStats(ctx context.Context, webhookID uuid.UUID) (*domain.WebhookStats, error) {
+// GetWebhookStats returns delivery statistics for a webhook of the given team.
+// The webhook is bound to the team (as in ListDeliveryLogs) so a team member
+// cannot read another team's — or another org's — webhook stats by id.
+func (s *WebhookService) GetWebhookStats(ctx context.Context, teamID, webhookID uuid.UUID) (*domain.WebhookStats, error) {
+	w, err := s.webhookRepo.GetByID(ctx, webhookID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("webhook not found")
+		}
+		return nil, err
+	}
+	if w.TeamID != teamID {
+		return nil, notFound("webhook not found")
+	}
 	return s.webhookRepo.GetWebhookStats(ctx, webhookID)
+}
+
+func validateWebhookEvents(events []string) error {
+	for _, e := range events {
+		if !validEvents[e] {
+			return fmt.Errorf("invalid event: %s", e)
+		}
+	}
+	return nil
 }
 
 // validateWebhookURL checks that a webhook URL is syntactically valid and

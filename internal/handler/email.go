@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -43,11 +42,7 @@ func (h *EmailHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 		}
 		emails, total, err := h.svc.Search(r.Context(), inboxID, uc.UserID, q, page, perPage)
 		if err != nil {
-			if strings.Contains(err.Error(), "forbidden") {
-				writeError(w, http.StatusForbidden, err.Error())
-			} else {
-				writeError(w, http.StatusInternalServerError, "internal server error")
-			}
+			writeServiceError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, paginatedResponse(emails, total, page, perPage))
@@ -56,11 +51,7 @@ func (h *EmailHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 
 	emails, total, err := h.svc.ListByInbox(r.Context(), inboxID, uc.UserID, page, perPage)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "internal server error")
-		}
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(emails, total, page, perPage))
@@ -79,11 +70,7 @@ func (h *EmailHandler) GetEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	email, err := h.svc.GetEmail(r.Context(), id, uc.UserID)
 	if err != nil {
-		if err.Error() == "forbidden: not your email" {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		writeError(w, http.StatusNotFound, "email not found")
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, email)
@@ -102,11 +89,7 @@ func (h *EmailHandler) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := h.svc.MarkAllRead(r.Context(), inboxID, uc.UserID)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "internal server error")
-		}
+		writeServiceError(w, err)
 		return
 	}
 
@@ -144,11 +127,7 @@ func (h *EmailHandler) MarkReadUnread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.MarkReadUnread(r.Context(), id, uc.UserID, body.IsRead); err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "internal server error")
-		}
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "updated"})
@@ -169,20 +148,12 @@ func (h *EmailHandler) DeleteEmail(w http.ResponseWriter, r *http.Request) {
 	// Fetch email before delete for audit
 	email, err := h.svc.GetEmail(r.Context(), id, uc.UserID)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusNotFound, "email not found")
-		}
+		writeServiceError(w, err)
 		return
 	}
 
 	if err := h.svc.DeleteEmail(r.Context(), id, uc.UserID); err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
-			writeError(w, http.StatusForbidden, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to delete email")
-		}
+		writeServiceError(w, err)
 		return
 	}
 
@@ -215,11 +186,7 @@ func (h *EmailHandler) DownloadAttachment(w http.ResponseWriter, r *http.Request
 	}
 	url, err := h.attachmentSvc.GetDownloadURL(r.Context(), attachmentID, uc.UserID)
 	if err != nil {
-		if err.Error() == "forbidden: not your attachment" {
-			writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		writeError(w, http.StatusNotFound, "attachment not found")
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})

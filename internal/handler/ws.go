@@ -30,9 +30,11 @@ const (
 	wsMaxMessageSize = 512
 )
 
-// InboxGetter is the minimal interface for verifying inbox ownership.
+// InboxGetter is the minimal interface for verifying inbox access: it returns
+// the inbox only when the user created it and is still a member of the team
+// holding its domain assignment.
 type InboxGetter interface {
-	GetByID(ctx context.Context, id uuid.UUID) (*domain.Inbox, error)
+	GetAccessibleByID(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error)
 }
 
 type WSHandler struct {
@@ -69,7 +71,8 @@ func (h *WSHandler) checkOrigin(r *http.Request) bool {
 }
 
 // InboxWS upgrades the connection to WebSocket and streams real-time email
-// notifications for the given inbox. Only the inbox creator can connect.
+// notifications for the given inbox. Only the inbox creator, while still a
+// member of the inbox's team, can connect.
 func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
@@ -83,14 +86,11 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify inbox exists and the user owns it
-	inbox, err := h.inboxGetter.GetByID(r.Context(), inboxID)
+	// Verify the inbox exists and the user may still access it. Unknown and
+	// inaccessible inboxes look the same (404).
+	inbox, err := h.inboxGetter.GetAccessibleByID(r.Context(), inboxID, uc.UserID)
 	if err != nil {
 		http.Error(w, `{"error":"inbox not found"}`, http.StatusNotFound)
-		return
-	}
-	if inbox.CreatedBy != uc.UserID {
-		http.Error(w, `{"error":"forbidden: not your inbox"}`, http.StatusForbidden)
 		return
 	}
 	// An API key (sending its Authorization header on the upgrade) may only

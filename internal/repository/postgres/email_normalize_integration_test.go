@@ -11,7 +11,7 @@ import (
 )
 
 // Addresses are stored and looked up in canonical form, and the
-// case-insensitive unique index (migration 000059) rejects a second account
+// case-insensitive unique index (migration 000054) rejects a second account
 // for the same address in different case.
 func TestIntegration_UserEmailNormalized(t *testing.T) {
 	pool := testPool(t)

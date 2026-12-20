@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -383,4 +384,52 @@ func (r *DomainRepo) scanRow(rows pgx.Rows) (*domain.Domain, error) {
 	}
 	_ = json.Unmarshal(settings, &d.Settings)
 	return &d, nil
+}
+
+// releasableUnverifiedWhere matches domains whose ownership was never proven
+// (TXT unverified), that were added before the cutoff ($n), and that hold no
+// assignments or inboxes — i.e. a name claim that blocks everyone else but
+// was never used.
+const releasableUnverifiedWhere = `NOT d.txt_verified
+	   AND d.created_at < $%d
+	   AND NOT EXISTS (SELECT 1 FROM domain_assignments da WHERE da.domain_id = d.id)
+	   AND NOT EXISTS (SELECT 1 FROM inboxes i WHERE i.domain_id = d.id)`
+
+// ReleaseIfStaleUnverified deletes the domain if it is releasable (see
+// releasableUnverifiedWhere) as of cutoff, and reports whether it did.
+func (r *DomainRepo) ReleaseIfStaleUnverified(ctx context.Context, domainID uuid.UUID, cutoff time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`DELETE FROM domains d WHERE d.id = $1 AND `+fmt.Sprintf(releasableUnverifiedWhere, 2), domainID, cutoff)
+	if err != nil {
+		return false, fmt.Errorf("release stale domain: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ReleasedDomain describes a domain removed by ReleaseStaleUnverified.
+type ReleasedDomain struct {
+	ID         uuid.UUID
+	OrgID      uuid.UUID
+	DomainName string
+}
+
+// ReleaseStaleUnverified deletes every releasable domain added before cutoff
+// and returns what it removed.
+func (r *DomainRepo) ReleaseStaleUnverified(ctx context.Context, cutoff time.Time) ([]ReleasedDomain, error) {
+	rows, err := r.db.Query(ctx,
+		`DELETE FROM domains d WHERE `+fmt.Sprintf(releasableUnverifiedWhere, 1)+`
+		 RETURNING d.id, d.org_id, d.domain_name`, cutoff)
+	if err != nil {
+		return nil, fmt.Errorf("release stale domains: %w", err)
+	}
+	defer rows.Close()
+	var out []ReleasedDomain
+	for rows.Next() {
+		var d ReleasedDomain
+		if err := rows.Scan(&d.ID, &d.OrgID, &d.DomainName); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

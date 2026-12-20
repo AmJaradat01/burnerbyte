@@ -15,6 +15,15 @@ import (
 // the config key to reload (e.g. "storage").
 const Channel = "burnerbyte:config:reload"
 
+// Reload keys carried on Channel.
+const (
+	// KeyStorage asks every process to reload the object-storage backend.
+	KeyStorage = "storage"
+	// KeyRBAC asks every API replica to reload its in-memory role/permission
+	// cache after a role is created, edited or deleted.
+	KeyRBAC = "rbac"
+)
+
 // Publish signals all subscribed processes to reload the given config key.
 func Publish(ctx context.Context, rdb *redis.Client, key string) error {
 	return rdb.Publish(ctx, Channel, key).Err()

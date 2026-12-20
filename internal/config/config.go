@@ -107,6 +107,9 @@ type DemoConfig struct {
 	AssignmentID string        `mapstructure:"assignment_id"`
 	UserID       string        `mapstructure:"user_id"`
 	TTL          time.Duration `mapstructure:"ttl"`
+	// MaxInboxes caps the demo user's active inboxes; creating one past the
+	// cap expires the oldest. The demo user is exempt from the per-user cap.
+	MaxInboxes int `mapstructure:"max_inboxes"`
 }
 
 type ServerConfig struct {
@@ -201,19 +204,19 @@ type CORSConfig struct {
 }
 
 type RateLimitConfig struct {
-	Enabled         bool     `mapstructure:"enabled"`
-	Authenticated   int      `mapstructure:"authenticated"`
-	Unauthenticated int      `mapstructure:"unauthenticated"`
-	Login           int      `mapstructure:"login"`
-	ForgotPassword  int      `mapstructure:"forgot_password"`
+	Enabled         bool `mapstructure:"enabled"`
+	Authenticated   int  `mapstructure:"authenticated"`
+	Unauthenticated int  `mapstructure:"unauthenticated"`
+	Login           int  `mapstructure:"login"`
+	ForgotPassword  int  `mapstructure:"forgot_password"`
 	// Per-endpoint-class budgets for the public auth routes, each counted in
 	// its own bucket so one class can't exhaust another (refreshing on every
 	// page load used to eat the login budget).
-	Register int `mapstructure:"register"` // per IP per hour
-	Session  int `mapstructure:"session"`  // refresh + logout, per IP per minute
-	SSO      int `mapstructure:"sso"`      // SSO redirect/callback/exchange/link, per IP per minute
-	Token    int `mapstructure:"token"`    // email verification + password reset, per IP per minute
-	TrustedProxies  []string `mapstructure:"trusted_proxies"`
+	Register       int      `mapstructure:"register"` // per IP per hour
+	Session        int      `mapstructure:"session"`  // refresh + logout, per IP per minute
+	SSO            int      `mapstructure:"sso"`      // SSO redirect/callback/exchange/link, per IP per minute
+	Token          int      `mapstructure:"token"`    // email verification + password reset, per IP per minute
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 }
 
 type LockoutConfig struct {
@@ -317,6 +320,18 @@ type WorkersConfig struct {
 	WebhookRetryInterval time.Duration `mapstructure:"webhook_retry_interval"`
 	ReconcilerInterval   time.Duration `mapstructure:"reconciler_interval"`
 	AnalyticsInterval    time.Duration `mapstructure:"analytics_interval"`
+
+	// RetentionInterval is how often the retention job runs. Each of the
+	// durations below is a retention window; 0 disables that purge.
+	RetentionInterval time.Duration `mapstructure:"retention_interval"`
+	// AuditLogRetention: audit log rows older than this are deleted.
+	AuditLogRetention time.Duration `mapstructure:"audit_log_retention"`
+	// WebhookDeliveryRetention: webhook delivery logs older than this are deleted.
+	WebhookDeliveryRetention time.Duration `mapstructure:"webhook_delivery_retention"`
+	// UnverifiedDomainTTL: a domain whose ownership (TXT) was never verified,
+	// and which holds no assignments or inboxes, is released after this long
+	// so the name can be claimed by an organization that can prove ownership.
+	UnverifiedDomainTTL time.Duration `mapstructure:"unverified_domain_ttl"`
 }
 
 func Load() (*Config, error) {
@@ -506,6 +521,10 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.webhook_retry_interval", "1m")
 	v.SetDefault("workers.reconciler_interval", "1m")
 	v.SetDefault("workers.analytics_interval", "5m")
+	v.SetDefault("workers.retention_interval", "6h")
+	v.SetDefault("workers.audit_log_retention", "8760h")
+	v.SetDefault("workers.webhook_delivery_retention", "720h")
+	v.SetDefault("workers.unverified_domain_ttl", "168h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")
@@ -519,6 +538,7 @@ func Load() (*Config, error) {
 	v.BindEnv("demo.assignment_id", "DEMO_ASSIGNMENT_ID")
 	v.BindEnv("demo.user_id", "DEMO_USER_ID")
 	v.BindEnv("demo.ttl", "DEMO_TTL")
+	v.BindEnv("demo.max_inboxes", "DEMO_MAX_INBOXES")
 	v.BindEnv("server.port", "API_PORT")
 	v.BindEnv("server.base_url", "API_BASE_URL")
 	v.BindEnv("server.frontend_url", "FRONTEND_URL")

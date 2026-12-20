@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -115,20 +116,24 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, us
 }
 
 // checkOwnership returns nil only when userID owns the inbox the attachment's
-// email belongs to. This is the single authorization rule for attachment access.
+// email belongs to and is still a member of the team holding that inbox's
+// domain assignment. This is the single authorization rule for attachment
+// access; anything else is "attachment not found" so ids can't be probed.
 func (s *AttachmentService) checkOwnership(ctx context.Context, a *domain.Attachment, userID uuid.UUID) error {
 	email, err := s.emailRepo.GetByID(ctx, a.EmailID)
 	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return notFound("attachment not found")
+		}
 		return err
 	}
-	inbox, err := s.inboxRepo.GetByID(ctx, email.InboxID)
-	if err != nil {
+	if _, err := s.inboxRepo.GetAccessibleByID(ctx, email.InboxID, userID); err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return notFound("attachment not found")
+		}
 		return err
 	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your attachment")
-	}
-	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID)
+	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, email.InboxID)
 }
 
 // AuthorizeKeyAccess verifies that userID may read the file served at the given

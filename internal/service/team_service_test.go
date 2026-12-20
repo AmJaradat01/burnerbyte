@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func newTeamSvcWithDB(db *mockDBTX) *TeamService {
 	userRepo := postgres.NewUserRepo(db)
 	counterRepo := postgres.NewCounterRepo(db)
 	cfg := &config.Config{}
-	return NewTeamService(nil, teamRepo, orgRepo, userRepo, counterRepo, cfg)
+	return NewTeamService(db, teamRepo, orgRepo, userRepo, counterRepo, cfg)
 }
 
 // teamMembershipRow builds the 5-column row that TeamRepo.GetMembership scans:
@@ -87,6 +88,11 @@ func teamOrgRow(orgID uuid.UUID, maxTeams int) *mockRow {
 }
 
 // countRow returns a mockRow for COUNT(*) queries.
+// orgMembershipRow builds the 5-column row OrgRepo.GetMembership scans.
+func orgMembershipRow(userID, orgID uuid.UUID, role string) *mockRow {
+	return &mockRow{values: []any{uuid.New(), userID, orgID, role, time.Now()}}
+}
+
 func countRow(n int) *mockRow {
 	return &mockRow{values: []any{n}}
 }
@@ -234,6 +240,8 @@ func TestBulkAddMembers_MultipleValid(t *testing.T) {
 			case strings.Contains(sql, "FROM users WHERE email"):
 				email := args[0].(string)
 				return userRow(email)
+			case strings.Contains(sql, "FROM org_memberships WHERE user_id"):
+				return orgMembershipRow(args[0].(uuid.UUID), orgID, "member")
 			default:
 				return &mockRow{err: pgx.ErrNoRows}
 			}
@@ -271,13 +279,16 @@ func TestBulkAddMembers_AlreadyExistingSkipped(t *testing.T) {
 			case strings.Contains(sql, "FROM users WHERE email"):
 				email := args[0].(string)
 				return userRow(email)
+			case strings.Contains(sql, "FROM org_memberships WHERE user_id"):
+				return orgMembershipRow(args[0].(uuid.UUID), orgID, "member")
 			default:
 				return &mockRow{err: pgx.ErrNoRows}
 			}
 		},
 		execHandler: func(sql string, args ...any) (pgconn.CommandTag, error) {
 			if strings.Contains(sql, "INSERT INTO team_memberships") {
-				return pgconn.CommandTag{}, &pgconn.PgError{Code: "23505"}
+				// ON CONFLICT DO NOTHING: the row already exists.
+				return pgconn.NewCommandTag("INSERT 0 0"), nil
 			}
 			return pgconn.NewCommandTag("OK"), nil
 		},
@@ -335,8 +346,53 @@ func TestBulkAddMembers_UnresolvableEmailFailed(t *testing.T) {
 	if len(result.Failed) != 1 {
 		t.Fatalf("expected 1 failed, got %d", len(result.Failed))
 	}
-	if !strings.Contains(result.Failed[0].Reason, "not found") {
-		t.Fatalf("expected 'not found' reason, got: %s", result.Failed[0].Reason)
+	// Unknown emails get the same reason as non-members so the endpoint
+	// can't be used to probe which addresses have accounts.
+	if result.Failed[0].Reason != ErrNotOrgMember.Error() {
+		t.Fatalf("expected %q reason, got: %s", ErrNotOrgMember.Error(), result.Failed[0].Reason)
+	}
+}
+
+// A user who exists but is not in the team's org must not be added.
+func TestBulkAddMembers_NonOrgMemberFailed(t *testing.T) {
+	teamID := uuid.New()
+	orgID := uuid.New()
+	inserted := false
+
+	db := &mockDBTX{
+		queryRowHandler: func(sql string, args ...any) pgx.Row {
+			switch {
+			case strings.Contains(sql, "FROM teams WHERE id"):
+				return teamRow(teamID, orgID, false)
+			case strings.Contains(sql, "FROM users WHERE email"):
+				return userRow(args[0].(string))
+			default:
+				return &mockRow{err: pgx.ErrNoRows} // no org membership
+			}
+		},
+		execHandler: func(sql string, args ...any) (pgconn.CommandTag, error) {
+			if strings.Contains(sql, "INSERT INTO team_memberships") {
+				inserted = true
+			}
+			return pgconn.NewCommandTag("INSERT 0 1"), nil
+		},
+	}
+
+	svc := newTeamSvcWithDB(db)
+	result, err := svc.BulkAddMembers(context.Background(), teamID, buildAddMemberInputs([]struct{ email, role string }{
+		{"outsider@test.com", "member"},
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if inserted || result.AddedCount != 0 || len(result.Failed) != 1 || result.Failed[0].Reason != ErrNotOrgMember.Error() {
+		t.Fatalf("outsider added or wrong failure: inserted=%v result=%+v", inserted, result)
+	}
+	if err := svc.AddMember(context.Background(), teamID, domain.AddTeamMemberInput{Email: "outsider@test.com", Role: "member"}); !errors.Is(err, ErrNotOrgMember) {
+		t.Fatalf("AddMember outsider: %v", err)
+	}
+	if inserted {
+		t.Fatal("AddMember inserted an outsider")
 	}
 }
 

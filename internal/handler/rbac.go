@@ -2,13 +2,18 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 // RBAC is the shared role checker, set during initialization.
@@ -116,14 +121,49 @@ func checkOrgRankAbove(w http.ResponseWriter, r *http.Request, orgID, targetUser
 	return false
 }
 
-// checkTeamRankAbove returns true if the rank check fails (and writes the error response).
-// Used for self-protection on team role change operations.
-func checkTeamRankAbove(w http.ResponseWriter, r *http.Request, teamID, targetUserID uuid.UUID) bool {
+// checkCanGrantOrgRole returns true if the actor may not hand out newRole in
+// the org (and writes a 403). The new role must rank strictly below the actor's
+// own role; only owners grant owner; system admins are exempt.
+func checkCanGrantOrgRole(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, newRole string) bool {
 	if RBAC == nil {
 		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
 		return true
 	}
-	if err := RBAC.RequireTeamRankAbove(r, teamID, targetUserID); err != nil {
+	if err := RBAC.RequireCanGrantOrgRole(r, orgID, newRole); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return true
+	}
+	return false
+}
+
+// checkCanGrantTeamRole returns true (and writes 403) if the actor may not
+// grant newRole in teamID.
+func checkCanGrantTeamRole(w http.ResponseWriter, r *http.Request, orgID, teamID uuid.UUID, newRole string) bool {
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return true
+	}
+	if err := RBAC.RequireCanGrantTeamRole(r, orgID, teamID, newRole); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return true
+	}
+	return false
+}
+
+// checkTeamRankAbove returns true if the rank check fails (and writes the error response).
+// Used for self-protection on team role change and removal operations. Org
+// admins/owners holding org.teams.manage pass via their org rank even when they
+// are not members of the team.
+func checkTeamRankAbove(w http.ResponseWriter, r *http.Request, orgID, teamID, targetUserID uuid.UUID) bool {
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return true
+	}
+	if err := RBAC.RequireTeamRankAbove(r, orgID, teamID, targetUserID); err != nil {
+		if errors.Is(err, rbac.ErrNotTeamMember) {
+			writeError(w, http.StatusNotFound, "member not found")
+			return true
+		}
 		writeError(w, http.StatusForbidden, err.Error())
 		return true
 	}
@@ -144,22 +184,64 @@ func auditRecordEnhanced(r *http.Request, orgID uuid.UUID, action, resourceType 
 	}
 }
 
-// writeServiceError maps common service-layer error messages to appropriate HTTP status codes.
-// It checks for known error patterns (forbidden, not found, conflict) and falls back to 400
-// for validation-like errors. Use this instead of writeError(w, http.StatusBadRequest, err.Error()).
+// isInternalError reports whether err comes from the database driver or the
+// runtime rather than from a deliberate service-layer validation message. Those
+// carry SQL, constraint and column names, so they are logged server-side and
+// answered with a generic 500 instead of being echoed to the client.
+func isInternalError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return true
+	}
+	var connErr *pgconn.ConnectError
+	if errors.As(err, &connErr) {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, pgx.ErrTxClosed) || errors.Is(err, pgx.ErrTxCommitRollback)
+}
+
+// writeInternalError logs err and writes a generic 500.
+func writeInternalError(w http.ResponseWriter, err error) {
+	slog.Error("internal error", "error", err)
+	writeError(w, http.StatusInternalServerError, "internal server error")
+}
+
+// writeServiceError maps service-layer errors to HTTP status codes. Known
+// sentinels and message patterns (forbidden, not found, conflict) map to their
+// statuses; database/driver errors are logged and answered with a generic 500
+// so constraint names and SQL never reach the client; anything else is treated
+// as a validation message (400). Use this instead of
+// writeError(w, http.StatusBadRequest, err.Error()).
 func writeServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, postgres.ErrNotFound), errors.Is(err, pgx.ErrNoRows):
+		// Sentinel-wrapping errors carry only service-authored text.
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	case errors.Is(err, postgres.ErrConflict):
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	case isInternalError(err):
+		writeInternalError(w, err)
+		return
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "forbidden"):
 		writeError(w, http.StatusForbidden, msg)
 	case strings.Contains(msg, "not found"):
 		writeError(w, http.StatusNotFound, msg)
-	case strings.Contains(msg, "already taken") || strings.Contains(msg, "already exists") || strings.Contains(msg, "already assigned") || strings.Contains(msg, "already linked"):
+	case strings.Contains(msg, "already taken") || strings.Contains(msg, "already exists") || strings.Contains(msg, "already assigned") || strings.Contains(msg, "already linked") || strings.Contains(msg, "already a member") || strings.Contains(msg, "already registered"):
 		writeError(w, http.StatusConflict, msg)
 	case strings.Contains(msg, "cannot lock") || strings.Contains(msg, "cannot unlink") || strings.Contains(msg, "must re-authenticate") || strings.Contains(msg, "must set a password"):
 		writeError(w, http.StatusForbidden, msg)
 	case strings.Contains(msg, "locked to SSO") || strings.Contains(msg, "locked to password"):
 		writeError(w, http.StatusForbidden, msg)
+	case strings.Contains(msg, "cannot grant") || strings.Contains(msg, "only an owner") || strings.Contains(msg, "same or higher rank"):
+		writeError(w, http.StatusForbidden, msg)
+	case strings.Contains(msg, "limit reached"):
+		writeError(w, http.StatusConflict, msg)
 	default:
 		writeError(w, http.StatusBadRequest, msg)
 	}

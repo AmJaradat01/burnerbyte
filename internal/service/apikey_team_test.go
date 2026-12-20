@@ -41,6 +41,16 @@ func newAPIKeyTeamFixture() *apiKeyTeamFixture {
 					f.emailID, f.inboxID, nil, "from@a.com", "to@b.com", nil, nil, nil,
 					false, any(nil), int64(10), float32(0), true, now, now,
 				}}
+			case strings.Contains(sql, "JOIN team_memberships tm ON tm.team_id = da.team_id"):
+				// InboxRepo.GetAccessibleByID: only the owner, still a member
+				// of the inbox's team, sees the row.
+				if len(args) < 2 || args[1] != f.owner {
+					return &mockRow{err: pgx.ErrNoRows}
+				}
+				return &mockRow{values: []any{
+					f.inboxID, f.assignmentID, uuid.New(), f.owner, "addr", "addr@b.com",
+					true, now.Add(time.Hour), now, (*string)(nil), "b.com", uuid.New(), f.inboxTeam,
+				}}
 			case strings.Contains(sql, "inboxes i JOIN domains"):
 				return &mockRow{values: []any{
 					f.inboxID, f.assignmentID, uuid.New(), f.owner, "addr", "addr@b.com",
@@ -75,7 +85,7 @@ func sessionCtx(owner uuid.UUID) context.Context {
 
 func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 	f := newAPIKeyTeamFixture()
-	inboxSvc := NewInboxService(postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
+	inboxSvc := NewInboxService(nil, postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
 	emailSvc := NewEmailService(postgres.NewEmailRepo(f.db), postgres.NewInboxRepo(f.db), nil, nil)
 
 	ownTeam := keyCtx(f.owner, f.inboxTeam)
@@ -113,15 +123,17 @@ func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 	}
 	for name, call := range checks {
 		err := call(otherTeam)
-		if err == nil || !strings.Contains(err.Error(), "forbidden") {
-			t.Errorf("%s: key for another team must be refused with forbidden, got %v", name, err)
+		// Inaccessible inboxes and emails are indistinguishable from missing
+		// ones, so a key for another team gets "not found", never the data.
+		if err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("%s: key for another team must be refused as not found, got %v", name, err)
 		}
 	}
 }
 
 func TestAPIKeyTeamBinding_CreateAndList(t *testing.T) {
 	f := newAPIKeyTeamFixture()
-	inboxSvc := NewInboxService(postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
+	inboxSvc := NewInboxService(nil, postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
 
 	// Creating an inbox on an assignment of a team other than the key's is
 	// refused even though the creator is a member of that team.
