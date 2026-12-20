@@ -218,7 +218,8 @@ func main() {
 	}
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
-	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries)
+	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
 	roleAdapter := &roleRepoAdapter{repo: roleRepo}

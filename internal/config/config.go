@@ -229,20 +229,23 @@ type PasswordConfig struct {
 }
 
 type DefaultsConfig struct {
-	AttachmentsEnabled   bool          `mapstructure:"attachments_enabled"`
-	AllowRegistration    bool          `mapstructure:"allow_registration"`
-	DefaultInboxTTL      time.Duration `mapstructure:"default_inbox_ttl"`
-	MaxInboxTTL          time.Duration `mapstructure:"max_inbox_ttl"`
-	MaxAttachmentSizeMB  int           `mapstructure:"max_attachment_size_mb"`
-	MaxDomains           int           `mapstructure:"max_domains"`
-	MaxTeams             int           `mapstructure:"max_teams"`
-	MaxInboxesPerDomain  int           `mapstructure:"max_inboxes_per_domain"`
-	EnforceSSO           bool          `mapstructure:"enforce_sso"`
-	PasswordResetTTL     time.Duration `mapstructure:"password_reset_ttl"`
-	InviteExpiryTTL      time.Duration `mapstructure:"invite_expiry_ttl"`
-	PresignedURLTTL      time.Duration `mapstructure:"presigned_url_ttl"`
-	WebhookTimeout       time.Duration `mapstructure:"webhook_timeout"`
-	WebhookMaxRetries    int           `mapstructure:"webhook_max_retries"`
+	AttachmentsEnabled  bool          `mapstructure:"attachments_enabled"`
+	AllowRegistration   bool          `mapstructure:"allow_registration"`
+	DefaultInboxTTL     time.Duration `mapstructure:"default_inbox_ttl"`
+	MaxInboxTTL         time.Duration `mapstructure:"max_inbox_ttl"`
+	MaxAttachmentSizeMB int           `mapstructure:"max_attachment_size_mb"`
+	MaxDomains          int           `mapstructure:"max_domains"`
+	MaxTeams            int           `mapstructure:"max_teams"`
+	MaxInboxesPerDomain int           `mapstructure:"max_inboxes_per_domain"`
+	EnforceSSO          bool          `mapstructure:"enforce_sso"`
+	PasswordResetTTL    time.Duration `mapstructure:"password_reset_ttl"`
+	InviteExpiryTTL     time.Duration `mapstructure:"invite_expiry_ttl"`
+	PresignedURLTTL     time.Duration `mapstructure:"presigned_url_ttl"`
+	WebhookTimeout      time.Duration `mapstructure:"webhook_timeout"`
+	WebhookMaxRetries   int           `mapstructure:"webhook_max_retries"`
+	// WebhookDisableAfter deactivates a webhook after this many consecutive
+	// deliveries that exhausted every retry (0 = never auto-disable).
+	WebhookDisableAfter  int           `mapstructure:"webhook_disable_after"`
 	AnalyticsCacheTTL    time.Duration `mapstructure:"analytics_cache_ttl"`
 	AnalyticsDefaultDays int           `mapstructure:"analytics_default_days"`
 	Timezone             string        `mapstructure:"timezone"`
@@ -474,6 +477,7 @@ func Load() (*Config, error) {
 	// registering them changes no behaviour — it only makes the documented
 	// BB_DEFAULTS_* overrides take effect at all.
 	v.SetDefault("defaults.webhook_max_retries", 3)
+	v.SetDefault("defaults.webhook_disable_after", 20)
 	v.SetDefault("defaults.analytics_default_days", 30)
 	v.SetDefault("defaults.timezone", "UTC")
 	v.SetDefault("defaults.date_format", "YYYY-MM-DD")

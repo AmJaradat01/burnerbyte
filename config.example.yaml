@@ -133,6 +133,9 @@ defaults:
   webhook_timeout: 10s
   analytics_cache_ttl: 2h
   webhook_max_retries: 3
+  # Deactivate a webhook after this many consecutive failed deliveries (each
+  # delivery = 1 attempt + webhook_max_retries retries). 0 = never.
+  webhook_disable_after: 20
   analytics_default_days: 30
   timezone: UTC
   date_format: YYYY-MM-DD

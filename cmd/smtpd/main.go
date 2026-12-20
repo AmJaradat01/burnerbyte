@@ -113,7 +113,8 @@ func main() {
 	// SMTP components
 	publisher := realtime.NewPublisher(rdb)
 	router := smtp.NewRouter(domainRepo, inboxRepoRedis, inboxRepoPG)
-	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries)
+	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
 	auditRepo := postgres.NewAuditRepo(pool)
 	auditSvc := service.NewAuditService(auditRepo)
 	auditRec := audit.NewRecorder(auditSvc)

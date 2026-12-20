@@ -17,8 +17,14 @@ type Webhook struct {
 	LastStatus    *int       `json:"last_status,omitempty"`
 	LastAttemptAt *time.Time `json:"last_attempt_at,omitempty"`
 	FailureCount  int        `json:"failure_count"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// ConsecutiveFailures counts deliveries that exhausted their retries
+	// since the last success; the dispatcher disables the webhook when it
+	// reaches the configured threshold and records why in DisabledReason.
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	DisabledReason      *string    `json:"disabled_reason,omitempty"`
+	DisabledAt          *time.Time `json:"disabled_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
 type CreateWebhookInput struct {
