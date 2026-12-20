@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -200,10 +201,20 @@ func (s *InboxService) GetInbox(ctx context.Context, id, userID uuid.UUID) (*dom
 	if err != nil {
 		return nil, err
 	}
-	if inbox.CreatedBy != userID {
-		return nil, fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
+		return nil, err
 	}
 	return inbox, nil
+}
+
+// authorizeInbox is the access rule for the flat /inboxes routes: the caller
+// must own the inbox and, for an API key, the inbox must live on the key's
+// team.
+func (s *InboxService) authorizeInbox(ctx context.Context, inbox *domain.Inbox, userID uuid.UUID) error {
+	if inbox.CreatedBy != userID {
+		return fmt.Errorf("forbidden: not your inbox")
+	}
+	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID)
 }
 
 func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID uuid.UUID, status string, page, perPage int) ([]domain.Inbox, int, error) {
@@ -221,8 +232,8 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 	if err != nil {
 		return nil, err
 	}
-	if inbox.CreatedBy != userID {
-		return nil, fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
+		return nil, err
 	}
 
 	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.cfg.RuntimeDefaults())
@@ -312,8 +323,8 @@ func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) er
 	if err != nil {
 		return err
 	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID); err != nil {
+		return err
 	}
 
 	if err := s.inboxRepo.Delete(ctx, id); err != nil {
@@ -333,6 +344,10 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 	if perPage < 1 || perPage > 100 {
 		perPage = 20
 	}
+	// An API key only sees the inboxes on its own team's domains.
+	if teamID, isKey := auth.APIKeyTeam(ctx); isKey {
+		return s.inboxRepo.ListByUserInTeamWithStatus(ctx, userID, teamID, status, search, page, perPage)
+	}
 	return s.inboxRepo.ListByUserWithStatus(ctx, userID, status, search, page, perPage)
 }
 
@@ -342,6 +357,11 @@ func (s *InboxService) CreateInboxByAssignment(ctx context.Context, assignmentID
 		return nil, fmt.Errorf("domain assignment not found")
 	}
 	if _, err := s.teamRepo.GetMembership(ctx, userID, assignment.TeamID); err != nil {
+		return nil, fmt.Errorf("domain assignment not found")
+	}
+	// An API key may only create inboxes on its own team's assignments. The
+	// creator's membership of another team does not extend to the key.
+	if teamID, isKey := auth.APIKeyTeam(ctx); isKey && teamID != assignment.TeamID {
 		return nil, fmt.Errorf("domain assignment not found")
 	}
 	return s.CreateInbox(ctx, assignment.TeamID, assignment.DomainID, userID, input)

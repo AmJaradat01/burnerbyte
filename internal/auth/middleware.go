@@ -22,12 +22,51 @@ type contextKey string
 
 const UserContextKey contextKey = "user"
 
+// How a request authenticated. Stored on the UserContext so authorization code
+// can tell an interactive session from an API key or a WebSocket ticket.
+const (
+	AuthMethodJWT      = "jwt"
+	AuthMethodAPIKey   = "api_key"
+	AuthMethodWSTicket = "ws_ticket"
+)
+
 type UserContext struct {
 	UserID        uuid.UUID
 	Email         string
 	DisplayName   string
 	IsSystemAdmin bool
 	APIKeyScopes  []string // non-nil only for API key auth
+
+	// AuthMethod is one of the AuthMethod* constants.
+	AuthMethod string
+	// SessionID is the refresh-token session behind a JWT (or the JWT that
+	// bought a WebSocket ticket). uuid.Nil when unknown.
+	SessionID uuid.UUID
+	// TokenIssuedAt is when the presented access token was minted.
+	TokenIssuedAt time.Time
+	// APIKeyID and APIKeyTeamID identify the key for API-key auth. A key is
+	// issued for one team and acts only within it: team routes for any other
+	// team, and inboxes on any other team's domains, are refused.
+	APIKeyID     uuid.UUID
+	APIKeyTeamID uuid.UUID
+}
+
+// IsAPIKey reports whether the request authenticated with an API key.
+func (uc *UserContext) IsAPIKey() bool {
+	if uc == nil {
+		return false
+	}
+	return uc.AuthMethod == AuthMethodAPIKey || uc.APIKeyScopes != nil
+}
+
+// APIKeyTeam returns the team an API-key request is bound to. ok is false for
+// every other kind of authentication.
+func APIKeyTeam(ctx context.Context) (teamID uuid.UUID, ok bool) {
+	uc := GetUser(ctx)
+	if !uc.IsAPIKey() {
+		return uuid.Nil, false
+	}
+	return uc.APIKeyTeamID, true
 }
 
 // APIKeyRepo is the minimal interface for API key validation.
@@ -46,52 +85,29 @@ type SessionRevocationChecker interface {
 	RevokedAt(ctx context.Context, userID uuid.UUID) int64
 }
 
-// TicketResolver resolves a one-time WebSocket ticket to a user ID.
-// Returns the user ID and true if valid, or uuid.Nil and false if not found/expired.
-type TicketResolver interface {
-	Resolve(ctx context.Context, ticket string) (uuid.UUID, bool)
-}
-
 // AllowTokenQueryParam mirrors config.Security.AllowTokenQueryParam. A token
 // in a URL is captured by reverse-proxy access logs and browser history, so
 // the "?token=" fallback is off unless an operator turns it back on for a
-// non-browser client. Browsers use the one-time ?ticket= flow.
+// non-browser client. Browsers use the one-time ?ticket= flow on /ws/* routes.
 var AllowTokenQueryParam = false
 
-func Middleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, revocationCache SessionRevocationChecker, ticketResolver ...TicketResolver) func(http.Handler) http.Handler {
-	var resolver TicketResolver
-	if len(ticketResolver) > 0 {
-		resolver = ticketResolver[0]
-	}
+// authError is a rejection decided by one of the authenticators.
+type authError struct {
+	status int
+	msg    string
+}
 
+// Middleware authenticates a request from its Authorization header: either a
+// bb_-prefixed API key or a JWT access token. WebSocket tickets are NOT
+// accepted here — only WSMiddleware, mounted on the /ws/* upgrade routes,
+// redeems them.
+func Middleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, revocationCache SessionRevocationChecker) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// WebSocket ticket auth — short-lived, one-time use
-			if ticket := r.URL.Query().Get("ticket"); ticket != "" && resolver != nil {
-				userID, ok := resolver.Resolve(r.Context(), ticket)
-				if !ok {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired ticket"})
-					return
-				}
-				user, err := userRepo.GetByID(r.Context(), userID)
-				if err != nil {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "user not found"})
-					return
-				}
-				ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
-					UserID:        user.ID,
-					Email:         user.Email,
-					DisplayName:   user.DisplayName,
-					IsSystemAdmin: user.IsSystemAdmin,
-				})
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-
 			header := r.Header.Get("Authorization")
 			// WebSocket connections can't set headers. The supported answer is
-			// the one-time ticket handled above; this raw-token fallback is
-			// opt-in because the value ends up in URLs.
+			// the one-time ticket handled by WSMiddleware; this raw-token
+			// fallback is opt-in because the value ends up in URLs.
 			if header == "" && AllowTokenQueryParam {
 				if t := r.URL.Query().Get("token"); t != "" {
 					header = "Bearer " + t
@@ -110,112 +126,212 @@ func Middleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, revo
 
 			token := parts[1]
 
-			// API key auth: tokens starting with "bb_"
+			var uc *UserContext
+			var aerr *authError
 			if strings.HasPrefix(token, "bb_") && apikeyRepo != nil {
-				hash := sha256.Sum256([]byte(token))
-				keyHash := hex.EncodeToString(hash[:])
-				key, err := apikeyRepo.GetByHash(r.Context(), keyHash)
-				if err != nil {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid API key"})
-					return
-				}
-				if key.ExpiresAt != nil && time.Now().After(*key.ExpiresAt) {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "API key expired"})
-					return
-				}
-				if key.RevokedAt != nil {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "API key revoked"})
-					return
-				}
-				if !key.IsActive {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "API key disabled"})
-					return
-				}
-
-				// IP allowlist enforcement. The resolved client IP, not
-				// r.RemoteAddr: a caller must not be able to satisfy its own
-				// allowlist by naming an address in a forwarded header.
-				remoteIP := clientip.From(r)
-				if len(key.AllowedIPs) > 0 {
-					if !ipAllowed(remoteIP, key.AllowedIPs) {
-						writeJSON(w, http.StatusForbidden, map[string]string{"error": "IP not allowed for this API key"})
-						return
-					}
-				}
-
-				if err := apikeyRepo.UpdateLastUsedWithTracking(r.Context(), key.ID, remoteIP); err != nil {
-					slog.Error("failed to update API key tracking", "error", err, "key_id", key.ID)
-				}
-
-				// Resolve the key creator as the user context
-				user, err := userRepo.GetByID(r.Context(), key.CreatedBy)
-				if err != nil {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "API key user not found"})
-					return
-				}
-				ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
-					UserID:        user.ID,
-					Email:         user.Email,
-					DisplayName:   user.DisplayName,
-					IsSystemAdmin: false, // API keys never grant system admin
-					APIKeyScopes:  key.Scopes,
-				})
-				next.ServeHTTP(w, r.WithContext(ctx))
+				uc, aerr = authenticateAPIKey(r, token, userRepo, apikeyRepo)
+			} else {
+				uc, aerr = authenticateJWT(r, token, tm, userRepo, revocationCache)
+			}
+			if aerr != nil {
+				writeJSON(w, aerr.status, map[string]string{"error": aerr.msg})
 				return
 			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), UserContextKey, uc)))
+		})
+	}
+}
 
-			// JWT auth
-			claims, err := tm.ValidateAccessToken(token)
-			if err != nil {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired token"})
+func authenticateAPIKey(r *http.Request, token string, userRepo UserRepo, apikeyRepo APIKeyRepo) (*UserContext, *authError) {
+	hash := sha256.Sum256([]byte(token))
+	keyHash := hex.EncodeToString(hash[:])
+	key, err := apikeyRepo.GetByHash(r.Context(), keyHash)
+	if err != nil {
+		return nil, &authError{http.StatusUnauthorized, "invalid API key"}
+	}
+	if key.ExpiresAt != nil && time.Now().After(*key.ExpiresAt) {
+		return nil, &authError{http.StatusUnauthorized, "API key expired"}
+	}
+	if key.RevokedAt != nil {
+		return nil, &authError{http.StatusUnauthorized, "API key revoked"}
+	}
+	if !key.IsActive {
+		return nil, &authError{http.StatusUnauthorized, "API key disabled"}
+	}
+	// A key is meaningless without a team and at least one scope. Handlers
+	// historically tested "len(APIKeyScopes) > 0" to recognise key auth, so
+	// a scope-less key would have been treated like an unrestricted session;
+	// refuse it outright instead.
+	if key.TeamID == uuid.Nil || len(key.Scopes) == 0 {
+		return nil, &authError{http.StatusUnauthorized, "API key has no team or scopes"}
+	}
+
+	// IP allowlist enforcement. The resolved client IP, not r.RemoteAddr: a
+	// caller must not be able to satisfy its own allowlist by naming an
+	// address in a forwarded header.
+	remoteIP := clientip.From(r)
+	if len(key.AllowedIPs) > 0 && !ipAllowed(remoteIP, key.AllowedIPs) {
+		return nil, &authError{http.StatusForbidden, "IP not allowed for this API key"}
+	}
+
+	if err := apikeyRepo.UpdateLastUsedWithTracking(r.Context(), key.ID, remoteIP); err != nil {
+		slog.Error("failed to update API key tracking", "error", err, "key_id", key.ID)
+	}
+
+	// Resolve the key creator as the user context. The key then acts with
+	// the intersection of its scopes and the creator's permissions, and only
+	// within the key's own team (APIKeyTeamID).
+	user, err := userRepo.GetByID(r.Context(), key.CreatedBy)
+	if err != nil {
+		return nil, &authError{http.StatusUnauthorized, "API key user not found"}
+	}
+	scopes := make([]string, len(key.Scopes))
+	copy(scopes, key.Scopes)
+	return &UserContext{
+		UserID:        user.ID,
+		Email:         user.Email,
+		DisplayName:   user.DisplayName,
+		IsSystemAdmin: false, // API keys never grant system admin
+		APIKeyScopes:  scopes,
+		AuthMethod:    AuthMethodAPIKey,
+		APIKeyID:      key.ID,
+		APIKeyTeamID:  key.TeamID,
+	}, nil
+}
+
+func authenticateJWT(r *http.Request, token string, tm *TokenManager, userRepo UserRepo, revocationCache SessionRevocationChecker) (*UserContext, *authError) {
+	claims, err := tm.ValidateAccessToken(token)
+	if err != nil {
+		return nil, &authError{http.StatusUnauthorized, "invalid or expired token"}
+	}
+
+	userID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return nil, &authError{http.StatusUnauthorized, "invalid token subject"}
+	}
+
+	// Check password_changed_at — reject tokens issued before password change
+	user, err := userRepo.GetByID(r.Context(), userID)
+	if err != nil {
+		slog.Error("auth middleware: failed to get user", "error", err, "user_id", userID)
+		return nil, &authError{http.StatusUnauthorized, "user not found"}
+	}
+
+	// Compared at the token's own precision (milliseconds when the iat_ms
+	// claim is present, otherwise whole seconds). Comparing a whole-second iat
+	// against a microsecond timestamp rejected the very token minted right
+	// after registering or changing a password.
+	if user.PasswordChangedAt != nil && claims.IssuedBefore(*user.PasswordChangedAt) {
+		return nil, &authError{http.StatusUnauthorized, "token invalidated by password change"}
+	}
+
+	// Check if sessions were revoked after this token was issued (session limit enforcement)
+	if revocationCache != nil && claims.IssuedAt != nil {
+		revokedAt := revocationCache.RevokedAt(r.Context(), userID)
+		if revokedAt > 0 && claims.IssuedAt.Unix() < revokedAt {
+			return nil, &authError{http.StatusUnauthorized, "session revoked"}
+		}
+	}
+
+	var issuedAt time.Time
+	switch {
+	case claims.IssuedAtMs > 0:
+		issuedAt = time.UnixMilli(claims.IssuedAtMs)
+	case claims.IssuedAt != nil:
+		issuedAt = claims.IssuedAt.Time
+	}
+
+	return &UserContext{
+		UserID:      userID,
+		Email:       claims.Email,
+		DisplayName: user.DisplayName,
+		// From the row, not from claims.IsSystemAdmin. The user is already
+		// loaded for the password_changed_at check, and trusting the claim
+		// meant a demoted admin kept system-admin until their access token
+		// expired — up to the full 15-minute TTL after the privilege was
+		// revoked.
+		IsSystemAdmin: user.IsSystemAdmin,
+		AuthMethod:    AuthMethodJWT,
+		SessionID:     claims.SessionUUID(),
+		TokenIssuedAt: issuedAt,
+	}, nil
+}
+
+// WSMiddleware authenticates WebSocket upgrade requests. A "?ticket=" value is
+// redeemed (single use) when present; otherwise the request falls through to
+// the ordinary header-based Middleware, which keeps API keys usable by
+// non-browser clients that can send headers — still bound to their scopes and
+// team. Mount it only on the /ws/* upgrade routes.
+func WSMiddleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, revocationCache SessionRevocationChecker, tickets TicketResolver) func(http.Handler) http.Handler {
+	base := Middleware(tm, userRepo, apikeyRepo, revocationCache)
+	return func(next http.Handler) http.Handler {
+		headerAuth := base(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ticket := r.URL.Query().Get("ticket")
+			if ticket == "" {
+				headerAuth.ServeHTTP(w, r)
 				return
 			}
-
-			userID, err := uuid.Parse(claims.Subject)
-			if err != nil {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid token subject"})
+			// A ticket stands in for a header the browser cannot set on an
+			// upgrade. Anything that is not an upgrade can send a header.
+			if !isWebSocketUpgrade(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "tickets are only accepted on WebSocket upgrade requests"})
 				return
 			}
-
-			// Check password_changed_at — reject tokens issued before password change
-			user, err := userRepo.GetByID(r.Context(), userID)
+			if tickets == nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired ticket"})
+				return
+			}
+			grant, err := tickets.Resolve(r.Context(), ticket)
 			if err != nil {
-				slog.Error("auth middleware: failed to get user", "error", err, "user_id", userID)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired ticket"})
+				return
+			}
+			if grant.Purpose != TicketPurposeWebSocket || grant.AuthMethod != AuthMethodJWT {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired ticket"})
+				return
+			}
+			user, err := userRepo.GetByID(r.Context(), grant.UserID)
+			if err != nil {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "user not found"})
 				return
 			}
-
-			if user.PasswordChangedAt != nil && claims.IssuedAt != nil {
-				if claims.IssuedAt.Before(*user.PasswordChangedAt) {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "token invalidated by password change"})
-					return
-				}
+			// A ticket cannot outlive the access token that bought it: the
+			// same password-change and revocation cut-offs apply.
+			if user.PasswordChangedAt != nil && grant.TokenIssuedAt.UnixMilli() < user.PasswordChangedAt.UnixMilli() {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "token invalidated by password change"})
+				return
 			}
-
-			// Check if sessions were revoked after this token was issued (session limit enforcement)
-			if revocationCache != nil && claims.IssuedAt != nil {
-				revokedAt := revocationCache.RevokedAt(r.Context(), userID)
-				if revokedAt > 0 && claims.IssuedAt.Unix() < revokedAt {
+			if revocationCache != nil {
+				if revokedAt := revocationCache.RevokedAt(r.Context(), user.ID); revokedAt > 0 && grant.TokenIssuedAt.Unix() < revokedAt {
 					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session revoked"})
 					return
 				}
 			}
-
 			ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
-				UserID:      userID,
-				Email:       claims.Email,
-				DisplayName: user.DisplayName,
-				// From the row, not from claims.IsSystemAdmin. The user is
-				// already loaded for the password_changed_at check, and
-				// trusting the claim meant a demoted admin kept system-admin
-				// until their access token expired — up to the full 15-minute
-				// TTL after the privilege was revoked.
+				UserID:        user.ID,
+				Email:         user.Email,
+				DisplayName:   user.DisplayName,
 				IsSystemAdmin: user.IsSystemAdmin,
+				AuthMethod:    AuthMethodWSTicket,
+				SessionID:     grant.SessionID,
+				TokenIssuedAt: grant.TokenIssuedAt,
 			})
-
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	for _, v := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(v), "upgrade") {
+			return true
+		}
+	}
+	return false
 }
 
 // extractIP extracts the IP address from a RemoteAddr string, stripping the port.
@@ -300,6 +416,8 @@ func OptionalAuth(tm *TokenManager, revocationCache ...SessionRevocationChecker)
 				UserID:        userID,
 				Email:         claims.Email,
 				IsSystemAdmin: claims.IsSystemAdmin,
+				AuthMethod:    AuthMethodJWT,
+				SessionID:     claims.SessionUUID(),
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -330,8 +448,8 @@ func HasScope(ctx context.Context, scope string) bool {
 	if uc == nil {
 		return false
 	}
-	if uc.APIKeyScopes == nil {
-		return true // JWT auth — no scope restrictions
+	if !uc.IsAPIKey() {
+		return true // session auth — no scope restrictions
 	}
 	for _, s := range uc.APIKeyScopes {
 		if s == scope {

@@ -342,7 +342,7 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, fmt.Errorf("email is required")
 	}
 	// Validate email format: net/mail for RFC compliance + stricter domain check
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	if _, err := mail.ParseAddress(input.Email); err != nil {
 		return nil, fmt.Errorf("invalid email format")
 	}
@@ -781,7 +781,7 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 	seen := make(map[string]bool)
 	var validEmails []string
 	for _, rawEmail := range input.Emails {
-		email := strings.ToLower(strings.TrimSpace(rawEmail))
+		email := domain.NormalizeEmail(rawEmail)
 		if email == "" {
 			continue // skip blank lines
 		}

@@ -30,6 +30,16 @@ func (h *DomainAssignmentHandler) ListMyDomains(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusInternalServerError, "failed to list domains")
 		return
 	}
+	// An API key sees only its own team's domains.
+	if uc.IsAPIKey() {
+		scoped := make([]domain.DomainAssignment, 0, len(assignments))
+		for _, a := range assignments {
+			if a.TeamID == uc.APIKeyTeamID {
+				scoped = append(scoped, a)
+			}
+		}
+		assignments = scoped
+	}
 	if assignments == nil {
 		assignments = []domain.DomainAssignment{}
 	}

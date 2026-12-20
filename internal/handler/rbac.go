@@ -46,7 +46,7 @@ func InitWebhookDispatch(d webhookDispatcher) { WebhookDispatch = d }
 // endpoints reject API keys outright.
 func denyByScope(w http.ResponseWriter, r *http.Request, permissionKey string) bool {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), permissionKey) {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), permissionKey) {
 		writeError(w, http.StatusForbidden, "API key is missing the required scope: "+permissionKey)
 		return true
 	}
@@ -58,7 +58,7 @@ func denyByScope(w http.ResponseWriter, r *http.Request, permissionKey string) b
 // so a leaked or narrowly-scoped key cannot reach them.
 func rejectAPIKey(w http.ResponseWriter, r *http.Request) bool {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 {
+	if uc.IsAPIKey() {
 		writeError(w, http.StatusForbidden, "this endpoint cannot be accessed with an API key")
 		return true
 	}
@@ -69,6 +69,11 @@ func rejectAPIKey(w http.ResponseWriter, r *http.Request) bool {
 func checkOrgPermission(w http.ResponseWriter, r *http.Request, orgID uuid.UUID, permissionKey string) bool {
 	if RBAC == nil {
 		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return true
+	}
+	// API keys are team-scoped credentials; no org-level operation accepts
+	// them, whatever scopes they carry.
+	if rejectAPIKey(w, r) {
 		return true
 	}
 	if denyByScope(w, r, permissionKey) {

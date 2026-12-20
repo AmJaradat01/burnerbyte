@@ -152,7 +152,15 @@ export default function InvitePage() {
     setSubmitting(true);
     try {
       if (mode === "register") {
-        await register(preview.email, password, displayName, token ?? undefined);
+        const result = await register(preview.email, password, displayName, token ?? undefined);
+        if (result.verificationRequired) {
+          // No session until the address is verified; the invite stays
+          // pending and can be accepted after signing in.
+          toast.success(result.message ?? "Account created. Verify your email address, then sign in to accept the invite.");
+          setMode("login");
+          setSubmitting(false);
+          return;
+        }
       } else {
         await login(preview.email, password);
       }

@@ -286,6 +286,13 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Store addresses in canonical form: users.email and invites.email are
+	// matched exactly at login and invite acceptance.
+	input.Admin.Email = domain.NormalizeEmail(input.Admin.Email)
+	for i := range input.Invites {
+		input.Invites[i].Email = domain.NormalizeEmail(input.Invites[i].Email)
+	}
+
 	// Validate required fields
 	if input.Admin.Email == "" || input.Admin.Password == "" || input.Admin.DisplayName == "" {
 		writeError(w, http.StatusBadRequest, "admin email, password, and display name are required")
@@ -516,7 +523,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create session for admin
-	accessToken, err := h.tokens.GenerateAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := h.tokens.GenerateSessionAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
@@ -527,7 +535,7 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           adminUser.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),

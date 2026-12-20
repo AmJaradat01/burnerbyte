@@ -98,12 +98,22 @@ rate_limit:
   unauthenticated: 60   # requests per minute per IP
   login: 10             # attempts per minute per IP
   forgot_password: 3    # requests per hour per IP
+  register: 10          # registrations per hour per IP
+  session: 60           # token refresh + logout per minute per IP
+  sso: 30               # SSO redirect/callback/exchange/link per minute per IP
+  token: 10             # email verification + password reset per minute per IP
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 
 lockout:
+  # Failed passwords from one client IP before that IP is locked out of the
+  # address for `duration`.
   max_attempts: 5
   duration: 15m
+  # Failures across all IPs before the address is locked for every IP that
+  # has not signed in to it successfully within `trusted_ip_ttl`.
+  account_max_attempts: 20
+  trusted_ip_ttl: 720h
 
 password_policy:
   min_length: 8

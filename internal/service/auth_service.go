@@ -56,9 +56,17 @@ type AuthService struct {
 	lockout           *auth.Lockout
 	mailer            *mailer.Mailer
 	cfg               *config.Config
-	revocationCache   *auth.SessionRevocationCache
+	revocationCache   revocationMarker
 	pendingLoginStore *auth.PendingLoginStore
 	ssoCodeStore      *auth.SSOCodeStore
+	ssoProviders      SSOProviderResolver
+}
+
+// revocationMarker records that a user's sessions were revoked so access
+// tokens issued before now are rejected by the auth middleware.
+// *auth.SessionRevocationCache satisfies it.
+type revocationMarker interface {
+	MarkRevoked(ctx context.Context, userID uuid.UUID)
 }
 
 func NewAuthService(
@@ -80,13 +88,18 @@ func NewAuthService(
 	pendingLoginStore *auth.PendingLoginStore,
 	ssoCodeStore *auth.SSOCodeStore,
 ) *AuthService {
+	// Keep a nil *SessionRevocationCache from becoming a non-nil interface.
+	var marker revocationMarker
+	if revocationCache != nil {
+		marker = revocationCache
+	}
 	return &AuthService{
 		pool: pool, userRepo: userRepo, sessionRepo: sessionRepo,
 		resetRepo: resetRepo, emailVerifyRepo: emailVerifyRepo, orgRepo: orgRepo,
 		ssoIdentityRepo: ssoIdentityRepo, ssoProviderRepo: ssoProviderRepo, teamRepo: teamRepo,
 		domainMappingRepo: domainMappingRepo,
 		tokens:            tokens, lockout: lockout, mailer: mailer, cfg: cfg,
-		revocationCache:   revocationCache,
+		revocationCache:   marker,
 		pendingLoginStore: pendingLoginStore,
 		ssoCodeStore:      ssoCodeStore,
 	}
@@ -101,7 +114,7 @@ func (s *AuthService) ExchangeSSOCode(ctx context.Context, code string) (*auth.S
 }
 
 func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput) (*domain.User, *domain.TokenPair, error) {
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	if _, err := mail.ParseAddress(input.Email); err != nil {
 		return nil, nil, fmt.Errorf("invalid email format")
 	}
@@ -171,17 +184,25 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 		return nil, nil, err
 	}
 
-	tokenPair, err = s.createSession(ctx, sessionRepoTx, user, "", "", nil)
-	if err != nil {
-		return nil, nil, err
+	// With require_email_verification on, registering must not sign the
+	// account in: Login refuses unverified accounts, and issuing a session
+	// here (renewable through /auth/refresh) bypassed that entirely. The
+	// caller gets the user back with no tokens and is told to verify first.
+	requireVerification := s.cfg.Security.RequireEmailVerification
+	if !requireVerification {
+		tokenPair, err = s.createSession(ctx, sessionRepoTx, user, "", "", nil)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if err := pgxTx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("commit: %w", err)
 	}
 
-	// Send verification email (non-blocking)
-	if s.cfg.EmailVerificationEnabled() {
+	// Send verification email (non-blocking). Always when verification is
+	// required — otherwise the new account could never sign in.
+	if (s.cfg.EmailVerificationEnabled() || requireVerification) && s.emailVerifyRepo != nil && s.mailer != nil {
 		go func() {
 			token := generateSecureToken(32)
 			tokenHash := postgres.HashToken(token)
@@ -208,19 +229,11 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 
 func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
-	user, err := s.userRepo.GetByEmail(ctx, input.Email)
-	if err != nil {
-		if errors.Is(err, postgres.ErrNotFound) {
-			// Perform a dummy bcrypt comparison to prevent timing-based user enumeration.
-			auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
-			return nil, nil, fmt.Errorf("invalid email or password")
-		}
-		return nil, nil, err
-	}
+	input.Email = domain.NormalizeEmail(input.Email)
 
-	// Check lockout
-	locked, retryAfter, err := s.lockout.IsLocked(ctx, user.ID)
+	// Throttling is keyed on the address and client IP, not the user ID, so
+	// unknown addresses are throttled exactly like real ones.
+	locked, retryAfter, err := s.lockout.Check(ctx, input.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
@@ -228,26 +241,48 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 		return nil, nil, &LockedError{RetryAfter: retryAfter}
 	}
 
-	// Check auth method lock
-	if err := checkAuthMethodLock(user, "password"); err != nil {
+	// Every outcome that does not prove knowledge of the password — unknown
+	// address, SSO-only account, wrong password — returns the same error
+	// after the same bcrypt work. Account properties (auth-method lock, SSO
+	// enforcement, unverified email) are only disclosed once the password
+	// is correct; reporting them earlier answered "this address has an
+	// account" to anyone who asked.
+	user, err := s.userRepo.GetByEmail(ctx, input.Email)
+	if err != nil && !errors.Is(err, postgres.ErrNotFound) {
 		return nil, nil, err
 	}
-
-	if user.PasswordHash == nil {
-		return nil, nil, fmt.Errorf("account uses SSO login only")
+	passwordOK := false
+	if user != nil && user.PasswordHash != nil {
+		passwordOK = auth.CheckPassword(*user.PasswordHash, input.Password)
+	} else {
+		auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
 	}
-
-	if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-		wasLocked, _ := s.lockout.RecordFailure(ctx, user.ID)
-		if wasLocked {
+	if !passwordOK {
+		res, lockErr := s.lockout.RecordFailure(ctx, input.Email, ip)
+		if lockErr != nil {
+			slog.Error("lockout record failed", "error", lockErr)
+		}
+		if res.AccountLocked && user != nil && s.mailer != nil {
+			policy := s.cfg.LockoutPolicy()
+			to := user.Email
 			go func() {
-				_ = s.mailer.Send(user.Email, "Account locked", "lockout.html", map[string]string{
-					"Attempts": fmt.Sprintf("%d", s.cfg.LockoutPolicy().MaxAttempts),
-					"Duration": s.cfg.LockoutPolicy().Duration.String(),
+				_ = s.mailer.Send(to, "Account locked", "lockout.html", map[string]string{
+					"Attempts": fmt.Sprintf("%d", policy.MaxAttempts),
+					"Duration": policy.Duration.String(),
 				})
 			}()
 		}
-		return nil, nil, fmt.Errorf("invalid email or password")
+		return nil, nil, ErrInvalidCredentials
+	}
+
+	// The password is correct: this IP is now trusted for the address.
+	if err := s.lockout.RecordSuccess(ctx, input.Email, ip); err != nil {
+		slog.Warn("lockout success record failed", "error", err)
+	}
+
+	// Check auth method lock
+	if err := checkAuthMethodLock(user, "password"); err != nil {
+		return nil, nil, err
 	}
 
 	// Checked after the password, not before: answering "verify your email"
@@ -255,9 +290,6 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	if s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
 		return nil, nil, &EmailNotVerifiedError{Email: user.Email}
 	}
-
-	// Reset lockout on success
-	_ = s.lockout.Reset(ctx, user.ID)
 
 	// Check enforce_sso: if any of user's orgs enforce SSO, reject password login
 	// Enhanced: only block users who have linked SSO identities
@@ -307,12 +339,12 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	}
 
 	// ── Session limit check (interactive for password login) ──
-	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent)
+	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent, nil)
 	if !proceed {
 		return nil, nil, limitErr
 	}
 
-	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent)
+	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -367,9 +399,10 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 		// Race condition: another login filled the slot
 		sessions, _ := s.sessionRepo.ListByUser(ctx, user.ID)
 		pendingToken, storeErr := s.pendingLoginStore.Store(ctx, auth.PendingLogin{
-			UserID:    user.ID,
-			IP:        pending.IP,
-			UserAgent: pending.UserAgent,
+			UserID:          user.ID,
+			IP:              pending.IP,
+			UserAgent:       pending.UserAgent,
+			SSOProviderName: pending.SSOProviderName,
 		})
 		if storeErr != nil {
 			return nil, nil, fmt.Errorf("failed to store new pending login: %w", storeErr)
@@ -382,7 +415,9 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 	}
 
 	// Step 7: Create new session using original IP/UA from pending login
-	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, pending.IP, pending.UserAgent)
+	// The pending login remembers how the user authenticated, so a login that
+	// went through SSO yields an SSO session here too.
+	tokenPair, err := s.createSessionDirect(ctx, s.sessionRepo, user, pending.IP, pending.UserAgent, pending.SSOProviderName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -402,21 +437,26 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		return nil, err
 	}
 
-	// Token reuse detection — if session is revoked, revoke entire family
+	// Token reuse detection — a revoked token being presented again means it
+	// was copied: kill the whole family and every access token minted from it.
 	if session.Revoked {
-		slog.Warn("refresh token reuse detected, revoking family",
-			"family", session.TokenFamily, "user_id", session.UserID)
-		_ = s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily)
-		return nil, fmt.Errorf("refresh token reused — all sessions revoked")
+		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
 	if time.Now().After(session.ExpiresAt) {
 		return nil, fmt.Errorf("refresh token expired")
 	}
 
-	// Revoke old session
-	if err := s.sessionRepo.Revoke(ctx, session.ID); err != nil {
+	// Revoke the presented session atomically. Two concurrent refreshes of
+	// the same token both got past the check above; only one can flip the
+	// row from live to revoked. The other is a replay (or a stolen copy
+	// racing the owner) and is handled exactly like reuse.
+	won, err := s.sessionRepo.RevokeIfActive(ctx, session.ID)
+	if err != nil {
 		return nil, err
+	}
+	if !won {
+		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
 	user, err := s.userRepo.GetByID(ctx, session.UserID)
@@ -426,8 +466,14 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 
 	// Check session auth method matches user's lock
 	if err := checkSessionAuthMethodLock(user, session); err != nil {
-		_ = s.sessionRepo.Revoke(ctx, session.ID)
 		return nil, err
+	}
+
+	// require_email_verification: a session must not be renewable by an
+	// account that has not confirmed its address (e.g. a session created
+	// before the setting was turned on, or before an admin cleared the flag).
+	if s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
+		return nil, &EmailNotVerifiedError{Email: user.Email}
 	}
 
 	// Create new session in same family
@@ -435,13 +481,14 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 	if err != nil {
 		return nil, fmt.Errorf("generate refresh token: %w", err)
 	}
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	newSessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, newSessionID)
 	if err != nil {
 		return nil, err
 	}
 
 	newSession := &domain.Session{
-		ID:               uuid.New(),
+		ID:               newSessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      session.TokenFamily, // same family
@@ -461,6 +508,25 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		ExpiresIn:    int64(s.tokens.AccessTTL().Seconds()),
 	}, nil
 }
+
+// handleRefreshReuse responds to a refresh token presented after it was
+// rotated (or concurrently with its own rotation): the whole token family is
+// revoked and the revocation is published so access tokens already minted
+// from the family stop working immediately rather than living out their TTL.
+func (s *AuthService) handleRefreshReuse(ctx context.Context, session *domain.Session) error {
+	slog.Warn("refresh token reuse detected, revoking family",
+		"family", session.TokenFamily, "user_id", session.UserID, "session_id", session.ID)
+	if err := s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily); err != nil {
+		slog.Error("failed to revoke token family after reuse", "error", err, "family", session.TokenFamily)
+	}
+	if s.revocationCache != nil {
+		s.revocationCache.MarkRevoked(ctx, session.UserID)
+	}
+	return ErrRefreshTokenReused
+}
+
+// ErrRefreshTokenReused is returned when a refresh token is replayed.
+var ErrRefreshTokenReused = errors.New("refresh token reused — all sessions revoked")
 
 func (s *AuthService) GetMe(ctx context.Context, userID uuid.UUID) (*domain.User, error) {
 	return s.userRepo.GetByID(ctx, userID)
@@ -494,27 +560,40 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID uuid.UUID, input
 	return user, nil
 }
 
-func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input domain.ChangePasswordInput, currentSessionID uuid.UUID) error {
+// ChangePassword sets a new password and signs out every other session.
+//
+// The caller's own session (currentSessionID, from the access token's sid
+// claim) is kept, and because bumping password_changed_at invalidates every
+// access token minted before now — including the caller's — a fresh access
+// token for that session is returned so the user stays signed in. The
+// returned pair has no refresh token in that case: the session's existing
+// refresh token stays valid.
+//
+// When the current session cannot be identified (a token minted before the
+// sid claim existed, or a session that is no longer live) every session is
+// revoked and a new one is created; the returned pair then carries a refresh
+// token as well.
+func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, input domain.ChangePasswordInput, currentSessionID uuid.UUID, ip, userAgent string) (*domain.TokenPair, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if user.PasswordHash == nil {
-		return fmt.Errorf("account uses SSO — no password to change")
+		return nil, fmt.Errorf("account uses SSO — no password to change")
 	}
 
 	if !auth.CheckPassword(*user.PasswordHash, input.CurrentPassword) {
-		return fmt.Errorf("current password is incorrect")
+		return nil, fmt.Errorf("current password is incorrect")
 	}
 
 	if err := auth.ValidatePassword(input.NewPassword, s.cfg.PasswordPolicy()); err != nil {
-		return err
+		return nil, err
 	}
 
 	hash, err := auth.HashPassword(input.NewPassword, s.cfg.PasswordPolicy())
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	now := time.Now()
@@ -522,11 +601,34 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 	user.PasswordChangedAt = &now
 
 	if err := s.userRepo.Update(ctx, user); err != nil {
-		return err
+		return nil, err
 	}
 
-	// Revoke all sessions except current
-	return s.sessionRepo.RevokeAllExcept(ctx, userID, currentSessionID)
+	var current *domain.Session
+	if currentSessionID != uuid.Nil {
+		if sess, err := s.sessionRepo.GetActiveByIDForUser(ctx, userID, currentSessionID); err == nil {
+			current = sess
+		}
+	}
+
+	if current != nil {
+		if err := s.sessionRepo.RevokeAllExcept(ctx, userID, current.ID); err != nil {
+			return nil, err
+		}
+		accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, current.ID)
+		if err != nil {
+			return nil, err
+		}
+		return &domain.TokenPair{
+			AccessToken: accessToken,
+			ExpiresIn:   int64(s.tokens.AccessTTL().Seconds()),
+		}, nil
+	}
+
+	if err := s.sessionRepo.RevokeAll(ctx, userID); err != nil {
+		return nil, err
+	}
+	return s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent, nil)
 }
 
 // IsPasswordChangeBlocked returns true when the user belongs to an org that enforces SSO.
@@ -613,7 +715,7 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) (*domain.
 }
 
 func (s *AuthService) ForgotPassword(ctx context.Context, input domain.ForgotPasswordInput) error {
-	input.Email = strings.ToLower(strings.TrimSpace(input.Email))
+	input.Email = domain.NormalizeEmail(input.Email)
 	user, err := s.userRepo.GetByEmail(ctx, input.Email)
 	if err != nil {
 		return nil // Don't reveal whether email exists
@@ -681,12 +783,72 @@ func (s *AuthService) ResetPassword(ctx context.Context, input domain.ResetPassw
 		return uuid.Nil, "", err
 	}
 	// Revoke all sessions so stolen refresh tokens can't mint new access tokens
+	// Resetting proves control of the address: lift the account-wide
+	// sign-in lock so the owner is not kept out by an ongoing attack.
+	if err := s.lockout.ResetAccount(ctx, user.Email); err != nil {
+		slog.Warn("lockout reset after password reset failed", "error", err)
+	}
 	return user.ID, user.Email, s.sessionRepo.RevokeAll(ctx, user.ID)
+}
+
+// SSOProviderResolver yields the effective configuration of an SSO provider,
+// merged from the database and the config file. *auth.SSOManager satisfies it.
+type SSOProviderResolver interface {
+	GetProviderConfig(name string) (*domain.SSOProvider, error)
+}
+
+// SetSSOProviderResolver wires the SSO manager's merged provider view. Without
+// it, provider settings are read from the database and the config file.
+func (s *AuthService) SetSSOProviderResolver(r SSOProviderResolver) {
+	s.ssoProviders = r
+}
+
+// resolveSSOProvider returns the effective configuration for a provider.
+//
+// allowed_domains and auto_provision used to be read with
+// ssoProviderRepo.GetByName, which never finds a provider defined only in the
+// config file, and any lookup error silently skipped the allowed-domains
+// check. The merged view is used now, and every failure is fatal for the
+// login: an unresolvable provider is never treated as "no restrictions".
+func (s *AuthService) resolveSSOProvider(ctx context.Context, name string) (*domain.SSOProvider, error) {
+	if s.ssoProviders != nil {
+		p, err := s.ssoProviders.GetProviderConfig(name)
+		if err != nil {
+			return nil, err
+		}
+		c := *p // never alias the manager's live configuration
+		return &c, nil
+	}
+	if s.ssoProviderRepo != nil {
+		p, err := s.ssoProviderRepo.GetByName(ctx, name)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, postgres.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if fc := s.cfg.SSO; fc.Provider != "" && fc.Provider == name {
+		return &domain.SSOProvider{
+			Name:            fc.Provider,
+			ProviderType:    fc.Provider,
+			AutoProvision:   fc.AutoProvision,
+			DefaultOrgRole:  fc.DefaultOrgRole,
+			DefaultTeamRole: fc.DefaultTeamRole,
+			AllowedDomains:  fc.AllowedDomains,
+			Enabled:         true,
+		}, nil
+	}
+	return nil, fmt.Errorf("SSO provider %q is not configured", name)
+}
+
+func ssoEmailNotVerifiedError(provider string) error {
+	return fmt.Errorf("this email address is not verified by %s, so it can't be used to sign in or create an account. Verify it with %s, or sign in to your existing account and link %s from your profile.", provider, provider, provider)
 }
 
 func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackResult, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
-	email := strings.ToLower(result.Email)
+	email := domain.NormalizeEmail(result.Email)
 
 	// Validate email format using net/mail (consistent with Register)
 	emailDomain, err := extractEmailDomain(email)
@@ -694,30 +856,29 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 		return nil, nil, fmt.Errorf("invalid email from SSO provider")
 	}
 
-	// Check allowed domains from provider config (if ssoProviderRepo is available)
-	if s.ssoProviderRepo != nil {
-		provCfg, err := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-		if err == nil && provCfg.AllowedDomains != "" {
-			if !isDomainAllowed(emailDomain, provCfg.AllowedDomains) {
-				return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
-			}
-		}
+	provCfg, err := s.resolveSSOProvider(ctx, result.Provider)
+	if err != nil {
+		slog.Error("SSO login refused: provider configuration unavailable", "provider", result.Provider, "error", err)
+		return nil, nil, fmt.Errorf("SSO provider %s is not available", result.Provider)
 	}
 
-	// Fallback: check global SSO config allowed domains
-	if s.ssoProviderRepo == nil {
-		ssoCfg := s.cfg.SSO
-		if ssoCfg.AllowedDomains != "" {
-			if !isDomainAllowed(emailDomain, ssoCfg.AllowedDomains) {
-				return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
-			}
+	// allowed_domains restricts who may sign in by the domain of their
+	// address, which is only meaningful when the provider vouches for it.
+	if provCfg.AllowedDomains != "" {
+		if !result.EmailVerified {
+			return nil, nil, ssoEmailNotVerifiedError(result.Provider)
+		}
+		if !isDomainAllowed(emailDomain, provCfg.AllowedDomains) {
+			return nil, nil, fmt.Errorf("email domain %s is not allowed for SSO", emailDomain)
 		}
 	}
 
 	isNew := false
+	provisioned := false
 	var user *domain.User
 
-	// Look up identity via ssoIdentityRepo
+	// Look up identity via ssoIdentityRepo (matches by provider subject, not
+	// by email).
 	if s.ssoIdentityRepo != nil {
 		identity, err := s.ssoIdentityRepo.GetByProviderSubject(ctx, result.Provider, result.Subject)
 		if err == nil {
@@ -731,145 +892,75 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 			if err := checkAuthMethodLock(user, "sso"); err != nil {
 				return nil, nil, err
 			}
-			if !user.EmailVerified {
+			changed := false
+			// Only a provider-verified assertion of this very address
+			// verifies the local account. Marking it verified on any SSO
+			// sign-in let a squatter link their own IdP account to an
+			// unverified, pre-registered address, sign in once, and so make
+			// that account eligible for automatic linking.
+			if !user.EmailVerified && result.EmailVerified && email == domain.NormalizeEmail(user.Email) {
 				user.EmailVerified = true
-				_ = s.userRepo.Update(ctx, user)
+				changed = true
 			}
 			// Update legacy sso_provider field so admin UI shows correct auth method
 			if user.SSOProvider == nil || *user.SSOProvider != result.Provider {
 				user.SSOProvider = &result.Provider
-				_ = s.userRepo.Update(ctx, user)
+				changed = true
 			}
+			if changed {
+				if err := s.userRepo.Update(ctx, user); err != nil {
+					slog.Warn("failed to update SSO user", "user_id", user.ID, "error", err)
+				}
+			}
+		} else if !errors.Is(err, postgres.ErrNotFound) {
+			return nil, nil, fmt.Errorf("look up SSO identity: %w", err)
 		}
 	}
 
 	if user == nil {
-		// Try by email
-		var err error
-		user, err = s.userRepo.GetByEmail(ctx, email)
-		if err != nil {
-			// New user — apply invite-only checks before creating
-			isNew = true
-
-			// Invite-only mode enforcement for new SSO users
-			if !s.cfg.RuntimeDefaults().AllowRegistration {
-				// Step 1: Check domain mapping rules (bypass invite requirement)
-				var domainMappingMatched bool
-				if s.ssoProviderRepo != nil && s.domainMappingRepo != nil {
-					provCfg, provErr := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-					if provErr == nil && provCfg != nil {
-						mappings, mapErr := s.domainMappingRepo.FindMatchingRules(ctx, provCfg.ID, emailDomain)
-						if mapErr == nil && len(mappings) > 0 {
-							// Domain mapping found — auto-provision with ALL mapped teams
-							domainMappingMatched = true
-							provisionedUser, provErr := s.createAndProvisionFromMappings(ctx, result, mappings)
-							if provErr != nil {
-								return nil, nil, fmt.Errorf("domain mapping auto-provision failed: %w", provErr)
-							}
-							user = provisionedUser
-							slog.Info("SSO domain mapping: auto-provisioned user",
-								"email", email, "provider", result.Provider, "teams", len(mappings))
-						}
-					}
-				}
-
-				// Step 2: If no domain mapping match, check for pending invite
-				if !domainMappingMatched {
-					if s.orgRepo == nil {
-						slog.Info("invite-only SSO login rejected: no invite and no domain mapping",
-							"email", email, "provider", result.Provider)
-						return nil, nil, fmt.Errorf("registration requires an invite")
-					}
-					invite, invErr := s.orgRepo.GetPendingInviteByEmail(ctx, email)
-					if invErr != nil {
-						slog.Info("invite-only SSO login rejected: no pending invite and no domain mapping",
-							"email", email, "provider", result.Provider)
-						return nil, nil, fmt.Errorf("registration requires an invite")
-					}
-					providerKey := "sso:" + result.Provider
-					if !isAuthMethodAllowed(invite.AllowedAuth, providerKey) {
-						slog.Info("invite-only SSO login rejected: SSO provider not allowed by invite",
-							"email", email, "provider", result.Provider, "allowed_auth", invite.AllowedAuth)
-						return nil, nil, fmt.Errorf("SSO provider %s is not allowed for this invite; allowed methods: %v",
-							result.Provider, invite.AllowedAuth)
-					}
-				}
-			}
-
-			// Create user if not already provisioned via domain mapping
-			if user == nil {
-				provider := result.Provider
-				user = &domain.User{
-					ID: uuid.New(), Email: email, DisplayName: result.DisplayName,
-					SSOProvider:   &provider,
-					IsSystemAdmin: false, EmailVerified: true,
-					PasswordChangedAt: func() *time.Time { t := time.Now(); return &t }(),
-				}
-				if err := s.userRepo.Create(ctx, user); err != nil {
-					return nil, nil, fmt.Errorf("create SSO user: %w", err)
-				}
-			}
-		} else {
-			// Existing account with this email. Only auto-link the SSO identity
-			// when the provider asserted the email is verified — otherwise an
-			// unverified-email assertion (e.g. a permissive OIDC provider, or a
-			// secondary GitHub email) could take over an existing password
-			// account. Explicit linking from the profile, where the user has
-			// already authenticated, is unaffected and matches by subject.
-			if !result.EmailVerified {
-				return nil, nil, fmt.Errorf("this email address is not verified by %s, so it can't be linked to an existing account automatically. Sign in to that account, then link %s from your profile.", result.Provider, result.Provider)
-			}
-			// Check auth method lock for existing users
-			if err := checkAuthMethodLock(user, "sso"); err != nil {
-				return nil, nil, err
-			}
-			user.EmailVerified = true
-			user.SSOProvider = &result.Provider
-			if err := s.userRepo.Update(ctx, user); err != nil {
-				return nil, nil, fmt.Errorf("link SSO: %w", err)
-			}
+		// Everything from here on matches the provider's assertion to an
+		// account by email address — finding an existing account, matching an
+		// invite, applying domain mappings, creating a user marked verified.
+		// None of it is sound for an address the provider has not verified.
+		if !result.EmailVerified {
+			return nil, nil, ssoEmailNotVerifiedError(result.Provider)
 		}
 
-		// Create identity record if ssoIdentityRepo is available
-		if s.ssoIdentityRepo != nil {
-			identity := &domain.SSOIdentity{
-				ID:          uuid.New(),
-				UserID:      user.ID,
-				Provider:    result.Provider,
-				Subject:     result.Subject,
-				Email:       email,
-				DisplayName: result.DisplayName,
-				Metadata:    result.Claims,
+		existing, err := s.userRepo.GetByEmail(ctx, email)
+		switch {
+		case err == nil:
+			if err := s.linkSSOToExistingAccount(ctx, existing, result, email); err != nil {
+				return nil, nil, err
 			}
-			// Ignore conflict — identity may already exist from migration
-			_ = s.ssoIdentityRepo.Create(ctx, identity)
+			user = existing
+		case errors.Is(err, postgres.ErrNotFound):
+			isNew = true
+			user, provisioned, err = s.provisionSSOUser(ctx, result, provCfg, email, emailDomain)
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
+			return nil, nil, fmt.Errorf("look up user by email: %w", err)
 		}
 	}
 
-	// Auto-provision into org
-	if isNew && s.orgRepo != nil {
-		// Check provider-level auto-provision first
-		if s.ssoProviderRepo != nil {
-			provCfg, err := s.ssoProviderRepo.GetByName(ctx, result.Provider)
-			if err == nil && provCfg.AutoProvision {
-				s.autoProvisionSSOFromProvider(ctx, user, provCfg)
-				// Apply claim mappings
-				if len(provCfg.ClaimMappings) > 0 && result.Claims != nil {
-					s.applyClaimMappings(ctx, user.ID, result.Provider, result.Claims, provCfg.ClaimMappings)
-				}
-			}
-		} else if s.cfg.SSO.AutoProvision {
-			s.autoProvisionSSO(ctx, user, s.cfg.SSO)
+	// Auto-provision into org (users created through a domain mapping were
+	// already provisioned inside that transaction).
+	if isNew && !provisioned && s.orgRepo != nil && provCfg.AutoProvision {
+		s.autoProvisionSSOFromProvider(ctx, user, provCfg)
+		// Apply claim mappings
+		if len(provCfg.ClaimMappings) > 0 && result.Claims != nil {
+			s.applyClaimMappings(ctx, user.ID, result.Provider, result.Claims, provCfg.ClaimMappings)
 		}
 	}
 
 	// ── Session limit check (interactive for SSO login) ──
-	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent)
+	providerName := result.Provider
+	proceed, limitErr := s.enforceSessionLimit(ctx, user, ip, userAgent, &providerName)
 	if !proceed {
 		return nil, nil, limitErr
 	}
 
-	providerName := result.Provider
 	tokenPair, err := s.createSession(ctx, s.sessionRepo, user, ip, userAgent, &providerName)
 	if err != nil {
 		return nil, nil, err
@@ -878,6 +969,158 @@ func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackRe
 	s.updateLastLoginAt(ctx, user)
 
 	return user, tokenPair, nil
+}
+
+// linkSSOToExistingAccount attaches a provider identity to the local account
+// that owns the same (provider-verified) email address.
+//
+// Account pre-hijacking: anyone can register a password account for an
+// address they do not own. If such an account were linked automatically when
+// the real owner later signed in with SSO, the squatter's password would
+// keep working on an account the victim now uses. Automatic linking is
+// therefore limited to accounts nobody else can hold a credential for:
+//
+//   - the local account has verified its email address, or
+//   - it has no password and no SSO identity linked yet.
+//
+// Anything else is refused with an explanation; the owner can sign in to the
+// account (or reset its password, which proves the address) and link the
+// provider from the profile page.
+func (s *AuthService) linkSSOToExistingAccount(ctx context.Context, user *domain.User, result *domain.SSOCallbackResult, email string) error {
+	if err := checkAuthMethodLock(user, "sso"); err != nil {
+		return err
+	}
+
+	safe := user.EmailVerified
+	if !safe && user.PasswordHash == nil && s.ssoIdentityRepo != nil {
+		identities, err := s.ssoIdentityRepo.ListByUser(ctx, user.ID)
+		safe = err == nil && len(identities) == 0
+	}
+	if !safe {
+		slog.Warn("SSO auto-link refused: existing account has not verified its email",
+			"user_id", user.ID, "provider", result.Provider)
+		return fmt.Errorf("an account with this email address already exists but its email address has not been verified, so %s can't be linked to it automatically. Sign in with your password (or reset it) and link %s from your profile.", result.Provider, result.Provider)
+	}
+
+	if s.ssoIdentityRepo != nil {
+		identity := &domain.SSOIdentity{
+			ID:          uuid.New(),
+			UserID:      user.ID,
+			Provider:    result.Provider,
+			Subject:     result.Subject,
+			Email:       email,
+			DisplayName: result.DisplayName,
+			Metadata:    result.Claims,
+		}
+		if err := s.ssoIdentityRepo.Create(ctx, identity); err != nil && !errors.Is(err, postgres.ErrConflict) {
+			return fmt.Errorf("link SSO identity: %w", err)
+		}
+	}
+
+	user.EmailVerified = true
+	user.SSOProvider = &result.Provider
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return fmt.Errorf("link SSO: %w", err)
+	}
+	return nil
+}
+
+// provisionSSOUser creates the account for a first-time SSO sign-in whose
+// (verified) address matches no existing user. provisioned reports whether
+// org/team memberships were already created (domain-mapping path).
+func (s *AuthService) provisionSSOUser(ctx context.Context, result *domain.SSOCallbackResult, provCfg *domain.SSOProvider, email, emailDomain string) (user *domain.User, provisioned bool, err error) {
+	// Invite-only mode enforcement for new SSO users
+	if !s.cfg.RuntimeDefaults().AllowRegistration {
+		// Step 1: domain mapping rules (bypass the invite requirement)
+		if provCfg.ID != uuid.Nil && s.domainMappingRepo != nil {
+			mappings, mapErr := s.domainMappingRepo.FindMatchingRules(ctx, provCfg.ID, emailDomain)
+			if mapErr != nil {
+				return nil, false, fmt.Errorf("domain mapping lookup failed: %w", mapErr)
+			}
+			if len(mappings) > 0 {
+				u, provErr := s.createAndProvisionFromMappings(ctx, result, mappings)
+				if provErr != nil {
+					return nil, false, fmt.Errorf("domain mapping auto-provision failed: %w", provErr)
+				}
+				slog.Info("SSO domain mapping: auto-provisioned user",
+					"email", email, "provider", result.Provider, "teams", len(mappings))
+				return u, true, nil
+			}
+		}
+
+		// Step 2: no domain mapping matched, require a pending invite
+		if s.orgRepo == nil {
+			slog.Info("invite-only SSO login rejected: no invite and no domain mapping",
+				"email", email, "provider", result.Provider)
+			return nil, false, fmt.Errorf("registration requires an invite")
+		}
+		invite, invErr := s.orgRepo.GetPendingInviteByEmail(ctx, email)
+		if invErr != nil {
+			slog.Info("invite-only SSO login rejected: no pending invite and no domain mapping",
+				"email", email, "provider", result.Provider)
+			return nil, false, fmt.Errorf("registration requires an invite")
+		}
+		providerKey := "sso:" + result.Provider
+		if !isAuthMethodAllowed(invite.AllowedAuth, providerKey) {
+			slog.Info("invite-only SSO login rejected: SSO provider not allowed by invite",
+				"email", email, "provider", result.Provider, "allowed_auth", invite.AllowedAuth)
+			return nil, false, fmt.Errorf("SSO provider %s is not allowed for this invite; allowed methods: %v",
+				result.Provider, invite.AllowedAuth)
+		}
+	}
+
+	provider := result.Provider
+	now := time.Now()
+	user = &domain.User{
+		ID: uuid.New(), Email: email, DisplayName: result.DisplayName,
+		SSOProvider:   &provider,
+		IsSystemAdmin: false, EmailVerified: true,
+		PasswordChangedAt: &now,
+	}
+
+	// The user row and its identity are created together: an account whose
+	// identity insert failed could never be signed in to by subject again.
+	if s.pool == nil {
+		if err := s.userRepo.Create(ctx, user); err != nil {
+			return nil, false, fmt.Errorf("create SSO user: %w", err)
+		}
+		if s.ssoIdentityRepo != nil {
+			if err := s.ssoIdentityRepo.Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil && !errors.Is(err, postgres.ErrConflict) {
+				return nil, false, fmt.Errorf("create SSO identity: %w", err)
+			}
+		}
+		return user, false, nil
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := s.userRepo.WithTx(tx).Create(ctx, user); err != nil {
+		return nil, false, fmt.Errorf("create SSO user: %w", err)
+	}
+	if s.ssoIdentityRepo != nil {
+		if err := s.ssoIdentityRepo.WithTx(tx).Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil {
+			return nil, false, fmt.Errorf("create SSO identity: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, false, fmt.Errorf("commit SSO user: %w", err)
+	}
+	return user, false, nil
+}
+
+func newSSOIdentity(userID uuid.UUID, result *domain.SSOCallbackResult, email string) *domain.SSOIdentity {
+	return &domain.SSOIdentity{
+		ID:          uuid.New(),
+		UserID:      userID,
+		Provider:    result.Provider,
+		Subject:     result.Subject,
+		Email:       email,
+		DisplayName: result.DisplayName,
+		Metadata:    result.Claims,
+	}
 }
 
 func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *domain.User, provCfg *domain.SSOProvider) {
@@ -889,9 +1132,12 @@ func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *do
 	if role == "" {
 		role = "member"
 	}
-	_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
+	if err := s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
 		ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: role,
-	})
+	}); err != nil {
+		slog.Warn("SSO auto-provision: failed to add user to org", "user_id", user.ID, "org_id", orgs[0].ID, "error", err)
+		return
+	}
 	slog.Info("SSO auto-provisioned user into org", "user", user.Email, "org", orgs[0].Name, "role", role)
 
 	// Assign to default team if configured
@@ -900,29 +1146,17 @@ func (s *AuthService) autoProvisionSSOFromProvider(ctx context.Context, user *do
 		if teamRole == "" {
 			teamRole = "member"
 		}
-		_ = s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
+		if err := s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
 			ID:     uuid.New(),
 			UserID: user.ID,
 			TeamID: *provCfg.DefaultTeamID,
 			Role:   teamRole,
-		})
+		}); err != nil {
+			slog.Warn("SSO auto-provision: failed to add user to default team", "user_id", user.ID, "team_id", provCfg.DefaultTeamID.String(), "error", err)
+			return
+		}
 		slog.Info("SSO auto-provisioned user into default team", "user", user.Email, "team_id", provCfg.DefaultTeamID.String(), "role", teamRole)
 	}
-}
-
-func (s *AuthService) autoProvisionSSO(ctx context.Context, user *domain.User, ssoCfg config.SSOConfig) {
-	orgs, _, err := s.orgRepo.ListAll(ctx, 1, 1)
-	if err != nil || len(orgs) == 0 {
-		return
-	}
-	role := ssoCfg.DefaultOrgRole
-	if role == "" {
-		role = "member"
-	}
-	_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
-		ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: role,
-	})
-	slog.Info("SSO auto-provisioned user into org", "user", user.Email, "org", orgs[0].Name, "role", role)
 }
 
 func (s *AuthService) VerifyEmail(ctx context.Context, token string) (uuid.UUID, string, error) {
@@ -1054,7 +1288,7 @@ func isDomainAllowed(emailDomain, allowedDomains string) bool {
 // oldest sessions to make room.
 // Returns (true, nil) if the caller should proceed to create a session,
 // or (false, err) if a SessionLimitError or other error should be returned.
-func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User, ip, userAgent string) (proceed bool, err error) {
+func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User, ip, userAgent string, ssoProviderName *string) (proceed bool, err error) {
 	limit := s.resolveSessionLimit(user)
 	activeCount, countErr := s.sessionRepo.CountActiveByUser(ctx, user.ID)
 	if countErr != nil {
@@ -1074,9 +1308,10 @@ func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User
 			return false, fmt.Errorf("failed to list sessions: %w", listErr)
 		}
 		pendingToken, storeErr := s.pendingLoginStore.Store(ctx, auth.PendingLogin{
-			UserID:    user.ID,
-			IP:        ip,
-			UserAgent: userAgent,
+			UserID:          user.ID,
+			IP:              ip,
+			UserAgent:       userAgent,
+			SSOProviderName: ssoProviderName,
 		})
 		if storeErr != nil {
 			// Redis unavailable — fall back to auto-revoking oldest session
@@ -1118,7 +1353,8 @@ func (s *AuthService) updateLastLoginAt(ctx context.Context, user *domain.User) 
 
 func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1157,7 +1393,7 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 	}
 
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),
@@ -1180,10 +1416,14 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 
 // createSessionDirect creates a session without any session limit enforcement.
 // Used by Login() (under-limit path) and ResolveLogin() after the caller has
-// already verified there is room for a new session.
-func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string) (*domain.TokenPair, error) {
+// already verified there is room for a new session. ssoProviderName records
+// how the user authenticated (nil for password); it must survive the
+// session-limit detour, or an SSO-locked user is signed out at the first
+// refresh because the session looks like a password session.
+func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	accessToken, err := s.tokens.GenerateAccessToken(user.ID, user.Email, user.IsSystemAdmin)
+	sessionID := uuid.New()
+	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1202,12 +1442,13 @@ func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.Se
 	}
 
 	session := &domain.Session{
-		ID:               uuid.New(),
+		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
 		TokenFamily:      uuid.New(),
 		IPAddress:        ipPtr,
 		UserAgent:        uaPtr,
+		SSOProviderName:  ssoProviderName,
 		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
 	}
 
@@ -1245,7 +1486,7 @@ func (s *AuthService) LinkSSOIdentity(ctx context.Context, userID uuid.UUID, res
 		UserID:      userID,
 		Provider:    result.Provider,
 		Subject:     result.Subject,
-		Email:       strings.ToLower(result.Email),
+		Email:       domain.NormalizeEmail(result.Email),
 		DisplayName: result.DisplayName,
 		Metadata:    result.Claims,
 	}
@@ -1376,7 +1617,7 @@ func isAuthMethodAllowed(allowedAuth []string, method string) bool {
 // all matching rules; archived teams are skipped with a warning log.
 // All operations run inside a single transaction for atomicity.
 func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result *domain.SSOCallbackResult, mappings []domain.SSODomainMapping) (*domain.User, error) {
-	email := strings.ToLower(result.Email)
+	email := domain.NormalizeEmail(result.Email)
 	provider := result.Provider
 
 	tx, err := s.pool.Begin(ctx)
@@ -1385,6 +1626,11 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 	}
 	defer tx.Rollback(ctx)
 
+	// Every write below goes through the transaction. The identity and the
+	// memberships used to be written with the pool-bound repositories while
+	// the user row was still uncommitted inside tx, so their foreign keys
+	// failed — and the errors were discarded, leaving a user with no
+	// identity and no team.
 	userRepoTx := s.userRepo.WithTx(tx)
 
 	user := &domain.User{
@@ -1401,18 +1647,10 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 		return nil, fmt.Errorf("create domain-mapped SSO user: %w", err)
 	}
 
-	// Create SSO identity record
 	if s.ssoIdentityRepo != nil {
-		identity := &domain.SSOIdentity{
-			ID:          uuid.New(),
-			UserID:      user.ID,
-			Provider:    result.Provider,
-			Subject:     result.Subject,
-			Email:       email,
-			DisplayName: result.DisplayName,
-			Metadata:    result.Claims,
+		if err := s.ssoIdentityRepo.WithTx(tx).Create(ctx, newSSOIdentity(user.ID, result, email)); err != nil {
+			return nil, fmt.Errorf("create SSO identity: %w", err)
 		}
-		_ = s.ssoIdentityRepo.Create(ctx, identity)
 	}
 
 	// Use org_role from the first mapping
@@ -1423,11 +1661,17 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 
 	// Find the org to provision into (first org, same as existing auto-provision logic)
 	if s.orgRepo != nil {
-		orgs, _, err := s.orgRepo.ListAll(ctx, 1, 1)
-		if err == nil && len(orgs) > 0 {
-			_ = s.orgRepo.CreateMembership(ctx, &domain.OrgMembership{
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		orgs, _, err := orgRepoTx.ListAll(ctx, 1, 1)
+		if err != nil {
+			return nil, fmt.Errorf("list organizations: %w", err)
+		}
+		if len(orgs) > 0 {
+			if err := orgRepoTx.CreateMembership(ctx, &domain.OrgMembership{
 				ID: uuid.New(), UserID: user.ID, OrgID: orgs[0].ID, Role: orgRole,
-			})
+			}); err != nil {
+				return nil, fmt.Errorf("create org membership: %w", err)
+			}
 			slog.Info("domain mapping: provisioned user into org",
 				"user", email, "org", orgs[0].Name, "role", orgRole)
 		}
@@ -1435,12 +1679,16 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 
 	// Create team memberships for ALL matching rules
 	if s.teamRepo != nil {
+		teamRepoTx := s.teamRepo.WithTx(tx)
 		for _, m := range mappings {
-			team, err := s.teamRepo.GetByID(ctx, m.TeamID)
+			team, err := teamRepoTx.GetByID(ctx, m.TeamID)
 			if err != nil {
-				slog.Warn("domain mapping: team not found, skipping",
-					"team_id", m.TeamID, "user", email)
-				continue
+				if errors.Is(err, postgres.ErrNotFound) {
+					slog.Warn("domain mapping: team not found, skipping",
+						"team_id", m.TeamID, "user", email)
+					continue
+				}
+				return nil, fmt.Errorf("load mapped team %s: %w", m.TeamID, err)
 			}
 			if team.IsArchived {
 				slog.Warn("domain mapping: team is archived, skipping",
@@ -1451,12 +1699,10 @@ func (s *AuthService) createAndProvisionFromMappings(ctx context.Context, result
 			if teamRole == "" {
 				teamRole = "member"
 			}
-			if err := s.teamRepo.CreateMembership(ctx, &domain.TeamMembership{
+			if err := teamRepoTx.CreateMembership(ctx, &domain.TeamMembership{
 				ID: uuid.New(), UserID: user.ID, TeamID: m.TeamID, Role: teamRole,
 			}); err != nil {
-				slog.Warn("domain mapping: failed to create team membership",
-					"team_id", m.TeamID, "user", email, "error", err)
-				continue
+				return nil, fmt.Errorf("create team membership for %s: %w", m.TeamID, err)
 			}
 			slog.Info("domain mapping: provisioned user into team",
 				"user", email, "team", team.Name, "role", teamRole)
@@ -1490,12 +1736,16 @@ func (s *AuthService) GetPendingSessions(ctx context.Context, token string) ([]d
 }
 
 // LockedError indicates the account is locked.
+// ErrInvalidCredentials is the single answer for every failed password
+// sign-in, whether or not the address has an account.
+var ErrInvalidCredentials = errors.New("invalid email or password")
+
 type LockedError struct {
 	RetryAfter time.Duration
 }
 
 func (e *LockedError) Error() string {
-	return fmt.Sprintf("account locked, retry after %s", e.RetryAfter)
+	return fmt.Sprintf("too many failed sign-in attempts, retry after %s", e.RetryAfter.Round(time.Second))
 }
 
 // SessionLimitError is returned by Login() when the session limit is reached

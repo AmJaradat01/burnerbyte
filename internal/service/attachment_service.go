@@ -128,7 +128,7 @@ func (s *AttachmentService) checkOwnership(ctx context.Context, a *domain.Attach
 	if inbox.CreatedBy != userID {
 		return fmt.Errorf("forbidden: not your attachment")
 	}
-	return nil
+	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID)
 }
 
 // AuthorizeKeyAccess verifies that userID may read the file served at the given

@@ -19,6 +19,17 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **The development overlay binds Postgres, Redis and MinIO to 127.0.0.1** instead of every interface.
 - **`.dockerignore` excludes `config.yaml`, `.env`/`.env.*` at any depth, `certs/`, `*.pem` and `*.key`**, which the Go builder's `COPY . .` previously baked into a layer.
 - **Images are pinned by digest** (golang, alpine, node, postgres, redis, migrate) and **CI actions by commit SHA**; golang-migrate is checksum-verified in CI and govulncheck is pinned. CI runs with a read-only token, scans the api, smtpd and frontend images with Trivy (fixable HIGH/CRITICAL fail the build), and Dependabot keeps all of it current.
+- **API keys can no longer become full sessions.** `POST /ws/ticket` minted a WebSocket ticket for any caller, and the general auth middleware accepted `?ticket=` on every route, so an API key could trade itself for a ticket carrying full user (and admin) rights. Tickets are now 256-bit values bound to the issuing JWT session, issued only to JWT sessions, redeemed only on WebSocket upgrades under `/ws`, and re-checked against session revocation and password changes.
+- **API keys are bound to their team.** A key could reach every team, org route and inbox its owner could. Keys are now confined to an allow-list of inbox/email routes and to `/orgs/{orgId}/teams/{teamId}` routes of the key's own team; RBAC, inbox, email, attachment and WebSocket checks reject other teams, and keys without a team or scopes are refused.
+- **SSO account pre-hijacking.** A provider identity was linked automatically to any existing account with the same address, so a password account squatted on an unverified address kept working after the real owner signed in with SSO. Automatic linking now requires the local account to have a verified address (or no password and no linked identity); otherwise the owner signs in and links from the profile.
+- **Unverified provider emails no longer drive provisioning.** Invite matching, domain-mapping provisioning, `allowed_domains` and account creation all require the provider to have verified the address, and an unverified assertion no longer marks a local account verified.
+- **`allowed_domains` and `auto_provision` apply to config-file providers and fail closed.** They were read from the database only, and a lookup error skipped the domain check.
+- **Login no longer reveals whether an address has an account.** Unknown address, SSO-only account, auth-method-locked account and wrong password get the same error after the same bcrypt work; SSO enforcement, auth-method locks and unverified email are reported only after a correct password.
+- **Lockout is per address and IP.** Failures lock only the offending IP out of the address; an account-wide threshold (`lockout.account_max_attempts`) locks every IP that has not signed in successfully within `lockout.trusted_ip_ttl`. Unknown addresses are throttled like real ones, and attackers can no longer lock users out from anywhere.
+- **Login CSRF.** `/auth/login`, `/auth/register`, `/auth/login/resolve` and `/auth/sso/exchange` set the refresh cookie and now carry the same Origin check as refresh and logout.
+- **Refresh-token rotation race.** Two concurrent refreshes of one token could both succeed and fork the session. Rotation now revokes conditionally; the loser is treated as token reuse, the family is revoked and the revocation published to live access tokens (also on replay of an already-revoked token).
+- **Access tokens issued in the same second as a password change** are rejected (millisecond `iat_ms` claim).
+- **Request logs no longer contain bearer secrets**: verification and invite tokens in paths, and SSO codes/state, WebSocket tickets and pending-login tokens in queries, are redacted.
 
 ### Fixed
 - A wrong password (or a spent SSO code, expired reset or verification token) showed "session expired" and cleared the local session; credential endpoints no longer go through the refresh-and-redirect path, so the server's message reaches the form.
@@ -36,6 +47,14 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **`make migrate-test` only exercised migration 1, against `DATABASE_URL`.** It now requires `TEST_DATABASE_URL`, walks every migration up one step at a time verifying the version and round-tripping each step (down 1, up 1), then runs a full down and a full up; CI runs it too.
 - **`.env.example` entries such as `BB_SSO_TENANT_ID=   # azure`** were read by Docker Compose as the literal value `# azure`; the comments moved to their own lines.
 - The Postgres healthcheck probes TCP, so it no longer reports ready during first-boot initialisation, when only a temporary socket-only server is running.
+- **Linking an SSO provider from the profile page works.** It navigated to the public redirect without credentials, so the link was always refused. The new authenticated `POST /auth/sso/{provider}/link` returns the provider URL; `GET /auth/sso/{provider}?intent=link` now returns 400.
+- **`security.require_email_verification`** is enforced at registration (no tokens until verified; the register and invite pages say so) and at refresh.
+- **Changing your password keeps your current session** and returns a fresh access token; all other sessions are signed out.
+- **A session-limit conflict resolved after SSO sign-in** keeps its SSO provider, so auth-method checks on the new session work.
+- **Email addresses are normalised** (trimmed, lower-cased) on every write and lookup, including the setup wizard and team member lookup. Migration 59 normalises existing rows (collisions are reported with `NOTICE` and left for an administrator) and adds a case-insensitive unique index when no duplicates remain.
+- **Domain-mapping provisioning is atomic.** Identity and memberships were written outside the transaction that created the user and their errors were discarded.
+- **Admins can clear an auth-method lock.** The explicit `null` the UI sends for "any method" was indistinguishable from an absent field.
+- **Per-endpoint-class rate limits.** Refresh shared the 10/min login bucket, so normal browsing throttled sign-in. New `rate_limit.register`, `session`, `sso` and `token` budgets; the SSO redirect is now limited too.
 
 ### Added
 - **`<NAME>_FILE` variants for every secret-bearing setting**: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `ENCRYPTION_KEY`, `BB_MINIO_ACCESS_KEY`, `BB_MINIO_SECRET_KEY`, `BB_MAILER_USERNAME`, `BB_MAILER_PASSWORD`, `BB_SSO_CLIENT_SECRET`, `BB_METRICS_TOKEN`. A non-empty `<NAME>` wins; an unreadable file fails startup.
@@ -48,6 +67,9 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - MinIO's default root user is `burnerbyte-root`; api and smtpd sign in as `burnerbyte-app`.
 - The README quick start and production-hardening sections, `SECURITY.md` and `CONTRIBUTING.md` describe the generated-secrets setup; the documented Go version is 1.26.8 (from `go.mod`), and the version-stamping description matches the Makefile.
 - **Upgrading:** the first `up` generates new infrastructure passwords and applies them to existing volumes. It does not generate an encryption key for an existing database, which may hold plaintext secrets; set `ENCRYPTION_KEY` in `.env` and re-save SSO/SMTP/storage settings to encrypt them.
+
+### Note
+- The documentation site should be updated for the SSO linking endpoint, the email-verification behaviour, the new `lockout.*` and `rate_limit.*` settings, and the automatic-linking rules.
 
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 

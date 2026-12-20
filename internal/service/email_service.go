@@ -38,8 +38,8 @@ func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) 
 	if err != nil {
 		return nil, err
 	}
-	if inbox.CreatedBy != userID {
-		return nil, fmt.Errorf("forbidden: not your email")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your email"); err != nil {
+		return nil, err
 	}
 
 	// Auto-mark as read on preview
@@ -62,8 +62,8 @@ func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUI
 	if err != nil {
 		return nil, 0, err
 	}
-	if inbox.CreatedBy != userID {
-		return nil, 0, fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your inbox"); err != nil {
+		return nil, 0, err
 	}
 	if page < 1 {
 		page = 1
@@ -79,8 +79,8 @@ func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, qu
 	if err != nil {
 		return nil, 0, err
 	}
-	if inbox.CreatedBy != userID {
-		return nil, 0, fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your inbox"); err != nil {
+		return nil, 0, err
 	}
 	if page < 1 {
 		page = 1
@@ -100,8 +100,8 @@ func (s *EmailService) MarkReadUnread(ctx context.Context, emailID, userID uuid.
 	if err != nil {
 		return err
 	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your email")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your email"); err != nil {
+		return err
 	}
 	return s.emailRepo.MarkRead(ctx, emailID, isRead)
 }
@@ -111,8 +111,8 @@ func (s *EmailService) MarkAllRead(ctx context.Context, inboxID, userID uuid.UUI
 	if err != nil {
 		return 0, err
 	}
-	if inbox.CreatedBy != userID {
-		return 0, fmt.Errorf("forbidden: not your inbox")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your inbox"); err != nil {
+		return 0, err
 	}
 	return s.emailRepo.MarkAllRead(ctx, inboxID)
 }
@@ -129,12 +129,21 @@ func (s *EmailService) DeleteEmail(ctx context.Context, emailID, userID uuid.UUI
 	if err != nil {
 		return err
 	}
-	if inbox.CreatedBy != userID {
-		return fmt.Errorf("forbidden: not your email")
+	if err := s.authorizeInbox(ctx, inbox, userID, "forbidden: not your email"); err != nil {
+		return err
 	}
 	// Clean up S3 attachments
 	if s.attachmentSvc != nil {
 		_ = s.attachmentSvc.DeleteByEmail(ctx, emailID)
 	}
 	return s.emailRepo.Delete(ctx, emailID)
+}
+
+// authorizeInbox is the access rule for an email's (or inbox's) messages: the
+// caller owns the inbox and, for an API key, the inbox is on the key's team.
+func (s *EmailService) authorizeInbox(ctx context.Context, inbox *domain.Inbox, userID uuid.UUID, notOwnerMsg string) error {
+	if inbox.CreatedBy != userID {
+		return errors.New(notOwnerMsg)
+	}
+	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID)
 }

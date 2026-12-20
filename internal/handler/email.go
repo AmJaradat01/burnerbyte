@@ -24,7 +24,7 @@ func NewEmailHandler(svc *service.EmailService, attachmentSvc *service.Attachmen
 
 func (h *EmailHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.view") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.view") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}
@@ -68,7 +68,7 @@ func (h *EmailHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 
 func (h *EmailHandler) GetEmail(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.view") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.view") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}
@@ -91,7 +91,7 @@ func (h *EmailHandler) GetEmail(w http.ResponseWriter, r *http.Request) {
 
 func (h *EmailHandler) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.manage") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.manage") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}
@@ -127,7 +127,7 @@ func (h *EmailHandler) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 
 func (h *EmailHandler) MarkReadUnread(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.manage") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.manage") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}
@@ -156,7 +156,7 @@ func (h *EmailHandler) MarkReadUnread(w http.ResponseWriter, r *http.Request) {
 
 func (h *EmailHandler) DeleteEmail(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.manage") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.manage") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}
@@ -200,7 +200,7 @@ func (h *EmailHandler) DeleteEmail(w http.ResponseWriter, r *http.Request) {
 
 func (h *EmailHandler) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	if uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), "team.emails.view") {
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.view") {
 		writeError(w, http.StatusForbidden, "insufficient scope")
 		return
 	}

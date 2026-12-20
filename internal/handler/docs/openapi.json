@@ -1095,6 +1095,48 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid field, or the requested auth-method lock cannot be applied"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "is_system_admin": {
+                    "type": "boolean"
+                  },
+                  "email_verified": {
+                    "type": "boolean"
+                  },
+                  "auth_method_lock": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "sso",
+                      "password",
+                      "any",
+                      "none",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged. null, \"\", \"none\" or \"any\" clear the lock; \"sso\" or \"password\" set it (the user must be able to sign in that way)."
+                  },
+                  "max_sessions": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1229,7 +1271,7 @@
             "description": "Login successful"
           },
           "401": {
-            "description": "Invalid credentials"
+            "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
             "description": "Session limit reached \u2014 returns pending token and active sessions list",
@@ -1242,7 +1284,13 @@
             }
           },
           "423": {
-            "description": "Account locked"
+            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); see Retry-After"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1340,6 +1388,12 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1418,7 +1472,66 @@
         "summary": "Change password",
         "responses": {
           "200": {
-            "description": "Password changed"
+            "description": "Password changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "properties": {
+                        "access_token": {
+                          "type": "string"
+                        },
+                        "refresh_token": {
+                          "type": "string"
+                        },
+                        "expires_in": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Current password incorrect or new password fails policy"
+          },
+          "403": {
+            "description": "Password changes disabled (SSO enforced) or API key used"
+          }
+        },
+        "description": "Changes the password, revokes every other session and keeps the caller's own session. Because the change invalidates all access tokens issued before it, a fresh access token is returned in `tokens`. If the caller's session cannot be identified, all sessions are revoked and a new session is created; `tokens` then also carries a refresh token (or, with use_cookie, sets the refresh cookie). API keys are refused.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "current_password",
+                  "new_password"
+                ],
+                "properties": {
+                  "current_password": {
+                    "type": "string"
+                  },
+                  "new_password": {
+                    "type": "string"
+                  },
+                  "use_cookie": {
+                    "type": "boolean",
+                    "description": "Browser clients: deliver a newly created refresh token as an httpOnly cookie."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1468,7 +1581,7 @@
           "Auth"
         ],
         "summary": "Refresh tokens",
-        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body.",
+        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body. Presenting a token that was already rotated, or racing two refreshes of the same token, is treated as theft: the whole token family is revoked and access tokens already issued from it stop working. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
         "security": [],
         "requestBody": {
           "required": false,
@@ -1539,10 +1652,41 @@
         },
         "responses": {
           "201": {
-            "description": "User created"
+            "description": "User created. When security.require_email_verification is enabled no session is issued: `tokens` is null, `verification_required` is true and `code` is `email_unverified`; the user must confirm the address and then sign in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "type": "object"
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "nullable": true
+                    },
+                    "verification_required": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
           "409": {
             "description": "Email exists"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1659,6 +1803,12 @@
           },
           "401": {
             "description": "Invalid or expired code"
+          },
+          "403": {
+            "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
+          },
+          "429": {
+            "description": "Rate limited"
           }
         }
       }
@@ -1683,8 +1833,15 @@
         "responses": {
           "302": {
             "description": "Redirect to OIDC provider"
+          },
+          "400": {
+            "description": "intent=link is not accepted on this route"
+          },
+          "404": {
+            "description": "SSO provider not configured"
           }
-        }
+        },
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -1707,6 +1864,55 @@
         "responses": {
           "302": {
             "description": "Redirect to frontend with tokens, or redirect to /login#session_conflict=true&pending_token=...&limit=N when session limit is reached"
+          }
+        }
+      }
+    },
+    "/auth/sso/{provider}/link": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start linking an SSO identity",
+        "description": "Begins linking the given SSO provider to the signed-in account. The link intent is stored server-side against a random state value bound to the caller's user ID, the `sso_state`/`sso_origin` cookies are set (call with credentials), and the provider authorization URL is returned for the client to navigate to. The provider callback then links the returned identity to this account. Not available to API keys.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redirect_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "redirect_url"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys cannot link SSO identities"
+          },
+          "404": {
+            "description": "SSO provider not configured"
           }
         }
       }
@@ -4168,9 +4374,28 @@
         "summary": "Issue a WebSocket auth ticket",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "Ticket issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ticket": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys and ticket-authenticated requests cannot obtain tickets"
           }
-        }
+        },
+        "description": "Issues a single-use ticket (valid 30 seconds) that a browser presents as ?ticket= on a /ws/* upgrade request, which cannot carry an Authorization header. Tickets are accepted only on the /ws/* upgrade routes. Only interactive (JWT) sessions may request one; API keys are refused and should send their Authorization header on the upgrade instead."
       }
     }
   }

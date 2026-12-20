@@ -16,12 +16,27 @@ interface SessionConflictResponse {
   limit: number;
 }
 
+/** Outcome of a registration. When the server requires email verification it
+ *  creates the account but issues no session: the user must confirm their
+ *  address first, then sign in. */
+export interface RegisterResult {
+  verificationRequired: boolean;
+  message?: string;
+}
+
+interface RegisterResponse {
+  user: User;
+  tokens: TokenPair | null;
+  verification_required?: boolean;
+  message?: string;
+}
+
 interface AuthState {
   user: User | null;
   loading: boolean;
   sessionConflict: SessionConflictState | null;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<void>;
+  register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<RegisterResult>;
   /** Signs out and reloads at /login, or at `redirectTo` (an in-app path,
    *  validated with safeRedirect). */
   logout: (opts?: { redirectTo?: string }) => Promise<void>;
@@ -59,10 +74,18 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   register: async (email, password, display_name, inviteToken) => {
-    const res = await api.post<{ user: User; tokens: TokenPair }>("/auth/register", { email, password, display_name, invite_token: inviteToken, use_cookie: true });
+    const res = await api.post<RegisterResponse>("/auth/register", { email, password, display_name, invite_token: inviteToken, use_cookie: true });
+    if (res.verification_required || !res.tokens?.access_token) {
+      // No session yet: leave the signed-out state untouched.
+      return {
+        verificationRequired: true,
+        message: res.message ?? "Account created. Check your inbox and verify your email address before signing in.",
+      };
+    }
     setAccessToken(res.tokens.access_token);
     setSessionHint(true);
     set({ user: res.user, loading: false });
+    return { verificationRequired: false };
   },
 
   logout: async (opts) => {

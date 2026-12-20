@@ -115,7 +115,7 @@ func main() {
 		slog.Warn("security.allow_token_query_param is enabled: access tokens passed as ?token= are captured by reverse-proxy access logs and browser history; prefer the one-time /ws/ticket flow")
 	}
 	tokenMgr := auth.NewTokenManager(cfg.JWT)
-	lockout := auth.NewLockout(rdb, cfg.Lockout.MaxAttempts, cfg.Lockout.Duration)
+	lockout := auth.NewLockoutWithPolicy(rdb, cfg.LockoutPolicy)
 
 	// Repositories
 	userRepo := postgres.NewUserRepo(pool)
@@ -258,6 +258,9 @@ func main() {
 		slog.Warn("failed to load SSO providers from database", "error", err)
 		ssoMgr.LoadProviders(ctx, nil)
 	}
+	// SSO logins read allowed_domains / auto_provision from the same merged
+	// (database + config file) view the manager authenticates against.
+	authSvc.SetSSOProviderResolver(ssoMgr)
 	// The SSO link intent is held server-side against the state value rather
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)
@@ -279,9 +282,11 @@ func main() {
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
-	// Auth middleware
-	ticketResolver := auth.NewTicketResolver(rdb)
-	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketResolver)
+	// Auth middleware. One-time WebSocket tickets are honoured only by
+	// wsAuthMw, which is mounted on the /ws/* upgrade routes alone.
+	ticketStore := auth.NewTicketStore(rdb, auth.DefaultTicketTTL)
+	authMw := auth.Middleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache)
+	wsAuthMw := auth.WSMiddleware(tokenMgr, userRepo, apikeyRepo, sessionRevCache, ticketStore)
 
 	// Rate limiter
 	rateLimiter := mw.NewRateLimiter(cfg.RateLimit)
@@ -378,9 +383,12 @@ func main() {
 		r.Group(func(r chi.Router) {
 			r.Use(authMw)
 			r.Use(rateLimiter.Middleware)
+			// API keys are confined to their own team's routes and the
+			// inbox/email endpoints; everything else refuses them.
+			r.Use(handler.APIKeyRouteGuard)
 
 			// Auth (authenticated)
-			authHandler.AuthenticatedRoutes(r)
+			authHandler.AuthenticatedRoutes(r, rateLimiter)
 
 			// Orgs
 			r.With(auth.RequireSystemAdmin).Post("/orgs", orgHandler.CreateOrg)
@@ -788,22 +796,19 @@ func main() {
 				w.Write(data)
 			})
 
-			// WebSocket ticket endpoint - generates a short-lived ticket for WS auth
-			r.Post("/ws/ticket", func(w http.ResponseWriter, r *http.Request) {
-				uc := auth.GetUser(r.Context())
-				if uc == nil {
-					// Unreachable inside the authenticated group, but the
-					// dereference below is one route-move from a panic.
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
-				ticket := uuid.New().String()
-				rdb.Set(r.Context(), "ws_ticket:"+ticket, uc.UserID.String(), 30*time.Second)
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
-			})
+			// WebSocket ticket endpoint: a short-lived, single-use ticket a
+			// browser presents on the upgrade (which cannot carry headers).
+			// Interactive sessions only — API keys are refused.
+			r.Post("/ws/ticket", auth.IssueWSTicketHandler(ticketStore))
+		})
 
-			// WebSocket
+		// WebSocket upgrades. ?ticket= is accepted here and nowhere else;
+		// clients that can send headers authenticate as usual.
+		r.Group(func(r chi.Router) {
+			r.Use(wsAuthMw)
+			r.Use(rateLimiter.Middleware)
+			r.Use(handler.APIKeyRouteGuard)
+
 			r.Get("/ws/inboxes/{inboxId}", wsHandler.InboxWS)
 			r.Get("/ws/notifications", notifWSHandler.NotificationsWS)
 			r.Get("/ws/admin-stats", adminWSHandler.AdminStatsWS)
@@ -933,14 +938,20 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			ww := chimw.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
-			logger.Info("request",
+			// Paths and queries can carry bearer secrets (verification and
+			// invite tokens, SSO codes, WebSocket tickets); never log them raw.
+			attrs := []any{
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", mw.RedactPath(r.URL.Path),
 				"status", ww.Status(),
 				"duration_ms", time.Since(start).Milliseconds(),
 				"request_id", chimw.GetReqID(r.Context()),
 				"remote_addr", clientip.From(r),
-			)
+			}
+			if q := mw.RedactQuery(r.URL.RawQuery); q != "" {
+				attrs = append(attrs, "query", q)
+			}
+			logger.Info("request", attrs...)
 		})
 	}
 }

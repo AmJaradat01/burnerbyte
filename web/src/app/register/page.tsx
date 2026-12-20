@@ -84,6 +84,7 @@ export default function RegisterPage() {
   const [displayName, setDisplayName] = useState("");
   const [agreed, setAgreed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const register = useAuthStore((s) => s.register);
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -124,7 +125,11 @@ export default function RegisterPage() {
     if (password !== confirmPassword) return;
     setLoading(true);
     try {
-      await register(email, password, displayName);
+      const result = await register(email, password, displayName);
+      if (result.verificationRequired) {
+        setVerificationMessage(result.message ?? "Check your inbox and verify your email address before signing in.");
+        return;
+      }
       // Never follow ?redirect= verbatim: it is attacker-controllable.
       router.push(safeRedirect(searchParams.get("redirect")));
     } catch (err) {
@@ -135,6 +140,30 @@ export default function RegisterPage() {
   };
 
   if (sso && !sso.allow_registration) return null;
+
+  if (verificationMessage) {
+    return (
+      <AuthShell>
+        <Card className="w-full">
+          <CardHeader className="text-center">
+            <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-muted">
+              <Mail className="h-5 w-5" />
+            </div>
+            <CardTitle className="text-xl font-bold tracking-tight">Verify your email</CardTitle>
+            <CardDescription>{verificationMessage}</CardDescription>
+          </CardHeader>
+          <CardContent className="text-center text-sm text-muted-foreground">
+            We sent a verification link to <span className="font-medium text-foreground">{email}</span>.
+          </CardContent>
+          <CardFooter>
+            <Button className="w-full" asChild>
+              <Link href="/login">Go to sign in</Link>
+            </Button>
+          </CardFooter>
+        </Card>
+      </AuthShell>
+    );
+  }
 
   return (
     <AuthShell>
