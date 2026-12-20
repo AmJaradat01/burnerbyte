@@ -244,7 +244,7 @@ services:
   # no-op when already current), so re-running the stack is safe. The version
   # is pinned so every environment applies migrations with the same tool.
   migrate:
-    image: migrate/migrate:v4.18.3@sha256:39b59b389634e43bb3f2d4e94bc1edef0775ec2a9a3540ce6a2cf330e5daae55
+    image: migrate/migrate:v4.20.1@sha256:76cc2074cb6642631f34a898ced71e6aeaa6b1a4d78c4daa743275a22e0c5be7
     # The DSN (with its password) comes from the secrets volume, so it is in
     # neither this file nor `docker inspect`.
     entrypoint: ["/bin/sh", "-c", "exec migrate -path /migrations -database \"$$(cat /run/secrets/burnerbyte/database_url)\" up"]
