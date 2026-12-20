@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 go build -ldflags "-X main.Version=${VERSION}" -o /bin/smtpd .
 # (every operational key has a registered default since v1.0.3), and config.yaml
 # is gitignored/per-deployment, so copying it would break the build on a clean
 # checkout. Mount one at /etc/burnerbyte/config.yaml to override via file instead.
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS api
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS api
 # uid 1000 is fixed rather than "next free" because docker-compose.yml's
 # init-secrets chowns the secret files to it, and existing attachment volumes
 # are already owned by it.
@@ -38,7 +38,7 @@ EXPOSE 8080
 ENTRYPOINT ["api"]
 
 # ── SMTP image ──
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS smtpd
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS smtpd
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/smtpd /usr/local/bin/smtpd
 # Same local-storage fallback as the api image: if MinIO is unreachable at boot
