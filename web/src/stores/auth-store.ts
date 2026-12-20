@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, API_BASE } from "@/lib/api";
+import { clearClientCaches } from "@/lib/client-cache";
 import type { User, TokenPair, Session } from "@/types";
 
 export interface SessionConflictState {
@@ -85,8 +86,17 @@ export const useAuthStore = create<AuthState>((set) => ({
     setAccessToken(null);
     localStorage.removeItem("refresh_token");
     setSessionHint(false);
+    // Nothing cached while this user was signed in may survive for the next
+    // person on a shared browser.
+    await clearClientCaches();
     set({ user: null });
-    window.location.href = "/login";
+    // A full page load is intentional here, not an oversight: it is the only
+    // way to discard every piece of in-memory state at once (React Query
+    // cache, Zustand stores, open WebSockets) without each one needing its
+    // own reset path. replace() rather than assign() so Back cannot return to
+    // an authenticated page. The destination is built as an absolute URL on
+    // this origin.
+    window.location.replace(new URL("/login", window.location.origin).href);
   },
 
   fetchMe: async () => {
@@ -110,3 +120,4 @@ export const useAuthStore = create<AuthState>((set) => ({
     set({ sessionConflict: null });
   },
 }));
+
