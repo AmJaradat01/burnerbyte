@@ -52,7 +52,19 @@ export const useOrgStore = create<OrgState>((set, get) => ({
 
   fetchOrgs: async () => {
     const res = await api.get<{ data: Organization[] }>("/orgs");
-    set({ orgs: res.data ?? [] });
+    const orgs = res.data ?? [];
+    set((state) => {
+      if (!state.currentOrg) return { orgs };
+      const fresh = orgs.find((o) => o.id === state.currentOrg!.id);
+      // The current org was deleted or the user left it: drop it so the
+      // bootstrap selects another (or sends a user with none to onboarding).
+      if (!fresh) {
+        return { orgs, currentOrg: null, currentRole: null, permissions: [], roleLoaded: false, teams: [], currentTeam: null };
+      }
+      // Keep currentOrg in step with the server (name, logo, settings) so
+      // forms comparing against it stop reporting unsaved changes after a save.
+      return { orgs, currentOrg: fresh };
+    });
   },
 
   setCurrentOrg: (org) =>

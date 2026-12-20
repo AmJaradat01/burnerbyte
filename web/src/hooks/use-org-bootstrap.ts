@@ -30,8 +30,6 @@ export function useOrgBootstrap() {
     if (orgsLoaded && !leftInvite) return;
 
     fetchingOrgs.current = true;
-    // Intentional: synchronous setState to reset loading flag before async fetchOrgs; preserves bootstrap sequence
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOrgsLoaded(false);
     fetchOrgs()
       .finally(() => { fetchingOrgs.current = false; setOrgsLoaded(true); });
@@ -61,16 +59,18 @@ export function useOrgBootstrap() {
     if (orgs.length > 0 && !currentOrg) setCurrentOrg(orgs[0]);
   }, [orgs, currentOrg, setCurrentOrg]);
 
-  // Fetch teams when org is selected
+  // Fetch teams when org is selected. Keyed on the id: fetchOrgs refreshes
+  // the currentOrg object without the selection changing.
+  const currentOrgId = currentOrg?.id;
   useEffect(() => {
-    if (currentOrg) fetchTeams(currentOrg.id);
-  }, [currentOrg, fetchTeams]);
+    if (currentOrgId) fetchTeams(currentOrgId);
+  }, [currentOrgId, fetchTeams]);
 
   // Fetch role when org and user are available. Keyed on the user's id, not
   // the user object: a profile update replaces the object and must not
   // re-resolve (and briefly invalidate) the role.
   const userId = user?.id;
   useEffect(() => {
-    if (currentOrg && userId) fetchRole(currentOrg.id);
-  }, [currentOrg, userId, fetchRole]);
+    if (currentOrgId && userId) fetchRole(currentOrgId);
+  }, [currentOrgId, userId, fetchRole]);
 }

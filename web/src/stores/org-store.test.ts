@@ -128,3 +128,34 @@ describe("org store role loading", () => {
     expect(useOrgStore.getState().permissions).toEqual([]);
   });
 });
+
+describe("org store fetchOrgs", () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it("refreshes the current org object from the new list", async () => {
+    useOrgStore.setState({ currentOrg: { id: "o1", name: "Old" } as unknown as Organization, roleLoaded: true });
+    get.mockResolvedValue({ data: [{ id: "o1", name: "New" }, { id: "o2", name: "Other" }] });
+    await useOrgStore.getState().fetchOrgs();
+    const s = useOrgStore.getState();
+    expect(s.currentOrg?.name).toBe("New");
+    expect(s.roleLoaded).toBe(true);
+    expect(s.orgs).toHaveLength(2);
+  });
+
+  it("drops a current org that no longer exists", async () => {
+    useOrgStore.setState({
+      currentOrg: { id: "gone" } as unknown as Organization,
+      currentRole: "owner",
+      permissions: ["org.settings.manage"],
+      roleLoaded: true,
+    });
+    get.mockResolvedValue({ data: [{ id: "o2" }] });
+    await useOrgStore.getState().fetchOrgs();
+    const s = useOrgStore.getState();
+    expect(s.currentOrg).toBeNull();
+    expect(s.permissions).toEqual([]);
+    expect(s.roleLoaded).toBe(false);
+  });
+});
