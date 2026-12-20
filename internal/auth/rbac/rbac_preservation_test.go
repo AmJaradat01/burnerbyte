@@ -173,8 +173,9 @@ func TestPreservation_NonMemberDenial_TeamPermission(t *testing.T) {
 }
 
 // --- Sub-property 2d: Org-level fallback for teams ---
-// When user is NOT a team member but IS an org admin/owner (rank >= 2),
-// RequireTeamPermission returns nil (implicit access to all team operations).
+// When user is NOT a team member but their ORG role explicitly holds a team.*
+// permission key, RequireTeamPermission grants that key — and only that key.
+// Rank alone no longer grants anything.
 
 func TestPreservation_OrgFallbackForTeams(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -182,14 +183,14 @@ func TestPreservation_OrgFallbackForTeams(t *testing.T) {
 		orgID := uuid.New()
 		teamID := uuid.New()
 
-		// Pick an org role with rank >= 2 (admin or owner) for fallback
 		userOrgRole := rapid.SampledFrom([]string{OrgOwner, OrgAdmin}).Draw(t, "userOrgRole")
 		permKey := genPermissionKey(t, "permissionKey")
 
+		orgTeamKeys := []string{"team.view", "team.webhooks.view", "team.inboxes.view", "team.apikeys.view"}
 		repo := &mockRolePermissionRepo{
 			orgRoles: []Role{
-				{Value: OrgOwner, Rank: 3, Permissions: []string{"org.view", "org.settings.manage"}},
-				{Value: OrgAdmin, Rank: 2, Permissions: []string{"org.view"}},
+				{Value: OrgOwner, Rank: 3, Permissions: append([]string{"org.view", "org.settings.manage"}, orgTeamKeys...)},
+				{Value: OrgAdmin, Rank: 2, Permissions: append([]string{"org.view"}, orgTeamKeys...)},
 				{Value: OrgMember, Rank: 1, Permissions: []string{"org.view"}},
 			},
 			teamRoles: []Role{
@@ -203,27 +204,21 @@ func TestPreservation_OrgFallbackForTeams(t *testing.T) {
 			t.Fatalf("failed to create permission cache: %v", err)
 		}
 
-		// Org repo: user IS an org member with admin or owner role
 		orgRepo := &mockOrgMembershipRepo{
-			membership: &domain.OrgMembership{
-				UserID: userID,
-				OrgID:  orgID,
-				Role:   userOrgRole,
-			},
+			membership: &domain.OrgMembership{UserID: userID, OrgID: orgID, Role: userOrgRole},
 		}
 		// Team repo: user is NOT a team member, but the team belongs to this org
 		teamRepo := &mockTeamMembershipRepo{err: errors.New("not found"), teamOrgID: orgID}
 		checker := NewChecker(orgRepo, teamRepo, cache)
-
-		uc := &auth.UserContext{
-			UserID: userID,
-		}
-		r := makeRequest(uc)
+		r := makeRequest(&auth.UserContext{UserID: userID})
 
 		err = checker.RequireTeamPermission(r, orgID, teamID, permKey)
-		if err != nil {
-			t.Fatalf("org fallback should grant access: userOrgRole=%q (rank >= 2) for permKey=%q, but got: %v",
-				userOrgRole, permKey, err)
+		explicit := cache.HasPermission(ScopeOrg, userOrgRole, permKey)
+		if explicit && err != nil {
+			t.Fatalf("org role %q explicitly holds %q; fallback should grant, got %v", userOrgRole, permKey, err)
+		}
+		if !explicit && err == nil {
+			t.Fatalf("org role %q does not hold %q; fallback must not grant on rank alone", userOrgRole, permKey)
 		}
 	})
 }

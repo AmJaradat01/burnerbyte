@@ -71,16 +71,12 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Check if user is admin/owner using permission cache rank instead of hardcoded role string comparison
+	// Org roles that manage teams see every team; everyone else sees only the
+	// teams they belong to. Decided by the org-scoped permission rather than a
+	// rank threshold so custom org roles behave as configured.
 	isAdmin := uc.IsSystemAdmin
-	if !isAdmin && RBAC != nil && RBAC.Cache() != nil {
-		membership, err := RBAC.GetOrgRole(r.Context(), uc.UserID, orgID)
-		if err == nil {
-			rank := RBAC.Cache().GetRank(membership)
-			if rank >= 2 { // admin rank or higher
-				isAdmin = true
-			}
-		}
+	if !isAdmin && RBAC != nil {
+		isAdmin = RBAC.HasOrgPermission(r, orgID, "org.teams.manage")
 	}
 
 	if isAdmin {
@@ -255,7 +251,7 @@ func (h *TeamHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Self-protection: prevent modifying users at the same or higher rank
-	if checkTeamRankAbove(w, r, teamID, userID) {
+	if checkTeamRankAbove(w, r, orgID, teamID, userID) {
 		return
 	}
 	var input domain.ChangeTeamRoleInput

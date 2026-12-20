@@ -2,8 +2,11 @@ package rbac
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/google/uuid"
@@ -21,6 +24,14 @@ const (
 	TeamMember = "member"
 )
 
+// Role scopes. Org and team roles live in separate namespaces: both seed a
+// "member" role, and the two carry entirely different permission sets and
+// ranks. Every cache lookup is keyed by scope so one can never shadow the other.
+const (
+	ScopeOrg  = "org"
+	ScopeTeam = "team"
+)
+
 // defaultCache is a package-level reference to the permission cache,
 // used by ValidOrgRole/ValidTeamRole for callers that don't have access to a Checker.
 var defaultCache *PermissionCache
@@ -29,10 +40,14 @@ var defaultCache *PermissionCache
 // Call this at startup after creating the PermissionCache.
 func SetDefaultCache(pc *PermissionCache) { defaultCache = pc }
 
+// DefaultCache returns the package-level permission cache (nil in tests that
+// never installed one).
+func DefaultCache() *PermissionCache { return defaultCache }
+
 // ValidOrgRole checks if a role string is a valid org role using the permission cache.
 func ValidOrgRole(role string) bool {
 	if defaultCache != nil {
-		return defaultCache.HasRole(role)
+		return defaultCache.HasRole(ScopeOrg, role)
 	}
 	// Fallback for tests without cache
 	return role == OrgOwner || role == OrgAdmin || role == OrgMember
@@ -41,10 +56,42 @@ func ValidOrgRole(role string) bool {
 // ValidTeamRole checks if a role string is a valid team role using the permission cache.
 func ValidTeamRole(role string) bool {
 	if defaultCache != nil {
-		return defaultCache.HasRole(role)
+		return defaultCache.HasRole(ScopeTeam, role)
 	}
 	// Fallback for tests without cache
 	return role == TeamLead || role == TeamMember
+}
+
+// OrgRoleRank returns the rank of an org role from the default cache, falling
+// back to the built-in ranks when no cache is installed (unit tests).
+func OrgRoleRank(role string) int {
+	if defaultCache != nil {
+		return defaultCache.GetRank(ScopeOrg, role)
+	}
+	switch role {
+	case OrgOwner:
+		return 3
+	case OrgAdmin:
+		return 2
+	case OrgMember:
+		return 1
+	}
+	return 0
+}
+
+// TeamRoleRank returns the rank of a team role from the default cache, falling
+// back to the built-in ranks when no cache is installed (unit tests).
+func TeamRoleRank(role string) int {
+	if defaultCache != nil {
+		return defaultCache.GetRank(ScopeTeam, role)
+	}
+	switch role {
+	case TeamLead:
+		return 2
+	case TeamMember:
+		return 1
+	}
+	return 0
 }
 
 // ── Repository interfaces ──
@@ -74,12 +121,20 @@ type RolePermissionRepo interface {
 
 // ── Permission Cache ──
 
-// PermissionCache holds an in-memory map of roleValue → permission keys and ranks,
-// loaded from the database. Thread-safe via sync.RWMutex.
+// cacheKey namespaces a role value by its scope ("org:member", "team:member").
+func cacheKey(scope, roleValue string) string { return scope + ":" + roleValue }
+
+// PermissionCache holds an in-memory map of (scope, roleValue) → permission keys
+// and ranks, loaded from the database. Thread-safe via sync.RWMutex.
+//
+// The cache is per-process. Mutations made through the admin role endpoints
+// refresh the local copy and broadcast an invalidation (see cfgsync) so every
+// other API replica reloads too; a periodic refresh backs that up in case a
+// pub/sub message is lost across a Redis reconnect.
 type PermissionCache struct {
 	mu          sync.RWMutex
-	permissions map[string]map[string]bool // roleValue → set of permission keys
-	ranks       map[string]int             // roleValue → rank
+	permissions map[string]map[string]bool // "scope:value" → set of permission keys
+	ranks       map[string]int             // "scope:value" → rank
 	repo        RolePermissionRepo
 }
 
@@ -100,7 +155,7 @@ func (pc *PermissionCache) load(ctx context.Context) error {
 	perms := make(map[string]map[string]bool)
 	ranks := make(map[string]int)
 
-	for _, scope := range []string{"org", "team"} {
+	for _, scope := range []string{ScopeOrg, ScopeTeam} {
 		roles, err := pc.repo.ListRoles(ctx, scope)
 		if err != nil {
 			return fmt.Errorf("failed to list %s roles: %w", scope, err)
@@ -110,8 +165,9 @@ func (pc *PermissionCache) load(ctx context.Context) error {
 			for _, p := range role.Permissions {
 				permSet[p] = true
 			}
-			perms[role.Value] = permSet
-			ranks[role.Value] = role.Rank
+			k := cacheKey(scope, role.Value)
+			perms[k] = permSet
+			ranks[k] = role.Rank
 		}
 	}
 
@@ -127,39 +183,43 @@ func (pc *PermissionCache) Refresh(ctx context.Context) error {
 	return pc.load(ctx)
 }
 
-// HasPermission checks if the given role has the specified permission key.
-func (pc *PermissionCache) HasPermission(roleValue, permissionKey string) bool {
+// HasPermission checks if the role of the given scope has the specified permission key.
+func (pc *PermissionCache) HasPermission(scope, roleValue, permissionKey string) bool {
 	pc.mu.RLock()
 	defer pc.mu.RUnlock()
-	if permSet, ok := pc.permissions[roleValue]; ok {
+	if permSet, ok := pc.permissions[cacheKey(scope, roleValue)]; ok {
 		return permSet[permissionKey]
 	}
 	return false
 }
 
-// GetRank returns the rank for the given role value, or 0 if not found.
-func (pc *PermissionCache) GetRank(roleValue string) int {
+// GetRank returns the rank for the given scoped role, or 0 if not found.
+func (pc *PermissionCache) GetRank(scope, roleValue string) int {
 	pc.mu.RLock()
 	defer pc.mu.RUnlock()
-	return pc.ranks[roleValue]
+	return pc.ranks[cacheKey(scope, roleValue)]
 }
 
-// HasRole checks if a role value exists in the permission cache.
-func (pc *PermissionCache) HasRole(roleValue string) bool {
+// HasRole checks if a role value exists in the given scope.
+func (pc *PermissionCache) HasRole(scope, roleValue string) bool {
 	pc.mu.RLock()
 	defer pc.mu.RUnlock()
-	_, exists := pc.permissions[roleValue]
+	_, exists := pc.permissions[cacheKey(scope, roleValue)]
 	return exists
 }
 
-// TeamPermissionKeys returns all permission keys for team-scoped roles.
+// TeamPermissionKeys returns all team.* permission keys held by team-scoped roles.
 func (pc *PermissionCache) TeamPermissionKeys() []string {
 	pc.mu.RLock()
 	defer pc.mu.RUnlock()
 	seen := make(map[string]bool)
-	for _, permSet := range pc.permissions {
+	prefix := ScopeTeam + ":"
+	for k, permSet := range pc.permissions {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
 		for key := range permSet {
-			if len(key) > 5 && key[:5] == "team." {
+			if strings.HasPrefix(key, "team.") {
 				seen[key] = true
 			}
 		}
@@ -168,18 +228,27 @@ func (pc *PermissionCache) TeamPermissionKeys() []string {
 	for k := range seen {
 		keys = append(keys, k)
 	}
+	sort.Strings(keys)
 	return keys
 }
 
 // ── Checker ──
 
 var (
-	ErrUnauthorized     = fmt.Errorf("unauthorized")
-	ErrNotOrgMember     = fmt.Errorf("not a member of this organization")
-	ErrNotTeamMember    = fmt.Errorf("not a member of this team")
-	ErrInsufficientOrg  = fmt.Errorf("insufficient org permissions")
-	ErrInsufficientTeam = fmt.Errorf("insufficient team permissions")
+	ErrUnauthorized     = errors.New("unauthorized")
+	ErrNotOrgMember     = errors.New("not a member of this organization")
+	ErrNotTeamMember    = errors.New("not a member of this team")
+	ErrInsufficientOrg  = errors.New("insufficient org permissions")
+	ErrInsufficientTeam = errors.New("insufficient team permissions")
+	// ErrRankTooLow is returned when the actor tries to act on a member at the
+	// same or a higher rank, or to grant a role at or above their own rank.
+	ErrRankTooLow = errors.New("cannot modify users at the same or higher rank")
 )
+
+// orgTeamOverridePermission is the org permission that lets an org-level role
+// manage team memberships (role changes, removals) in teams the actor does not
+// belong to, subject to the org-rank rule in RequireTeamRankAbove.
+const orgTeamOverridePermission = "org.teams.manage"
 
 type Checker struct {
 	org   OrgMembershipRepo
@@ -200,6 +269,24 @@ func (c *Checker) GetOrgRole(ctx context.Context, userID, orgID uuid.UUID) (stri
 	return m.Role, nil
 }
 
+// OrgRank returns the rank of the user's org role (0 when not a member).
+func (c *Checker) OrgRank(ctx context.Context, userID, orgID uuid.UUID) int {
+	if c.cache == nil {
+		return 0
+	}
+	role, err := c.GetOrgRole(ctx, userID, orgID)
+	if err != nil {
+		return 0
+	}
+	return c.cache.GetRank(ScopeOrg, role)
+}
+
+// HasOrgPermission reports whether the user's org role holds permissionKey.
+// System admins always do.
+func (c *Checker) HasOrgPermission(r *http.Request, orgID uuid.UUID, permissionKey string) bool {
+	return c.RequireOrgPermission(r, orgID, permissionKey) == nil
+}
+
 // ── Permission-based methods ──
 
 // RequireOrgPermission checks if the user's org role has the specified permission key.
@@ -216,14 +303,20 @@ func (c *Checker) RequireOrgPermission(r *http.Request, orgID uuid.UUID, permiss
 	if err != nil {
 		return ErrNotOrgMember
 	}
-	if c.cache != nil && c.cache.HasPermission(m.Role, permissionKey) {
+	if c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
 		return nil
 	}
 	return ErrInsufficientOrg
 }
 
 // RequireTeamPermission checks if the user's team role (or org-level fallback) has the specified permission key.
-// System admins bypass. Org admins/owners get implicit team access via org-level fallback.
+// System admins bypass.
+//
+// The org-level fallback consults the user's ORG role and grants a team
+// permission only when that org role explicitly holds the team.* key (the
+// seeded owner/admin roles do; see migration 000053). It no longer grants
+// everything to "rank >= 2", and an org role can never borrow the permissions
+// of the team role that happens to share its name.
 func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID, permissionKey string) error {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
@@ -245,19 +338,11 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 		return ErrNotTeamMember
 	}
 
-	// Org-level fallback: if the user's org role rank >= admin rank (2), grant access.
-	// Also check if the org role explicitly has the team permission key.
+	// Org-level fallback: only an explicit grant of this team key on the
+	// caller's org-scoped role counts.
 	m, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
-	if err == nil && c.cache != nil {
-		orgRoleRank := c.cache.GetRank(m.Role)
-		if orgRoleRank >= 2 {
-			// Org admin or higher — implicit access to all team operations
-			return nil
-		}
-		// Check if the org role has the team permission key explicitly
-		if c.cache.HasPermission(m.Role, permissionKey) {
-			return nil
-		}
+	if err == nil && c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
+		return nil
 	}
 
 	// Team-level check
@@ -265,7 +350,7 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 	if err != nil {
 		return ErrNotTeamMember
 	}
-	if c.cache != nil && c.cache.HasPermission(tm.Role, permissionKey) {
+	if c.cache != nil && c.cache.HasPermission(ScopeTeam, tm.Role, permissionKey) {
 		return nil
 	}
 	return ErrInsufficientTeam
@@ -289,17 +374,20 @@ func (c *Checker) RequireRankAbove(r *http.Request, orgID, targetUserID uuid.UUI
 	if err != nil {
 		return ErrNotOrgMember
 	}
-	actorRank := c.cache.GetRank(actorMembership.Role)
-	targetRank := c.cache.GetRank(targetMembership.Role)
+	actorRank := c.cache.GetRank(ScopeOrg, actorMembership.Role)
+	targetRank := c.cache.GetRank(ScopeOrg, targetMembership.Role)
 	if actorRank <= targetRank {
-		return fmt.Errorf("cannot modify users at the same or higher rank")
+		return ErrRankTooLow
 	}
 	return nil
 }
 
-// RequireTeamRankAbove checks that the acting user's team role rank is strictly higher than the target user's.
-// Used for self-protection on team role change operations.
-func (c *Checker) RequireTeamRankAbove(r *http.Request, teamID, targetUserID uuid.UUID) error {
+// RequireCanGrantOrgRole checks that the acting user may hand out newRole in
+// the org: the role's rank must be strictly below the actor's own rank, and the
+// owner role can only be granted by an existing owner. System admins are exempt.
+// This is what stops an admin from promoting anyone (themselves included, via a
+// second account) to admin or owner.
+func (c *Checker) RequireCanGrantOrgRole(r *http.Request, orgID uuid.UUID, newRole string) error {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
 		return ErrUnauthorized
@@ -307,20 +395,69 @@ func (c *Checker) RequireTeamRankAbove(r *http.Request, teamID, targetUserID uui
 	if uc.IsSystemAdmin {
 		return nil
 	}
-	actorMembership, err := c.team.GetMembership(r.Context(), uc.UserID, teamID)
+	actor, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
 	if err != nil {
-		return ErrNotTeamMember
+		return ErrNotOrgMember
+	}
+	if newRole == OrgOwner {
+		if actor.Role == OrgOwner {
+			return nil
+		}
+		return errors.New("only an owner can grant the owner role")
+	}
+	if c.cache == nil {
+		return ErrInsufficientOrg
+	}
+	if c.cache.GetRank(ScopeOrg, newRole) >= c.cache.GetRank(ScopeOrg, actor.Role) {
+		return errors.New("cannot grant a role at or above your own rank")
+	}
+	return nil
+}
+
+// RequireTeamRankAbove checks that the acting user outranks the target member
+// of the team. It passes when either:
+//   - both are team members and the actor's team rank is strictly higher, or
+//   - the actor's org role holds org.teams.manage and the actor's org rank is
+//     strictly higher than the target's org rank (org admins/owners managing a
+//     team they are not part of, without reaching peers or superiors).
+//
+// System admins bypass. The target must be a member of the team.
+func (c *Checker) RequireTeamRankAbove(r *http.Request, orgID, teamID, targetUserID uuid.UUID) error {
+	uc := auth.GetUser(r.Context())
+	if uc == nil {
+		return ErrUnauthorized
+	}
+	if uc.IsSystemAdmin {
+		return nil
+	}
+	if c.cache == nil {
+		return ErrInsufficientTeam
 	}
 	targetMembership, err := c.team.GetMembership(r.Context(), targetUserID, teamID)
 	if err != nil {
 		return ErrNotTeamMember
 	}
-	actorRank := c.cache.GetRank(actorMembership.Role)
-	targetRank := c.cache.GetRank(targetMembership.Role)
-	if actorRank <= targetRank {
-		return fmt.Errorf("cannot modify users at the same or higher rank")
+
+	// Team-rank path.
+	if actorMembership, err := c.team.GetMembership(r.Context(), uc.UserID, teamID); err == nil {
+		if c.cache.GetRank(ScopeTeam, actorMembership.Role) > c.cache.GetRank(ScopeTeam, targetMembership.Role) {
+			return nil
+		}
 	}
-	return nil
+
+	// Org-rank path.
+	if actorOrg, err := c.org.GetMembership(r.Context(), uc.UserID, orgID); err == nil &&
+		c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
+		actorRank := c.cache.GetRank(ScopeOrg, actorOrg.Role)
+		targetRank := 0
+		if targetOrg, err := c.org.GetMembership(r.Context(), targetUserID, orgID); err == nil {
+			targetRank = c.cache.GetRank(ScopeOrg, targetOrg.Role)
+		}
+		if actorRank > targetRank {
+			return nil
+		}
+	}
+	return ErrRankTooLow
 }
 
 // RefreshCache is a convenience method to refresh the permission cache.

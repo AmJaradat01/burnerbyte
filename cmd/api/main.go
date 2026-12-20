@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -226,6 +228,27 @@ func main() {
 	if err != nil {
 		slog.Error("failed to initialize permission cache", "error", err)
 		os.Exit(1)
+	}
+	// The cache is per-process: role edits made on one API replica are
+	// broadcast so the others reload too. The publisher receives its own
+	// message, which is harmless (Refresh is idempotent).
+	cfgsync.Subscribe(ctx, rdb, func(key string) {
+		if key != cfgsync.KeyRBAC {
+			return
+		}
+		if err := permCache.Refresh(ctx); err != nil {
+			slog.Error("rbac reload: failed to refresh permission cache", "error", err)
+			return
+		}
+		slog.Info("rbac permission cache reloaded")
+	})
+	invalidateRBAC := func(ctx context.Context) {
+		if err := permCache.Refresh(ctx); err != nil {
+			slog.Error("failed to refresh permission cache", "error", err)
+		}
+		if err := cfgsync.Publish(ctx, rdb, cfgsync.KeyRBAC); err != nil {
+			slog.Error("failed to broadcast permission cache invalidation", "error", err)
+		}
 	}
 	apikeySvc := service.NewAPIKeyService(apikeyRepo, service.WithScopesProvider(permCache.TeamPermissionKeys))
 	auditSvc := service.NewAuditService(auditRepo)
@@ -546,12 +569,13 @@ func main() {
 				w.WriteHeader(http.StatusNoContent)
 			})
 
-			// Role management (admin only)
+			// Role management (admin only). Every mutation runs in one
+			// transaction and then invalidates the permission cache on this and
+			// every other API replica (see invalidateRBAC).
 			r.With(auth.RequireSystemAdmin).Patch("/admin/roles/{roleId}", func(w http.ResponseWriter, r *http.Request) {
 				roleID, err := uuid.Parse(chi.URLParam(r, "roleId"))
 				if err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid role ID"})
+					writeJSONError(w, http.StatusBadRequest, "invalid role ID")
 					return
 				}
 				var input struct {
@@ -560,38 +584,63 @@ func main() {
 					Permissions []string `json:"permissions"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body"})
+					writeJSONError(w, http.StatusBadRequest, "invalid request body")
 					return
 				}
 
 				// Fetch role before update for diffs
-				var beforeLabel, beforeDesc string
-				var beforePerms []string
-				if oldRole, err := roleRepo.GetRole(r.Context(), roleID); err == nil && oldRole != nil {
-					beforeLabel = oldRole.Label
-					beforeDesc = oldRole.Description
-					beforePerms = oldRole.Permissions
+				oldRole, err := roleRepo.GetRole(r.Context(), roleID)
+				if err != nil {
+					if errors.Is(err, postgres.ErrNotFound) {
+						writeJSONError(w, http.StatusNotFound, "role not found")
+						return
+					}
+					slog.Error("get role failed", "role_id", roleID, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
 				}
+				beforeLabel, beforeDesc, beforePerms := oldRole.Label, oldRole.Description, oldRole.Permissions
+
+				tx, err := pool.Begin(r.Context())
+				if err != nil {
+					slog.Error("begin role update failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
+				}
+				defer tx.Rollback(r.Context()) //nolint:errcheck
+				roleRepoTx := roleRepo.WithTx(tx)
 
 				if input.Label != "" || input.Description != "" {
-					if err := roleRepo.UpdateRole(r.Context(), roleID, input.Label, input.Description); err != nil {
-						w.WriteHeader(http.StatusInternalServerError)
-						json.NewEncoder(w).Encode(map[string]string{"error": "failed to update role"})
+					label, desc := input.Label, input.Description
+					if label == "" {
+						label = beforeLabel
+					}
+					if desc == "" {
+						desc = beforeDesc
+					}
+					if err := roleRepoTx.UpdateRole(r.Context(), roleID, label, desc); err != nil {
+						slog.Error("update role failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to update role")
 						return
 					}
 				}
 				if input.Permissions != nil {
-					if err := roleRepo.SetRolePermissions(r.Context(), roleID, input.Permissions); err != nil {
-						w.WriteHeader(http.StatusInternalServerError)
-						json.NewEncoder(w).Encode(map[string]string{"error": "failed to update permissions"})
+					if err := roleRepoTx.SetRolePermissions(r.Context(), roleID, input.Permissions); err != nil {
+						if errors.Is(err, postgres.ErrUnknownPermission) {
+							writeJSONError(w, http.StatusBadRequest, err.Error())
+							return
+						}
+						slog.Error("set role permissions failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to update permissions")
 						return
 					}
-					// Refresh permission cache after role permission changes
-					if err := handler.RBAC.RefreshCache(r.Context()); err != nil {
-						slog.Error("failed to refresh permission cache", "error", err)
-					}
 				}
+				if err := tx.Commit(r.Context()); err != nil {
+					slog.Error("commit role update failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to update role")
+					return
+				}
+				invalidateRBAC(r.Context())
 
 				afterLabel := input.Label
 				if afterLabel == "" {
@@ -606,7 +655,7 @@ func main() {
 					afterPerms = beforePerms
 				}
 
-				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_updated", "role", roleID, input.Label, map[string]any{
+				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_updated", "role", roleID, afterLabel, map[string]any{
 					"role_id": roleID.String(), "label": input.Label, "description": input.Description, "permissions": input.Permissions,
 					"before": map[string]any{"label": beforeLabel, "description": beforeDesc, "permissions": beforePerms},
 					"after":  map[string]any{"label": afterLabel, "description": afterDesc, "permissions": afterPerms},
@@ -625,33 +674,63 @@ func main() {
 					Permissions []string `json:"permissions"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid request body"})
+					writeJSONError(w, http.StatusBadRequest, "invalid request body")
 					return
 				}
-				if input.Scope != "org" && input.Scope != "team" {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "scope must be org or team"})
+				if input.Scope != rbac.ScopeOrg && input.Scope != rbac.ScopeTeam {
+					writeJSONError(w, http.StatusBadRequest, "scope must be org or team")
 					return
 				}
+				input.Value = strings.TrimSpace(input.Value)
 				if input.Value == "" || input.Label == "" {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "value and label are required"})
+					writeJSONError(w, http.StatusBadRequest, "value and label are required")
+					return
+				}
+				if !roleValueRe.MatchString(input.Value) {
+					writeJSONError(w, http.StatusBadRequest, "value must be 1-50 lowercase letters, digits, '_' or '-'")
+					return
+				}
+				if input.Rank < 0 {
+					writeJSONError(w, http.StatusBadRequest, "rank must be >= 0")
 					return
 				}
 				role := &postgres.Role{ID: uuid.New(), Scope: input.Scope, Value: input.Value, Label: input.Label, Description: input.Description, Rank: input.Rank, IsSystem: false}
-				if err := roleRepo.CreateRole(r.Context(), role); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "failed to create role (value may already exist)"})
+
+				tx, err := pool.Begin(r.Context())
+				if err != nil {
+					slog.Error("begin role create failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
 					return
 				}
-				if len(input.Permissions) > 0 {
-					_ = roleRepo.SetRolePermissions(r.Context(), role.ID, input.Permissions)
-					// Refresh permission cache after new role with permissions
-					if err := handler.RBAC.RefreshCache(r.Context()); err != nil {
-						slog.Error("failed to refresh permission cache", "error", err)
+				defer tx.Rollback(r.Context()) //nolint:errcheck
+				roleRepoTx := roleRepo.WithTx(tx)
+				if err := roleRepoTx.CreateRole(r.Context(), role); err != nil {
+					if errors.Is(err, postgres.ErrConflict) {
+						writeJSONError(w, http.StatusConflict, "a role with this value already exists in this scope")
+						return
 					}
+					slog.Error("create role failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
 				}
+				// A permission failure must not leave a half-created role behind
+				// (the error used to be discarded), so it aborts the transaction.
+				if err := roleRepoTx.SetRolePermissions(r.Context(), role.ID, input.Permissions); err != nil {
+					if errors.Is(err, postgres.ErrUnknownPermission) {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					slog.Error("set role permissions failed", "role_id", role.ID, "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
+				}
+				if err := tx.Commit(r.Context()); err != nil {
+					slog.Error("commit role create failed", "error", err)
+					writeJSONError(w, http.StatusInternalServerError, "failed to create role")
+					return
+				}
+				role.Permissions = input.Permissions
+				invalidateRBAC(r.Context())
 				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_created", "role", role.ID, input.Label, map[string]any{
 					"scope": input.Scope, "value": input.Value, "label": input.Label, "permissions": input.Permissions,
 				})
@@ -663,17 +742,29 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Delete("/admin/roles/{roleId}", func(w http.ResponseWriter, r *http.Request) {
 				roleID, err := uuid.Parse(chi.URLParam(r, "roleId"))
 				if err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					json.NewEncoder(w).Encode(map[string]string{"error": "invalid role ID"})
+					writeJSONError(w, http.StatusBadRequest, "invalid role ID")
 					return
+				}
+				roleName := roleID.String()
+				if existing, err := roleRepo.GetRole(r.Context(), roleID); err == nil {
+					roleName = existing.Scope + ":" + existing.Value
 				}
 				if err := roleRepo.DeleteRole(r.Context(), roleID); err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					json.NewEncoder(w).Encode(map[string]string{"error": "failed to delete role"})
+					switch {
+					case errors.Is(err, postgres.ErrNotFound):
+						writeJSONError(w, http.StatusNotFound, "role not found or is a system role")
+					case errors.Is(err, postgres.ErrRoleInUse):
+						writeJSONError(w, http.StatusConflict, err.Error())
+					default:
+						slog.Error("delete role failed", "role_id", roleID, "error", err)
+						writeJSONError(w, http.StatusInternalServerError, "failed to delete role")
+					}
 					return
 				}
-				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_deleted", "role", roleID, roleID.String(), map[string]any{
-					"role_id": roleID.String(),
+				// The deleted role must stop resolving immediately on every replica.
+				invalidateRBAC(r.Context())
+				handler.Audit.RecordEnhanced(r, uuid.Nil, "admin.role_deleted", "role", roleID, roleName, map[string]any{
+					"role_id": roleID.String(), "role": roleName,
 				})
 				w.WriteHeader(http.StatusNoContent)
 			})
@@ -829,6 +920,9 @@ func main() {
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))
+	// Backstop for the pub/sub invalidation: a replica that missed a reload
+	// message (e.g. across a Redis reconnect) converges within this interval.
+	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
 	go wm.Start(workerCtx)
 
 	go func() {
@@ -859,6 +953,16 @@ func main() {
 	workerCancel()
 
 	slog.Info("api server stopped")
+}
+
+// roleValueRe constrains custom role values: they are stored in membership
+// rows and compared verbatim, so keep them to a simple slug.
+var roleValueRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,49}$`)
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {
