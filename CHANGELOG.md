@@ -5,6 +5,37 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Cross-org domain-assignment IDOR.** Unassign, AssignDomain, UpdateAssignment and ListAssignments now require both the team and the domain to belong to the URL's org (404 otherwise); the unassign conflict lists only that assignment's inboxes, and creator emails only to callers who may view members.
+- **RBAC role cache keyed by scope.** Org and team roles sharing a name (`member`) collided in the permission cache, so an org member could be treated as a member of any team. Lookups are scope-aware, the org fallback in `RequireTeamPermission` requires an explicit `team.*` permission on the org role (migration 53 grants these to the system owner/admin roles), role changes are pushed to every replica over Redis, and role create/update/delete validate their input and run in a transaction.
+- **Role escalation.** Granting an org role requires outranking it (owner only by owners); granting a team role is limited to the actor's own team rank unless their org role holds `org.teams.manage`. Removing team members and deactivating org members require outranking the target.
+- **Team membership requires org membership**, with a single error for non-members and unknown accounts so the endpoints cannot probe for registered emails.
+- **Former members lose access immediately.** Inbox, email, attachment and WebSocket access require that the caller is still in the team holding the inbox's domain; leaving or being removed from a team, deactivation and transfers expire the affected inboxes. Inaccessible resources answer 404, never 403.
+- **Team leads can no longer override org-controlled assignment settings** (`access_level`, `attachments_enabled`); TTL settings at every level are validated and capped by the parent max.
+- **Webhook stats** are bound to the team; webhook updates validate events. **Invite revocation** is scoped to the org.
+- **Domain squatting.** A name held by another org that never verified ownership (TXT), with no assignments or inboxes, is released after `workers.unverified_domain_ttl` (default 7 days). Verified domains stay unique.
+- **Quota fields** (`max_domains`, `max_teams`, `max_inboxes_per_domain`, `max_attachment_size_mb`) in org settings are system-admin only.
+- **Audit logs no longer store email subjects** for `email.received`.
+
+### Fixed
+- Concurrency: inbox quotas, team/domain limits, and last-owner/last-lead checks run in transactions under advisory locks, so concurrent requests cannot overshoot a limit or leave an org without an owner or a team without a lead.
+- The domain-level `max_inboxes_per_domain` is enforced (capped by the org quota), a team's limit counts only its own inboxes, and a count failure fails the request instead of skipping the limit. The default inbox TTL is clamped to the effective max.
+- The public demo user is exempt from the 50-inbox per-user cap and bounded instead by `demo.max_inboxes` (default 200), expiring its oldest inboxes.
+- ExtendTTL rejects non-positive durations and extends stored emails with the inbox. Inbox search escapes LIKE wildcards.
+- Org settings persist `renewal_policy` / `renewal_ttl`.
+- Accepting an invite as an existing member, duplicate initial members or domains in CreateTeam, and AcceptInvite team assignments no longer abort the transaction; inviting an existing member is rejected. CreateTeam's initial domains must be verified.
+- Domain and team transfers expire inboxes and drop Redis keys before removing assignments, all in one transaction.
+- Deleting an org keeps its audit history (migration 51: the FK sets `org_id` to NULL and the rows are stamped with the org's id and name); `org.deleted` is recorded as a platform event.
+- Custom roles work end to end: membership and invite roles reference the `roles` table by scope instead of fixed CHECK constraints (migration 52), and deleting an assigned role is refused.
+- Retention: a `retention` worker purges audit logs (`workers.audit_log_retention`, default 1 year) and webhook delivery logs (`workers.webhook_delivery_retention`, default 30 days).
+- Database errors are logged and answered with a generic 500 instead of being echoed to clients.
+
+### Note
+- Sessions are global, so deactivating a user revokes their sessions only when they belong to no other org.
+- `inboxes.domain_assignment_id` cascades on delete, so unassigning with force and transfers remove the expired inbox rows with the assignment.
+
 ## v1.24.0 (September 2026) — Documentation moved out of this repository
 
 ### Removed
