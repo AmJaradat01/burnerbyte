@@ -301,6 +301,14 @@ type WorkersConfig struct {
 	WebhookRetryInterval time.Duration `mapstructure:"webhook_retry_interval"`
 	ReconcilerInterval   time.Duration `mapstructure:"reconciler_interval"`
 	AnalyticsInterval    time.Duration `mapstructure:"analytics_interval"`
+
+	// DNSDowngradeThreshold is how many consecutive negative DNS checks
+	// (record missing, not matching, or NXDOMAIN) the background recheck
+	// needs before it downgrades a verified record. Transient failures
+	// (timeouts, SERVFAIL) never count. 1 disables the hysteresis.
+	DNSDowngradeThreshold int `mapstructure:"dns_downgrade_threshold"`
+	// DNSLookupTimeout bounds each individual MX/TXT lookup.
+	DNSLookupTimeout time.Duration `mapstructure:"dns_lookup_timeout"`
 }
 
 func Load() (*Config, error) {
@@ -484,6 +492,8 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.webhook_retry_interval", "1m")
 	v.SetDefault("workers.reconciler_interval", "1m")
 	v.SetDefault("workers.analytics_interval", "5m")
+	v.SetDefault("workers.dns_downgrade_threshold", 2)
+	v.SetDefault("workers.dns_lookup_timeout", "5s")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

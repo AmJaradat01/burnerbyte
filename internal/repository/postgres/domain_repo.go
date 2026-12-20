@@ -384,3 +384,58 @@ func (r *DomainRepo) scanRow(rows pgx.Rows) (*domain.Domain, error) {
 	_ = json.Unmarshal(settings, &d.Settings)
 	return &d, nil
 }
+
+// DNSRecheckState is the slice of a domain row the background DNS recheck
+// reads and writes: the three verification flags plus the consecutive
+// negative-check counters used for downgrade hysteresis.
+type DNSRecheckState struct {
+	ID          uuid.UUID
+	DomainName  string
+	MXVerified  bool
+	TXTVerified bool
+	SPFVerified bool
+	MXNegative  int
+	TXTNegative int
+	SPFNegative int
+}
+
+// ListDNSRecheckBatch returns up to limit domains ordered by id, starting
+// after afterID (uuid.Nil for the first page). Keyset pagination keeps the
+// walk stable while rows are inserted or deleted concurrently, which
+// OFFSET-based paging does not.
+func (r *DomainRepo) ListDNSRecheckBatch(ctx context.Context, afterID uuid.UUID, limit int) ([]DNSRecheckState, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT id, domain_name, mx_verified, txt_verified, spf_verified,
+		        mx_negative_checks, txt_negative_checks, spf_negative_checks
+		   FROM domains
+		  WHERE id > $1
+		  ORDER BY id
+		  LIMIT $2`, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DNSRecheckState
+	for rows.Next() {
+		var s DNSRecheckState
+		if err := rows.Scan(&s.ID, &s.DomainName, &s.MXVerified, &s.TXTVerified, &s.SPFVerified,
+			&s.MXNegative, &s.TXTNegative, &s.SPFNegative); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// UpdateDNSRecheck persists the outcome of a background recheck: the flags,
+// the negative-check streaks and the check timestamp.
+func (r *DomainRepo) UpdateDNSRecheck(ctx context.Context, s DNSRecheckState) error {
+	_, err := r.db.Exec(ctx,
+		`UPDATE domains
+		    SET mx_verified = $2, txt_verified = $3, spf_verified = $4,
+		        mx_negative_checks = $5, txt_negative_checks = $6, spf_negative_checks = $7,
+		        dns_last_checked_at = NOW()
+		  WHERE id = $1`,
+		s.ID, s.MXVerified, s.TXTVerified, s.SPFVerified, s.MXNegative, s.TXTNegative, s.SPFNegative)
+	return err
+}

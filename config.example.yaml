@@ -167,6 +167,12 @@ workers:
   webhook_retry_interval: 1m
   reconciler_interval: 1m
   analytics_interval: 5m
+  # Consecutive negative DNS answers (record missing / NXDOMAIN) required
+  # before the background recheck downgrades a verified record. Timeouts and
+  # SERVFAIL never count. 1 = downgrade on the first negative answer.
+  dns_downgrade_threshold: 2
+  # Upper bound on each MX/TXT lookup made by DNS verification.
+  dns_lookup_timeout: 5s
 
 # Encryption at rest for sensitive DB values (SSO client secrets, SMTP passwords,
 # object-storage credentials). Strongly recommended. Env var: ENCRYPTION_KEY.
