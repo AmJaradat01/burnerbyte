@@ -81,6 +81,9 @@ func main() {
 			"(openssl rand -hex 32) before starting.")
 		os.Exit(1)
 	}
+	for _, w := range config.DefaultCredentialWarnings(cfg) {
+		slog.Warn(w)
+	}
 
 	ctx := context.Background()
 
