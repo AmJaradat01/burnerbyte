@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	dnspkg "github.com/amjaradat01/burnerbyte/internal/dns"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -159,7 +160,8 @@ func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input do
 	d.Status = ComputeStatus(d)
 
 	// Async auto-verify
-	go s.autoVerify(d.ID, d.DomainName)
+	domainID, name := d.ID, d.DomainName
+	bgtask.Go("domain-auto-verify", func(ctx context.Context) { s.autoVerify(ctx, domainID, name) })
 
 	return d, nil
 }
@@ -188,8 +190,7 @@ func (s *DomainService) releaseStaleClaim(ctx context.Context, repo *postgres.Do
 	return ok
 }
 
-func (s *DomainService) autoVerify(domainID uuid.UUID, domainName string) {
-	ctx := context.Background()
+func (s *DomainService) autoVerify(ctx context.Context, domainID uuid.UUID, domainName string) {
 	expectedTXT := dnspkg.GenerateVerificationRecord(domainID.String())
 	mx, mxErr := dnspkg.VerifyMX(domainName, s.cfg.SMTP.Hostname)
 	txt, txtErr := dnspkg.VerifyTXT(domainName, expectedTXT)

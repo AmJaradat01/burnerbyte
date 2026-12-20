@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/amjaradat01/burnerbyte/internal/audit"
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/database"
@@ -197,6 +198,14 @@ func main() {
 	case <-serverDone:
 	case <-time.After(30 * time.Second):
 		slog.Warn("smtpd: workers did not finish within 30s; unprocessed mail remains spooled")
+	}
+	// Webhook deliveries for mail already stored run in background tasks; let
+	// them finish (or record that they were cut short) before the database
+	// pool closes.
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+	defer drainCancel()
+	if err := bgtask.Shutdown(drainCtx); err != nil {
+		slog.Warn("smtpd: background tasks abandoned", "error", err)
 	}
 	slog.Info("smtpd stopped")
 }

@@ -293,3 +293,43 @@ func TestVerifyV1(t *testing.T) {
 		t.Fatalf("unexpected signature %q", got)
 	}
 }
+
+// A delivery cut short by shutdown says nothing about the endpoint, so it must
+// not be recorded as a failure (which counts towards auto-disabling it).
+func TestShutdownAbandonedDeliveryIsNotAFailure(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	st := newFakeStore(hook(srv.URL))
+	// A long backoff: the delivery is waiting to retry when shutdown arrives.
+	d := testDispatcher(st, time.Second, 3, []time.Duration{time.Hour}, WithDisableAfter(1))
+
+	parent, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		d.deliver(parent, st.hooks[0], "email.received", []byte(`{}`))
+	}()
+	for hits.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("delivery did not stop when its context was cancelled")
+	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.failures != 0 || !st.active {
+		t.Fatalf("failures=%d active=%v: an abandoned delivery was counted against the endpoint", st.failures, st.active)
+	}
+	if len(st.logs) != 1 {
+		t.Fatalf("logged %d attempts, want the 1 that ran", len(st.logs))
+	}
+}

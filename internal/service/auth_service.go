@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
@@ -203,7 +204,7 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 	// Send verification email (non-blocking). Always when verification is
 	// required — otherwise the new account could never sign in.
 	if (s.cfg.EmailVerificationEnabled() || requireVerification) && s.emailVerifyRepo != nil && s.mailer != nil {
-		go func() {
+		bgtask.Go("verification-email", func(ctx context.Context) {
 			token := generateSecureToken(32)
 			tokenHash := postgres.HashToken(token)
 			ttl := s.cfg.EmailVerification.TTL
@@ -211,17 +212,17 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 				ttl = 24 * time.Hour
 			}
 			expiresAt := time.Now().Add(ttl)
-			if err := s.emailVerifyRepo.Create(context.Background(), user.ID, tokenHash, expiresAt); err != nil {
+			if err := s.emailVerifyRepo.Create(ctx, user.ID, tokenHash, expiresAt); err != nil {
 				slog.Error("failed to create email verification token", "error", err, "user_id", user.ID)
 				return
 			}
 			verifyURL := fmt.Sprintf("%s/verify-email?token=%s", s.cfg.Server.FrontendURL, token)
-			if err := s.mailer.Send(user.Email, "Verify your email", "verify_email.html", map[string]string{
+			if err := s.mailer.SendContext(ctx, user.Email, "Verify your email", "verify_email.html", map[string]string{
 				"VerifyURL": verifyURL,
 			}); err != nil {
 				slog.Error("failed to send verification email", "error", err, "email", user.Email)
 			}
-		}()
+		})
 	}
 
 	return user, tokenPair, nil
@@ -265,12 +266,14 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 		if res.AccountLocked && user != nil && s.mailer != nil {
 			policy := s.cfg.LockoutPolicy()
 			to := user.Email
-			go func() {
-				_ = s.mailer.Send(to, "Account locked", "lockout.html", map[string]string{
+			bgtask.Go("lockout-email", func(ctx context.Context) {
+				if err := s.mailer.SendContext(ctx, to, "Account locked", "lockout.html", map[string]string{
 					"Attempts": fmt.Sprintf("%d", policy.MaxAttempts),
 					"Duration": policy.Duration.String(),
-				})
-			}()
+				}); err != nil {
+					slog.Error("failed to send lockout email", "error", err)
+				}
+			})
 		}
 		return nil, nil, ErrInvalidCredentials
 	}
@@ -741,12 +744,14 @@ func (s *AuthService) ForgotPassword(ctx context.Context, input domain.ForgotPas
 	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.cfg.Server.FrontendURL, rawToken)
 	slog.Info("password reset requested", "user_id", user.ID)
 
-	go func() {
-		_ = s.mailer.Send(user.Email, "Reset your password", "password_reset.html", map[string]string{
+	bgtask.Go("password-reset-email", func(ctx context.Context) {
+		if err := s.mailer.SendContext(ctx, user.Email, "Reset your password", "password_reset.html", map[string]string{
 			"ResetURL":  resetURL,
 			"ExpiresIn": mailer.HumanDuration(ttl),
-		})
-	}()
+		}); err != nil {
+			slog.Error("failed to send password reset email", "error", err, "user_id", user.ID)
+		}
+	})
 
 	return nil
 }
