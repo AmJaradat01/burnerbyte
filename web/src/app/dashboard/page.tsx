@@ -206,10 +206,11 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
   const totalSenderEmails = topSenders?.reduce((s, d) => s + d.count, 0) ?? 0;
 
   // Peak hour from insights
+  const peakHours = insights?.peak_hours;
   const peakHour = useMemo(() => {
-    if (!insights?.peak_hours?.length) return null;
-    return insights.peak_hours.reduce((max, h) => h.count > max.count ? h : max, insights.peak_hours[0]);
-  }, [insights?.peak_hours]);
+    if (!peakHours?.length) return null;
+    return peakHours.reduce((max, h) => (h.count > max.count ? h : max), peakHours[0]);
+  }, [peakHours]);
 
   if (isError) return <ErrorState message="Failed to load dashboard" onRetry={() => refetch()} />;
 

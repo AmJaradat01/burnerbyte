@@ -1343,7 +1343,9 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
     }
   };
 
-  const daysLeft = Math.max(0, Math.ceil((new Date(inv.expires_at).getTime() - Date.now()) / 86400000));
+  // Captured once per row mount; render itself must stay pure.
+  const [now] = useState(() => Date.now());
+  const daysLeft = Math.max(0, Math.ceil((new Date(inv.expires_at).getTime() - now) / 86400000));
 
   return (
     <div className="flex items-center justify-between rounded-lg border p-3">

@@ -21,7 +21,6 @@
 const SSR_ORIGIN = "http://ssr.invalid";
 
 // \x00-\x20 covers every ASCII control character plus space; \x7f is DEL.
-// eslint-disable-next-line no-control-regex
 const UNSAFE_CHARS = /[\x00-\x20\x7f\\]|%5c/i;
 
 export function safeRedirect(url: string | null | undefined): string {
