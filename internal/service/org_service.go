@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -650,11 +651,12 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 	}
 
 	// Send invite email. The request context is cancelled as soon as the
-	// response is written, so the goroutine works on a detached context with
-	// its own bound; using ctx here made the org lookup fail (empty org name
-	// in the invite) whenever the response won the race.
-	go func() {
-		bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailer.DefaultSendTimeout+10*time.Second)
+	// response is written, so the task works on its own context with its own
+	// bound; using ctx here made the org lookup fail (empty org name in the
+	// invite) whenever the response won the race. bgtask lets shutdown wait
+	// for the send instead of closing the database under it.
+	bgtask.Go("invite-email", func(taskCtx context.Context) {
+		bg, cancel := context.WithTimeout(taskCtx, mailer.DefaultSendTimeout+10*time.Second)
 		defer cancel()
 		orgName := ""
 		if org, err := s.orgRepo.GetByID(bg, orgID); err == nil {
@@ -669,7 +671,7 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		}); err != nil {
 			slog.Error("failed to send invite email", "error", err)
 		}
-	}()
+	})
 
 	return invite, nil
 }
@@ -1095,10 +1097,9 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 	}
 
 	// Phase 3: Send invite emails asynchronously
-	go func() {
+	bgtask.Go("bulk-invite-email", func(bg context.Context) {
 		// Detached from the request (see InviteMember); each send below is
 		// bounded individually by the mailer's own timeouts.
-		bg := context.WithoutCancel(ctx)
 		orgName := ""
 		lookupCtx, cancel := context.WithTimeout(bg, 10*time.Second)
 		if org, err := s.orgRepo.GetByID(lookupCtx, orgID); err == nil {
@@ -1116,7 +1117,7 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 				slog.Error("failed to send bulk invite email", "email", ct.email, "error", err)
 			}
 		}
-	}()
+	})
 
 	return result, nil
 }

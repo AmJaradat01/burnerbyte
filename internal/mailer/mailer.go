@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 )
 
@@ -80,16 +81,16 @@ func (m *Mailer) Send(to, subject, templateName string, data any) error {
 	return m.SendContext(ctx, to, subject, templateName, data)
 }
 
-// SendAsync sends in a new goroutine with a context detached from any
-// request (a request context is cancelled as soon as the response is
+// SendAsync sends in a background task (see package bgtask, which lets
+// shutdown wait for it) with a context detached from any request (a request context is cancelled as soon as the response is
 // written, which would abort the send) but still bounded by the send
 // timeout. Failures are logged; label identifies the message kind in logs.
 func (m *Mailer) SendAsync(label, to, subject, templateName string, data any) {
-	go func() {
-		if err := m.Send(to, subject, templateName, data); err != nil {
+	bgtask.Go("mail:"+label, func(ctx context.Context) {
+		if err := m.SendContext(ctx, to, subject, templateName, data); err != nil {
 			slog.Error("mailer: async send failed", "kind", label, "to", to, "error", err)
 		}
-	}()
+	})
 }
 
 // SendContext renders the template and delivers the message. The whole

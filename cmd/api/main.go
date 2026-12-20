@@ -28,6 +28,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/audit"
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/config"
@@ -950,7 +951,11 @@ func main() {
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
 	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
-	go wm.Start(workerCtx)
+	workersDone := make(chan struct{})
+	go func() {
+		defer close(workersDone)
+		wm.Start(workerCtx)
+	}()
 
 	go func() {
 		slog.Info("api server starting", "addr", addr)
@@ -976,8 +981,27 @@ func main() {
 	adminHub.CloseAll()
 	rateLimiter.Stop()
 
-	// Stop background workers and wait for in-flight jobs.
+	// Stop the scheduled workers and wait for the jobs in flight: a cleanup
+	// pass deleting storage objects or a DNS recheck must not have the
+	// database pool and Redis client closed underneath it (both close when
+	// main returns). Each job's context is cancelled, so this is bounded by
+	// how quickly the current statement returns; the shutdown deadline is a
+	// backstop. The HTTP drain above may have used part of that deadline, so
+	// the remaining work gets a fresh one.
 	workerCancel()
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+	defer drainCancel()
+	select {
+	case <-workersDone:
+	case <-drainCtx.Done():
+		slog.Warn("background workers did not stop before the shutdown deadline")
+	}
+
+	// Then the one-off work requests started and did not wait for: mail
+	// sends, webhook deliveries, domain auto-verification.
+	if err := bgtask.Shutdown(drainCtx); err != nil {
+		slog.Warn("shutdown: background tasks abandoned", "error", err)
+	}
 
 	slog.Info("api server stopped")
 }
