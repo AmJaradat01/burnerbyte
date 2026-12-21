@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,6 +66,52 @@ type UpdateTeamInput struct {
 	Name        *string       `json:"name,omitempty"`
 	Description *string       `json:"description,omitempty"`
 	Settings    *TeamSettings `json:"settings,omitempty"`
+	// ClearMaxInboxesPerDomain is set when the request sent
+	// settings.max_inboxes_per_domain as null: remove the team's override.
+	ClearMaxInboxesPerDomain bool `json:"-"`
+}
+
+// UnmarshalJSON decodes an update and gives an explicit JSON null inside
+// "settings" its natural meaning, "remove this override". With plain
+// pointer fields a null decoded exactly like an absent field, so a client
+// clearing a team's max inbox TTL (which sends null) silently changed
+// nothing. A null TTL becomes "" and a null attachments_enabled becomes
+// "inherit", the values the settings merge already treats as a clear.
+func (in *UpdateTeamInput) UnmarshalJSON(data []byte) error {
+	type plain UpdateTeamInput
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var raw struct {
+		Settings map[string]json.RawMessage `json:"settings"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for key, v := range raw.Settings {
+		if string(v) != "null" {
+			continue
+		}
+		if p.Settings == nil {
+			p.Settings = &TeamSettings{}
+		}
+		switch key {
+		case "max_inbox_ttl":
+			empty := ""
+			p.Settings.MaxInboxTTL = &empty
+		case "default_inbox_ttl":
+			empty := ""
+			p.Settings.DefaultInboxTTL = &empty
+		case "attachments_enabled":
+			inherit := "inherit"
+			p.Settings.AttachmentsEnabled = &inherit
+		case "max_inboxes_per_domain":
+			p.ClearMaxInboxesPerDomain = true
+		}
+	}
+	*in = UpdateTeamInput(p)
+	return nil
 }
 
 type AddTeamMemberInput struct {

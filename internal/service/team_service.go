@@ -417,8 +417,12 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 	if input.Description != nil {
 		team.Description = input.Description
 	}
-	if input.Settings != nil {
-		if err := s.applyTeamSettings(ctx, orgID, &team.Settings, input.Settings); err != nil {
+	if input.Settings != nil || input.ClearMaxInboxesPerDomain {
+		in := input.Settings
+		if in == nil {
+			in = &domain.TeamSettings{}
+		}
+		if err := s.applyTeamSettings(ctx, orgID, &team.Settings, in, input.ClearMaxInboxesPerDomain); err != nil {
 			return nil, err
 		}
 	}
@@ -429,10 +433,11 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 }
 
 // applyTeamSettings validates and merges a settings patch. TTLs must parse,
-// be positive and stay within the org's (or platform's) max; an empty string
-// or "inherit" clears a TTL override. The merged default may not exceed the
-// merged max.
-func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cur *domain.TeamSettings, in *domain.TeamSettings) error {
+// be positive and stay within the org's (or platform's) max; an empty string,
+// "inherit" or JSON null (decoded to "" by UpdateTeamInput) clears a TTL
+// override. clearMaxInboxes removes the max_inboxes_per_domain override. The
+// merged default may not exceed the merged max.
+func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cur *domain.TeamSettings, in *domain.TeamSettings, clearMaxInboxes bool) error {
 	org, err := s.orgRepo.GetByID(ctx, orgID)
 	if err != nil {
 		return err
@@ -484,7 +489,9 @@ func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cu
 			return err
 		}
 	}
-	if in.MaxInboxesPerDomain != nil {
+	if clearMaxInboxes {
+		merged.MaxInboxesPerDomain = nil
+	} else if in.MaxInboxesPerDomain != nil {
 		if err := s.validateMaxInboxesPerDomain(*in.MaxInboxesPerDomain); err != nil {
 			return err
 		}
