@@ -316,7 +316,7 @@ func main() {
 	authHandler := handler.NewAuthHandler(authSvc, ssoMgr, cfg, ssoStateStore)
 	// /auth/sso-status answers enforce_sso for the signed-in caller.
 	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
-	orgHandler := handler.NewOrgHandler(orgSvc, userRepo)
+	orgHandler := handler.NewOrgHandler(orgSvc, authSvc, cfg.Security.ReauthWindow())
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)

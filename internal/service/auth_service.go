@@ -993,8 +993,9 @@ func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.U
 	return enforced
 }
 
-// Errors returned by DeleteAccount and ConfirmSSOReauth.
+// Errors returned by ConfirmIdentity, DeleteAccount and ConfirmSSOReauth.
 var (
+	ErrPasswordRequired     = errors.New("password is required")
 	ErrIncorrectPassword    = errors.New("incorrect password")
 	ErrDeleteEmailMismatch  = errors.New("type your account's email address to confirm")
 	ErrReauthRequired       = errors.New("sign in again to confirm it's you, then retry")
@@ -1004,31 +1005,56 @@ var (
 	ErrSSOIdentityNotLinked = errors.New("no identity from this provider is linked to your account")
 )
 
+// ConfirmIdentity checks that the caller of an irreversible action (deleting
+// the account or an organization) is the account holder, not just someone
+// holding their access token.
+//
+// Accounts with a password must give it, whether or not they also have an
+// SSO identity linked: ErrPasswordRequired when it is missing,
+// ErrIncorrectPassword when it does not match. Accounts without one must have
+// proven their identity on the session making the request (a sign-in, or a
+// re-authentication with their identity provider through ConfirmSSOReauth)
+// within security.reauth_max_age, else ErrReauthRequired.
+func (s *AuthService) ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return s.confirmIdentity(ctx, user, sessionID, password)
+}
+
+func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, sessionID uuid.UUID, password string) error {
+	if user.PasswordHash != nil {
+		if password == "" {
+			return ErrPasswordRequired
+		}
+		if !auth.CheckPassword(*user.PasswordHash, password) {
+			return ErrIncorrectPassword
+		}
+		return nil
+	}
+	if !s.recentlyAuthenticated(ctx, user.ID, sessionID) {
+		return ErrReauthRequired
+	}
+	return nil
+}
+
 // DeleteAccount permanently deletes the caller's account.
 //
-// Accounts with a password confirm with it. Accounts without one (SSO only)
-// cannot, so they confirm by typing their email address and must have proven
-// their identity recently on the session making the request: a sign-in, or a
-// re-authentication with their identity provider (ConfirmSSOReauth), within
-// security.reauth_max_age. A stolen access token alone, or a session left
-// open on a shared machine, is then not enough to destroy the account.
+// The caller confirms with ConfirmIdentity. Accounts without a password
+// additionally type their email address, so a stray click on a recently
+// signed-in session is not enough to destroy the account.
 func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.UUID, input domain.DeleteAccountInput) error {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	if user.PasswordHash != nil {
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			return ErrIncorrectPassword
-		}
-	} else {
-		if domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
-			return ErrDeleteEmailMismatch
-		}
-		if !s.recentlyAuthenticated(ctx, userID, sessionID) {
-			return ErrReauthRequired
-		}
+	if user.PasswordHash == nil && domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
+		return ErrDeleteEmailMismatch
+	}
+	if err := s.confirmIdentity(ctx, user, sessionID, input.Password); err != nil {
+		return err
 	}
 
 	slog.Info("account deleted", "user_id", userID, "email", user.Email)

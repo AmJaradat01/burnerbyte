@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { api, ApiError } from "@/lib/api";
+import { api } from "@/lib/api";
+import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
+import { SSOReauthButtons } from "@/components/sso-reauth";
 import { useAuthStore } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,15 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Loader2, ShieldCheck, Trash2 } from "lucide-react";
-
-interface SSOIdentity { provider: string; email: string }
-interface SSOStatusProvider { name: string; label: string; enabled: boolean }
-
-/** Whether a DELETE /auth/me refusal asks for a fresh sign-in. */
-function isReauthRequired(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 403 && (err.data as { code?: string } | undefined)?.code === "reauth_required";
-}
+import { AlertTriangle, ArrowLeft, ShieldCheck, Trash2 } from "lucide-react";
 
 export default function DeleteAccountPage() {
   const user = useAuthStore((s) => s.user);
@@ -29,38 +22,22 @@ export default function DeleteAccountPage() {
   const [deleting, setDeleting] = useState(false);
   const [needsReauth, setNeedsReauth] = useState(false);
   const [reauthenticated, setReauthenticated] = useState(false);
-  const [redirecting, setRedirecting] = useState<string | null>(null);
 
   // Accounts without a password (created through SSO) confirm by typing their
   // email and, unless they signed in moments ago, re-authenticating with their
-  // identity provider. Older servers did not send has_password.
-  const hasPassword = user ? (user.has_password ?? !user.sso_provider) : true;
-
-  const { data: identities } = useQuery({
-    queryKey: ["sso-identities"],
-    queryFn: () => api.get<SSOIdentity[]>("/auth/me/sso"),
-    enabled: !!user && !hasPassword,
-  });
-  const { data: ssoStatus } = useQuery({
-    queryKey: ["sso-status", user?.id],
-    queryFn: () => api.get<{ providers?: SSOStatusProvider[] }>("/auth/sso-status"),
-    enabled: !!user && !hasPassword,
-    staleTime: 60000,
-  });
+  // identity provider.
+  const hasPassword = userHasPassword(user);
 
   // Back from the identity provider: /profile/delete?reauth=ok or ?reauth_error=…
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ok = params.get("reauth");
-    const error = params.get("reauth_error");
-    if (!ok && !error) return;
-    window.history.replaceState(null, "", window.location.pathname);
-    if (ok === "ok") {
+    const result = consumeReauthResult();
+    if (!result) return;
+    if (result.ok) {
       setReauthenticated(true); // eslint-disable-line react-hooks/set-state-in-effect -- one-time read of the return URL
       toast.success("Identity confirmed", { description: "Type your email address below to delete your account." });
-    } else if (error) {
+    } else {
       setNeedsReauth(true);
-      toast.error("Couldn't confirm your identity", { description: error, duration: 8000 });
+      toast.error("Couldn't confirm your identity", { description: result.error, duration: 8000 });
     }
   }, []);
 
@@ -73,10 +50,6 @@ export default function DeleteAccountPage() {
 
   const emailMatches = confirm.trim().toLowerCase() === user.email.toLowerCase();
   const canSubmit = hasPassword ? confirm === "DELETE" && password.length > 0 : emailMatches;
-
-  const labelFor = (provider: string) =>
-    ssoStatus?.providers?.find((p) => p.name === provider)?.label ?? provider;
-  const linkedProviders = Array.from(new Set((identities ?? []).map((i) => i.provider)));
 
   const handleDelete = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -96,17 +69,6 @@ export default function DeleteAccountPage() {
       }
     } finally {
       setDeleting(false);
-    }
-  };
-
-  const startReauth = async (provider: string) => {
-    setRedirecting(provider);
-    try {
-      const res = await api.post<{ redirect_url: string }>(`/auth/sso/${encodeURIComponent(provider)}/reauth`);
-      window.location.assign(res.redirect_url);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't start re-authentication");
-      setRedirecting(null);
     }
   };
 
@@ -145,18 +107,10 @@ export default function DeleteAccountPage() {
               Your account has no password, so deleting it requires a recent sign-in. Sign in again with your identity
               provider; you&apos;ll come back here to finish.
             </p>
-            {linkedProviders.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No identity provider is linked to your account. Sign out and sign in again, then delete your account right away.
-              </p>
-            ) : (
-              linkedProviders.map((p) => (
-                <Button key={p} variant="outline" className="w-full gap-2" onClick={() => startReauth(p)} disabled={redirecting !== null}>
-                  {redirecting === p && <Loader2 className="h-4 w-4 animate-spin" />}
-                  Sign in again with {labelFor(p)}
-                </Button>
-              ))
-            )}
+            <SSOReauthButtons
+              returnTo="/profile/delete"
+              noProviderHint="No identity provider is linked to your account. Sign out and sign in again, then delete your account right away."
+            />
           </CardContent>
         </Card>
       )}
