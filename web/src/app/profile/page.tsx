@@ -38,10 +38,13 @@ export default function ProfilePage() {
     }
   }, [qc]);
 
+  // sso-status answers enforce_sso for the signed-in caller, so it is cached
+  // per user (never shared with the anonymous answer the login page gets).
   const { data: ssoStatus } = useQuery({
-    queryKey: ["sso-status"],
+    queryKey: ["sso-status", user?.id],
     queryFn: () => api.get<{ enabled: boolean; enforce_sso?: boolean }>("/auth/sso-status"),
     staleTime: 60000,
+    enabled: !!user,
   });
 
   if (!user) return (
@@ -59,8 +62,10 @@ export default function ProfilePage() {
     : user.email[0].toUpperCase()) || "?";
 
   const isSSO = !!user.sso_provider;
+  // Older servers did not send has_password; fall back to the SSO marker.
+  const hasPassword = user.has_password ?? !isSSO;
   const enforceSSO = ssoStatus?.enforce_sso ?? false;
-  const hidePassword = isSSO || enforceSSO;
+  const hidePassword = !hasPassword || enforceSSO;
 
   return (
     <div className="space-y-6">
@@ -97,7 +102,7 @@ export default function ProfilePage() {
             <Card>
               <CardHeader>
                 <CardTitle className="text-sm">Password</CardTitle>
-                <CardDescription>{enforceSSO ? "Password changes are disabled. Your organization requires SSO." : `Managed by ${user.sso_provider}. Change it through your identity provider.`}</CardDescription>
+                <CardDescription>{enforceSSO ? "Password changes are disabled. Your organization requires SSO." : `You sign in with ${user.sso_provider || "single sign-on"}, so this account has no password. Manage your credentials with your identity provider.`}</CardDescription>
               </CardHeader>
             </Card>
           )}
@@ -324,11 +329,12 @@ interface SSOStatusResponse { enabled: boolean; providers?: SSOStatusProvider[];
 
 function ConnectedAccountsCard() {
   const qc = useQueryClient();
+  const userId = useAuthStore((s) => s.user?.id);
   const [unlinking, setUnlinking] = useState<string | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
 
   const { data: identities, isLoading } = useQuery({ queryKey: ["sso-identities"], queryFn: () => api.get<SSOIdentity[]>("/auth/me/sso") });
-  const { data: ssoStatus } = useQuery({ queryKey: ["sso-status"], queryFn: () => api.get<SSOStatusResponse>("/auth/sso-status"), staleTime: 60000 });
+  const { data: ssoStatus } = useQuery({ queryKey: ["sso-status", userId], queryFn: () => api.get<SSOStatusResponse>("/auth/sso-status"), staleTime: 60000, enabled: !!userId });
 
   const providers = (ssoStatus?.providers ?? []).filter((p) => p.enabled);
   const linkedProviders = new Set((identities ?? []).map((i) => i.provider));
@@ -340,7 +346,7 @@ function ConnectedAccountsCard() {
 
   const handleUnlink = async (provider: string) => {
     setUnlinking(provider);
-    try { await api.del(`/auth/me/sso/${provider}`); qc.invalidateQueries({ queryKey: ["sso-identities"] }); toast.success(`${provider} unlinked`); }
+    try { await api.del(`/auth/me/sso/${encodeURIComponent(provider)}`); qc.invalidateQueries({ queryKey: ["sso-identities"] }); toast.success(`${provider} unlinked`); }
     catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); }
     finally { setUnlinking(null); }
   };

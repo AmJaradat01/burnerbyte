@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { ResendVerification } from "@/components/resend-verification";
 import { Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { AuthShell } from "@/components/layout/auth-shell";
 
@@ -16,7 +17,7 @@ export default function VerifyEmailPage() {
 
   useEffect(() => {
     if (!token) return;
-    api.get(`/auth/verify-email/${token}`)
+    api.get(`/auth/verify-email/${encodeURIComponent(token)}`)
       .then(() => setStatus("success"))
       .catch(() => setStatus("error"));
   }, [token]);
@@ -48,6 +49,14 @@ export default function VerifyEmailPage() {
               {status === "error" && "The verification link is invalid or expired."}
             </CardDescription>
           </CardHeader>
+          {status === "error" && (
+            <CardContent className="space-y-2">
+              <p className="text-sm text-muted-foreground text-center">
+                Verification links expire after a while. Enter your email to get a fresh one.
+              </p>
+              <ResendVerification />
+            </CardContent>
+          )}
           <CardFooter className="justify-center">
             <Link href="/login" className="text-sm text-muted-foreground hover:underline transition-colors duration-150">Go to sign in</Link>
           </CardFooter>

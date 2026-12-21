@@ -5,7 +5,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/stores/auth-store";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, API_BASE } from "@/lib/api";
+import { ssoStartUrl } from "@/lib/sso";
+import { ResendVerification } from "@/components/resend-verification";
 import { passwordRequirements, passwordStrength } from "@/lib/password-policy";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -152,8 +154,17 @@ export default function RegisterPage() {
             <CardTitle className="text-xl font-bold tracking-tight">Verify your email</CardTitle>
             <CardDescription>{verificationMessage}</CardDescription>
           </CardHeader>
-          <CardContent className="text-center text-sm text-muted-foreground">
-            We sent a verification link to <span className="font-medium text-foreground">{email}</span>.
+          <CardContent className="space-y-4 text-sm text-muted-foreground">
+            {/* Worded so it holds whether or not the address already had an
+                account: the server answers both the same way. */}
+            <p className="text-center">
+              Look for a message at <span className="font-medium text-foreground">{email}</span>. If you already have an
+              account with this address, the email explains how to sign in or reset your password instead.
+            </p>
+            <div className="space-y-2">
+              <p className="text-center text-xs">Nothing arrived after a few minutes? Check your spam folder, or:</p>
+              <ResendVerification email={email.trim()} />
+            </div>
           </CardContent>
           <CardFooter>
             <Button className="w-full" asChild>
@@ -183,7 +194,7 @@ export default function RegisterPage() {
                     <div className="space-y-2">
                       {sso.providers.filter(p => p.enabled).map((p) => (
                         <Button key={p.name} variant="outline" className="w-full gap-2" asChild>
-                          <a href={`/api/v1/auth/sso/${p.name}`}>
+                          <a href={ssoStartUrl(API_BASE, p.name)}>
                             <ProviderIcon providerType={p.provider_type} />
                             Continue with {p.label}
                           </a>

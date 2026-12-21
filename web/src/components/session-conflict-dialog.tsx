@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { Globe, Monitor, Smartphone, Tablet, Clock, Loader2 } from "lucide-react";
 import { UAParser } from "ua-parser-js";
 import type { User, TokenPair, Session } from "@/types";
+import { isLoginBindingMismatch, LOGIN_HANDOFF_FAILED } from "@/lib/login-binding";
 
 interface SessionConflictResponse {
   pending_token: string;
@@ -108,6 +109,9 @@ export function SessionConflictDialog({
           setPendingToken(conflict.pending_token);
           setSessions(conflict.sessions);
           toast.error("Session list changed. Please choose again.");
+        } else if (isLoginBindingMismatch(err)) {
+          toast.error(LOGIN_HANDOFF_FAILED, { duration: 8000 });
+          onClose();
         } else if (err.status === 401) {
           toast.error("Your session has expired. Please log in again.");
           onClose();

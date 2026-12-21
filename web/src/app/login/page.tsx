@@ -4,7 +4,10 @@ import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/stores/auth-store";
-import { api, setAccessToken, setSessionHint } from "@/lib/api";
+import { api, API_BASE, setAccessToken, setSessionHint } from "@/lib/api";
+import { ssoStartUrl } from "@/lib/sso";
+import { isEmailUnverified, isLoginBindingMismatch, LOGIN_HANDOFF_FAILED } from "@/lib/login-binding";
+import { ResendVerification } from "@/components/resend-verification";
 import { safeRedirect } from "@/lib/safe-redirect";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -19,8 +22,6 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { SessionConflictDialog } from "@/components/session-conflict-dialog";
 import type { Session } from "@/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
-
 interface SSOStatusProvider {
   name: string;
   provider_type: string;
@@ -31,7 +32,6 @@ interface SSOStatusProvider {
 interface SSOStatus {
   enabled: boolean;
   allow_registration: boolean;
-  enforce_sso?: boolean;
   providers?: SSOStatusProvider[];
 }
 
@@ -42,6 +42,9 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [ssoLoading, setSsoLoading] = useState<string | null>(null);
+  // Set when the server refused the sign-in because the address is not
+  // verified yet: offers to send the link again.
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
   const login = useAuthStore((s) => s.login);
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const sessionConflict = useAuthStore((s) => s.sessionConflict);
@@ -74,7 +77,9 @@ export default function LoginPage() {
           fetchMe().then(() => router.replace(redirect));
         })
         .catch(() => {
-          toast.error("SSO login failed: code expired or invalid. Please try again.");
+          // The code is single-use, short-lived and only redeemable by the
+          // browser that went through the identity provider.
+          toast.error("SSO sign-in failed", { description: LOGIN_HANDOFF_FAILED, duration: 10000 });
         });
       return;
     }
@@ -106,7 +111,11 @@ export default function LoginPage() {
             },
           });
         })
-        .catch(() => {
+        .catch((err) => {
+          if (isLoginBindingMismatch(err)) {
+            toast.error(LOGIN_HANDOFF_FAILED, { duration: 10000 });
+            return;
+          }
           toast.error("Session conflict expired. Please try again.");
         });
       return;
@@ -126,6 +135,7 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setUnverifiedEmail(null);
     try {
       await login(email, password);
       // If sessionConflict was set (409), the dialog will handle it — don't navigate
@@ -136,6 +146,7 @@ export default function LoginPage() {
       const redirect = safeRedirect(searchParams.get("redirect"));
       router.push(redirect);
     } catch (err) {
+      if (isEmailUnverified(err)) setUnverifiedEmail(email.trim());
       toast.error(err instanceof Error ? err.message : "Login failed");
     } finally {
       setLoading(false);
@@ -155,7 +166,10 @@ export default function LoginPage() {
   };
 
   const ssoEnabled = sso?.enabled ?? false;
-  const enforceSSO = sso?.enforce_sso ?? false;
+  // enforce_sso is not consulted here: it describes the signed-in caller's
+  // organizations, and a visitor on this page has none yet. When an org
+  // enforces SSO the server refuses the password sign-in with a message
+  // saying so.
   const ssoProviders = (sso?.providers ?? []).filter((p) => p.enabled);
 
   return (
@@ -164,15 +178,15 @@ export default function LoginPage() {
           <CardHeader className="text-center pb-2">
             <CardTitle className="text-xl font-bold tracking-tight">Sign in</CardTitle>
             <CardDescription className="text-sm">
-              {enforceSSO ? "Sign in with SSO to continue" : "Enter your credentials to continue"}
+              Enter your credentials to continue
             </CardDescription>
           </CardHeader>
 
           {ssoEnabled && ssoProviders.length > 0 && (
-            <CardContent className={enforceSSO ? "" : "pb-0"}>
+            <CardContent className="pb-0">
               <div className="space-y-2">
                 {ssoProviders.map((p) => (
-                  <a key={p.name} href={`${API_BASE}/auth/sso/${p.name}`} onClick={() => setSsoLoading(p.name)}>
+                  <a key={p.name} href={ssoStartUrl(API_BASE, p.name)} onClick={() => setSsoLoading(p.name)}>
                     <Button variant="outline" className="w-full gap-2 mb-1" type="button" disabled={ssoLoading === p.name}>
                       {ssoLoading === p.name ? <Loader2 className="h-4 w-4 animate-spin" /> : <ProviderIcon providerType={p.provider_type} />}
                       {ssoLoading === p.name ? `Redirecting to ${p.label}…` : `Sign in with ${p.label}`}
@@ -183,8 +197,7 @@ export default function LoginPage() {
             </CardContent>
           )}
 
-          {!enforceSSO && (
-            <>
+          <>
               {ssoEnabled && (
                 <div className="relative px-6 py-3">
                   <Separator />
@@ -236,6 +249,12 @@ export default function LoginPage() {
                   <Button type="submit" className="w-full h-11 font-semibold" disabled={loading}>
                     {loading ? "Signing in…" : "Sign in"}
                   </Button>
+                  {unverifiedEmail && (
+                    <div className="rounded-md border p-3 text-sm space-y-2">
+                      <p>Your email address hasn&apos;t been verified yet. Open the link we emailed you, or get a new one.</p>
+                      <ResendVerification email={unverifiedEmail} />
+                    </div>
+                  )}
                 </CardContent>
                 <CardFooter className="flex justify-between text-sm">
                   <Link href="/forgot-password" className="text-muted-foreground hover:text-foreground transition-colors duration-150 text-xs">Forgot password?</Link>
@@ -244,14 +263,8 @@ export default function LoginPage() {
                   )}
                 </CardFooter>
               </form>
-            </>
-          )}
+          </>
 
-          {enforceSSO && (
-            <CardFooter className="justify-center">
-              <p className="text-xs text-muted-foreground">Your organization requires SSO authentication</p>
-            </CardFooter>
-          )}
         </Card>
 
       {sessionConflict && (
