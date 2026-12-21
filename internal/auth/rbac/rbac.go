@@ -387,6 +387,14 @@ func (c *Checker) RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uu
 	return ErrInsufficientTeam
 }
 
+// TeamInOrg reports whether teamID belongs to orgID. Routes that authorize
+// without RequireTeamPermission (a creator revoking their own API key) use it
+// to bind the URL's {teamId} to its {orgId}.
+func (c *Checker) TeamInOrg(ctx context.Context, orgID, teamID uuid.UUID) bool {
+	teamOrgID, err := c.team.GetTeamOrgID(ctx, teamID)
+	return err == nil && teamOrgID == orgID
+}
+
 // RequireRankAbove checks that the acting user's org role rank is strictly higher than the target user's.
 // Used for self-protection on role change operations.
 func (c *Checker) RequireRankAbove(r *http.Request, orgID, targetUserID uuid.UUID) error {

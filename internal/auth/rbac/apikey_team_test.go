@@ -53,3 +53,49 @@ func TestRequireTeamPermission_APIKeyBoundToItsTeam(t *testing.T) {
 		t.Fatalf("session access must be unchanged: %v", err)
 	}
 }
+
+// An API key acts with the intersection of its scopes and its creator's
+// current team role, on every check: a scope the creator has lost stops
+// working through the key, and the key never exceeds its own scopes even
+// where the creator's role would allow more.
+func TestRequireTeamPermissionCtx_APIKeyScopesAndCreatorRole(t *testing.T) {
+	orgID, teamID := uuid.New(), uuid.New()
+	cache, err := NewPermissionCache(context.Background(), &mockRolePermissionRepo{
+		orgRoles: []Role{{Value: "member", Rank: 1}},
+		teamRoles: []Role{
+			{Value: "lead", Rank: 2, Permissions: []string{"team.emails.view", "team.webhooks.manage"}},
+			{Value: "member", Rank: 1, Permissions: []string{"team.emails.view"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamRepo := &mockTeamMembershipRepo{membership: &domain.TeamMembership{Role: "lead"}, teamOrgID: orgID}
+	checker := NewChecker(&mockOrgMembershipRepo{membership: &domain.OrgMembership{Role: "member"}}, teamRepo, cache)
+	ctx := context.WithValue(context.Background(), auth.UserContextKey, &auth.UserContext{
+		UserID: uuid.New(), AuthMethod: auth.AuthMethodAPIKey, APIKeyTeamID: teamID,
+		APIKeyScopes: []string{"team.webhooks.manage"},
+	})
+
+	if err := checker.RequireTeamPermissionCtx(ctx, orgID, teamID, "team.webhooks.manage"); err != nil {
+		t.Fatalf("scope held by key and creator: %v", err)
+	}
+	if err := checker.RequireTeamPermissionCtx(ctx, orgID, teamID, "team.emails.view"); !errors.Is(err, ErrAPIKeyScope) {
+		t.Fatalf("creator holds it but the key does not: got %v", err)
+	}
+	teamRepo.membership = &domain.TeamMembership{Role: "member"}
+	if err := checker.RequireTeamPermissionCtx(ctx, orgID, teamID, "team.webhooks.manage"); !errors.Is(err, ErrInsufficientTeam) {
+		t.Fatalf("creator demoted after minting: got %v", err)
+	}
+}
+
+func TestTeamInOrg(t *testing.T) {
+	orgID := uuid.New()
+	checker := NewChecker(&mockOrgMembershipRepo{}, &mockTeamMembershipRepo{teamOrgID: orgID}, nil)
+	if !checker.TeamInOrg(context.Background(), orgID, uuid.New()) {
+		t.Fatal("team in its org reported outside")
+	}
+	if checker.TeamInOrg(context.Background(), uuid.New(), uuid.New()) {
+		t.Fatal("team reported inside another org")
+	}
+}

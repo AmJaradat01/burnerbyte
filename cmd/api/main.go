@@ -274,6 +274,7 @@ func main() {
 	// service layer, once an inbox has been resolved to its team.
 	inboxSvc.SetTeamPermissionChecker(rbacChecker)
 	emailSvc.SetTeamPermissionChecker(rbacChecker)
+	apikeySvc.SetTeamPermissionChecker(rbacChecker)
 	if attachmentSvc != nil {
 		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
 	}

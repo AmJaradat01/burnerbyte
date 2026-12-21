@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
@@ -28,12 +29,18 @@ func (h *APIKeyHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	key, err := h.svc.Generate(r.Context(), teamID, uc.UserID, input)
+	key, err := h.svc.Generate(r.Context(), orgID, teamID, uc.UserID, input)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	auditRecordEnhanced(r, orgID, "apikey.created", "api_key", key.ID, input.Name, map[string]any{"name": input.Name})
+	meta := map[string]any{"name": input.Name, "scopes": key.Scopes}
+	if uc.IsAPIKey() {
+		// Record the key that minted this one, so revoking a leaked key
+		// can be followed by revoking what it created.
+		meta["via_api_key_id"] = uc.APIKeyID.String()
+	}
+	auditRecordEnhanced(r, orgID, "apikey.created", "api_key", key.ID, input.Name, meta)
 	writeJSON(w, http.StatusCreated, key)
 }
 
@@ -73,6 +80,7 @@ func (h *APIKeyHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *APIKeyHandler) Update(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
 	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
 	teamID, _ := uuid.Parse(chi.URLParam(r, "teamId"))
 	if checkTeamPermission(w, r, orgID, teamID, "team.apikeys.manage") {
@@ -92,7 +100,7 @@ func (h *APIKeyHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	key, err := h.svc.Update(r.Context(), teamID, keyID, input)
+	key, err := h.svc.Update(r.Context(), orgID, teamID, keyID, uc.UserID, input)
 	if err != nil {
 		if err.Error() == "API key not found" {
 			writeError(w, http.StatusNotFound, err.Error())
@@ -122,7 +130,25 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
 	teamID, _ := uuid.Parse(chi.URLParam(r, "teamId"))
-	if checkTeamPermission(w, r, orgID, teamID, "team.apikeys.manage") {
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return
+	}
+	// A request made with an API key manages keys only when that key holds
+	// team.apikeys.manage, and only in its own team.
+	if denyByScope(w, r, "team.apikeys.manage") {
+		return
+	}
+	if uc.IsAPIKey() && uc.APIKeyTeamID != teamID {
+		writeError(w, http.StatusForbidden, rbac.ErrAPIKeyWrongTeam.Error())
+		return
+	}
+	// Managers revoke any key of the team; the creator may always revoke
+	// their own, whatever their current role, so a key never outlives its
+	// owner's wish to kill it.
+	canManage := RBAC.RequireTeamPermission(r, orgID, teamID, "team.apikeys.manage") == nil
+	if !canManage && !RBAC.TeamInOrg(r.Context(), orgID, teamID) {
+		writeError(w, http.StatusNotFound, "API key not found")
 		return
 	}
 	id, err := uuid.Parse(chi.URLParam(r, "keyId"))
@@ -137,12 +163,12 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		keyName = key.Name
 	}
 
-	if err := h.svc.Revoke(r.Context(), teamID, id, uc.UserID); err != nil {
+	if err := h.svc.Revoke(r.Context(), teamID, id, uc.UserID, canManage); err != nil {
 		if err.Error() == "API key not found" {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "failed")
+		writeServiceError(w, err)
 		return
 	}
 	resourceName := keyName
@@ -154,6 +180,7 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *APIKeyHandler) Rotate(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
 	orgID, _ := uuid.Parse(chi.URLParam(r, "orgId"))
 	teamID, _ := uuid.Parse(chi.URLParam(r, "teamId"))
 	if checkTeamPermission(w, r, orgID, teamID, "team.apikeys.manage") {
@@ -164,7 +191,7 @@ func (h *APIKeyHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid key ID")
 		return
 	}
-	key, err := h.svc.Rotate(r.Context(), teamID, keyID)
+	key, err := h.svc.Rotate(r.Context(), orgID, teamID, keyID, uc.UserID)
 	if err != nil {
 		if err.Error() == "API key not found" {
 			writeError(w, http.StatusNotFound, err.Error())

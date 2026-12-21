@@ -3365,8 +3365,12 @@
         "responses": {
           "201": {
             "description": "Key created"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires team.apikeys.manage. Every requested scope must be held by the caller in this team right now; when the request is made with an API key, that key must hold team.apikeys.manage and every requested scope as well."
       },
       "get": {
         "tags": [
@@ -3448,8 +3452,15 @@
         "responses": {
           "200": {
             "description": "Key revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
           }
-        }
+        },
+        "description": "Members with team.apikeys.manage may revoke any key of the team. The key's creator may always revoke their own key, whatever their current role. A request made with an API key needs that key to hold team.apikeys.manage."
       },
       "get": {
         "tags": [
@@ -3528,8 +3539,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Only the key's creator may change a key, and the resulting scopes must all be held by the creator (and by the calling key, for a request made with one). Other members with team.apikeys.manage may only disable a key by sending {\"is_active\": false} alone."
       }
     },
     "/orgs/{orgId}/teams/{teamId}/api-keys/{keyId}/rotate": {
@@ -3570,8 +3585,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Issues a new secret, returned once in raw_key. Only the key's creator may rotate it, and the key's scopes must still be held by the creator (and by the calling key, for a request made with one)."
       }
     },
     "/orgs/{orgId}/teams/{teamId}/archive": {
