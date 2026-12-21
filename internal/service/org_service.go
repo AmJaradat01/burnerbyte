@@ -216,73 +216,104 @@ func parsePositiveTTL(field, v string) (time.Duration, error) {
 	return d, nil
 }
 
-// UpdateSettings merges the provided org settings. Quotas are platform
-// limits: only system admins may change them (isSystemAdmin), otherwise an
-// org admin could lift their own caps. TTL fields must be positive durations,
-// default_inbox_ttl may not exceed the effective max, and max_inbox_ttl may not
-// exceed the platform maximum. renewal_policy/renewal_ttl are now persisted.
+// intChanged reports whether a quota field in a settings patch would change
+// the stored value. An absent field (nil) never changes anything.
+func intChanged(patch, stored *int) bool {
+	if patch == nil {
+		return false
+	}
+	return stored == nil || *stored != *patch
+}
+
+// ttlPatch resolves one TTL field of a settings patch: absent (nil) leaves
+// the stored value, an empty or "inherit" value clears the override (nil),
+// anything else is kept as given and validated by the caller.
+func ttlPatch(patch, stored *string) (result *string, cleared bool) {
+	if patch == nil {
+		return stored, false
+	}
+	if v := strings.TrimSpace(*patch); v == "" || v == "inherit" {
+		return nil, true
+	}
+	return patch, false
+}
+
+// UpdateSettings merges the provided org settings.
+//
+// Quotas are platform limits: only system admins may change them
+// (isSystemAdmin), otherwise an org admin could lift their own caps. The check
+// compares against the stored value, so a client that echoes back the whole
+// settings object, quotas included, is not refused for a value it did not
+// change; only an actual change needs a system admin. The same applies to a
+// max_inbox_ttl above the platform maximum that a system admin set.
+//
+// TTL fields must be positive durations; "" or "inherit" clears the org's
+// override so the platform default applies again. default_inbox_ttl may not
+// exceed the effective max, and max_inbox_ttl may not exceed the platform
+// maximum.
 func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settings domain.OrgSettings, isSystemAdmin bool) (*domain.Organization, error) {
 	org, err := s.orgRepo.GetByID(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
+	cur := org.Settings
 
-	quotaChange := settings.MaxDomains != nil || settings.MaxTeams != nil ||
-		settings.MaxInboxesPerDomain != nil || settings.MaxAttachmentSizeMB != nil
+	quotaChange := intChanged(settings.MaxDomains, cur.MaxDomains) ||
+		intChanged(settings.MaxTeams, cur.MaxTeams) ||
+		intChanged(settings.MaxInboxesPerDomain, cur.MaxInboxesPerDomain) ||
+		intChanged(settings.MaxAttachmentSizeMB, cur.MaxAttachmentSizeMB)
 	if quotaChange && !isSystemAdmin {
 		return nil, ErrQuotaSettingRequiresSystemAdmin
 	}
 
-	// Validate ranges
-	if settings.MaxAttachmentSizeMB != nil && *settings.MaxAttachmentSizeMB < 1 {
+	// Validate ranges of the values that change. An unchanged echo of a
+	// stored value is accepted as is.
+	if intChanged(settings.MaxAttachmentSizeMB, cur.MaxAttachmentSizeMB) && *settings.MaxAttachmentSizeMB < 1 {
 		return nil, fmt.Errorf("max_attachment_size_mb must be >= 1")
 	}
-	if settings.MaxDomains != nil && *settings.MaxDomains < 1 {
+	if intChanged(settings.MaxDomains, cur.MaxDomains) && *settings.MaxDomains < 1 {
 		return nil, fmt.Errorf("max_domains must be >= 1")
 	}
-	if settings.MaxTeams != nil && *settings.MaxTeams < 1 {
+	if intChanged(settings.MaxTeams, cur.MaxTeams) && *settings.MaxTeams < 1 {
 		return nil, fmt.Errorf("max_teams must be >= 1")
 	}
-	if settings.MaxInboxesPerDomain != nil && *settings.MaxInboxesPerDomain < 1 {
+	if intChanged(settings.MaxInboxesPerDomain, cur.MaxInboxesPerDomain) && *settings.MaxInboxesPerDomain < 1 {
 		return nil, fmt.Errorf("max_inboxes_per_domain must be >= 1")
 	}
 
 	// TTLs: validate the merged result so a partial update can't leave
 	// default > max.
-	maxTTLStr := org.Settings.MaxInboxTTL
-	if settings.MaxInboxTTL != nil {
-		maxTTLStr = settings.MaxInboxTTL
-	}
-	defTTLStr := org.Settings.DefaultInboxTTL
-	if settings.DefaultInboxTTL != nil {
-		defTTLStr = settings.DefaultInboxTTL
-	}
+	maxTTLStr, _ := ttlPatch(settings.MaxInboxTTL, cur.MaxInboxTTL)
+	defTTLStr, _ := ttlPatch(settings.DefaultInboxTTL, cur.DefaultInboxTTL)
+	renewalTTLStr, _ := ttlPatch(settings.RenewalTTL, cur.RenewalTTL)
+
 	var platformMax time.Duration
 	if s.platformMaxTTL != nil {
 		platformMax = s.platformMaxTTL()
 	}
 	effectiveMax := platformMax
-	if settings.MaxInboxTTL != nil {
-		d, err := parsePositiveTTL("max_inbox_ttl", *settings.MaxInboxTTL)
+	if maxTTLStr != nil && maxTTLStr != cur.MaxInboxTTL {
+		d, err := parsePositiveTTL("max_inbox_ttl", *maxTTLStr)
 		if err != nil {
 			return nil, err
 		}
-		if platformMax > 0 && d > platformMax && !isSystemAdmin {
+		unchanged := cur.MaxInboxTTL != nil && strings.TrimSpace(*cur.MaxInboxTTL) == strings.TrimSpace(*maxTTLStr)
+		if platformMax > 0 && d > platformMax && !isSystemAdmin && !unchanged {
 			return nil, fmt.Errorf("max_inbox_ttl exceeds the platform maximum (%s)", platformMax)
 		}
 	}
 	if maxTTLStr != nil {
-		if d, err := time.ParseDuration(*maxTTLStr); err == nil && d > 0 {
+		if d, err := time.ParseDuration(strings.TrimSpace(*maxTTLStr)); err == nil && d > 0 {
 			effectiveMax = d
 		}
 	}
-	if settings.DefaultInboxTTL != nil {
-		if _, err := parsePositiveTTL("default_inbox_ttl", *settings.DefaultInboxTTL); err != nil {
+	if defTTLStr != nil && defTTLStr != cur.DefaultInboxTTL {
+		if _, err := parsePositiveTTL("default_inbox_ttl", *defTTLStr); err != nil {
 			return nil, err
 		}
 	}
 	if defTTLStr != nil && effectiveMax > 0 {
-		if d, err := time.ParseDuration(*defTTLStr); err == nil && d > effectiveMax {
+		if d, err := time.ParseDuration(strings.TrimSpace(*defTTLStr)); err == nil && d > effectiveMax {
 			return nil, fmt.Errorf("default_inbox_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
 		}
 	}
@@ -294,12 +325,12 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 			return nil, fmt.Errorf("renewal_policy must be one of original, default, fixed")
 		}
 	}
-	renewalPolicy := org.Settings.RenewalPolicy
+	renewalPolicy := cur.RenewalPolicy
 	if settings.RenewalPolicy != nil {
 		renewalPolicy = settings.RenewalPolicy
 	}
-	if settings.RenewalTTL != nil {
-		d, err := parsePositiveTTL("renewal_ttl", *settings.RenewalTTL)
+	if renewalTTLStr != nil && renewalTTLStr != cur.RenewalTTL {
+		d, err := parsePositiveTTL("renewal_ttl", *renewalTTLStr)
 		if err != nil {
 			return nil, err
 		}
@@ -307,26 +338,17 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 			return nil, fmt.Errorf("renewal_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
 		}
 	}
-	if renewalPolicy != nil && *renewalPolicy == "fixed" {
-		renewalTTL := org.Settings.RenewalTTL
-		if settings.RenewalTTL != nil {
-			renewalTTL = settings.RenewalTTL
-		}
-		if renewalTTL == nil || strings.TrimSpace(*renewalTTL) == "" {
-			return nil, fmt.Errorf("renewal_ttl is required when renewal_policy is fixed")
-		}
+	if renewalPolicy != nil && *renewalPolicy == "fixed" && renewalTTLStr == nil {
+		return nil, fmt.Errorf("renewal_ttl is required when renewal_policy is fixed")
 	}
 
 	// Merge: only overwrite fields that are provided
 	if settings.AttachmentsEnabled != nil {
 		org.Settings.AttachmentsEnabled = settings.AttachmentsEnabled
 	}
-	if settings.DefaultInboxTTL != nil {
-		org.Settings.DefaultInboxTTL = settings.DefaultInboxTTL
-	}
-	if settings.MaxInboxTTL != nil {
-		org.Settings.MaxInboxTTL = settings.MaxInboxTTL
-	}
+	org.Settings.DefaultInboxTTL = defTTLStr
+	org.Settings.MaxInboxTTL = maxTTLStr
+	org.Settings.RenewalTTL = renewalTTLStr
 	if settings.MaxAttachmentSizeMB != nil {
 		org.Settings.MaxAttachmentSizeMB = settings.MaxAttachmentSizeMB
 	}
@@ -344,9 +366,6 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 	}
 	if settings.RenewalPolicy != nil {
 		org.Settings.RenewalPolicy = settings.RenewalPolicy
-	}
-	if settings.RenewalTTL != nil {
-		org.Settings.RenewalTTL = settings.RenewalTTL
 	}
 
 	if err := s.orgRepo.Update(ctx, org); err != nil {
