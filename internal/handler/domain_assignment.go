@@ -44,7 +44,7 @@ func (h *DomainAssignmentHandler) ListMyDomains(w http.ResponseWriter, r *http.R
 	if assignments == nil {
 		assignments = []domain.DomainAssignment{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": assignments})
+	writeJSON(w, http.StatusOK, fullListResponse(assignments))
 }
 
 func (h *DomainAssignmentHandler) AssignDomain(w http.ResponseWriter, r *http.Request) {

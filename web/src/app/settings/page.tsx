@@ -30,6 +30,8 @@ import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import type { Organization, OrgSettings, SystemStats } from "@/types";
 import { errorMessage } from "@/lib/errors";
+import { diffOrgIdentity, diffOrgSettings } from "@/lib/org-settings";
+import { buildSSOProviderPayload } from "@/lib/sso-provider-payload";
 import { useRouter } from "next/navigation";
 
 export default function SettingsPage() {
@@ -95,17 +97,27 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
     setSettings(org.settings || {});
   }
 
-  const dirty = name !== org.name || logoUrl !== (org.logo_url ?? "") || JSON.stringify(settings) !== JSON.stringify(org.settings || {});
+  // Only what the user edited is sent. Echoing the whole settings object back
+  // made every save fail for org admins once a system admin had set a quota.
+  const identityPatch = diffOrgIdentity(org, name, logoUrl);
+  const settingsPatch = diffOrgSettings(org.settings || {}, settings);
+  const nameError = name.trim() === "" ? "Name is required" : null;
+  const dirty = Object.keys(identityPatch).length > 0 || Object.keys(settingsPatch).length > 0;
+
+  const persist = async () => {
+    if (Object.keys(identityPatch).length > 0) await api.patch(`/orgs/${org.id}`, identityPatch);
+    if (Object.keys(settingsPatch).length > 0) await api.put(`/orgs/${org.id}/settings`, settingsPatch);
+    await onSaved();
+  };
 
   // Autosave with 2-second debounce
+  const patchKey = JSON.stringify([identityPatch, settingsPatch]);
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || nameError) return;
     const timeout = setTimeout(async () => {
       setAutoSaveStatus("saving");
       try {
-        await api.patch(`/orgs/${org.id}`, { name, logo_url: logoUrl || undefined });
-        await api.put(`/orgs/${org.id}/settings`, settings);
-        onSaved();
+        await persist();
         setAutoSaveStatus("saved");
         setTimeout(() => setAutoSaveStatus("idle"), 2000);
       } catch (err) {
@@ -114,14 +126,13 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
       }
     }, 2000);
     return () => clearTimeout(timeout);
-  }, [dirty, name, logoUrl, settings]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dirty, nameError, patchKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
+    if (nameError) { toast.error(nameError); return; }
     setSaving(true);
     try {
-      await api.patch(`/orgs/${org.id}`, { name, logo_url: logoUrl || undefined });
-      await api.put(`/orgs/${org.id}/settings`, settings);
-      onSaved();
+      await persist();
       toast.success("Settings saved");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Save failed");
@@ -165,7 +176,8 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
               </div>
               <div className="space-y-2">
                 <Label>Name</Label>
-                <Input value={name} onChange={(e) => setName(e.target.value)} />
+                <Input value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameError} />
+                {nameError && <p className="text-xs text-destructive">{nameError}</p>}
               </div>
               <div className="space-y-2">
                 <Label>Slug</Label>
@@ -289,7 +301,7 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
               Saved
             </span>
           )}
-          <Button onClick={save} disabled={saving} size="lg" className="gap-2">
+          <Button onClick={save} disabled={saving || !!nameError} size="lg" className="gap-2">
             <Save className="h-4 w-4" aria-hidden="true" />
             {saving ? "Saving…" : "Save Settings"}
           </Button>
@@ -1243,7 +1255,7 @@ interface DomainMappingPreviewResult {
 const emptyProvider: Partial<SSOProviderData> = {
   name: "", provider_type: "google", client_id: "", client_secret: "", redirect_url: "",
   issuer_url: "", tenant_id: "", auto_provision: false, default_org_role: "member",
-  default_team_role: "member", default_team_id: "", allowed_domains: "", claim_mappings: [], custom_claims: [], enabled: true,
+  default_team_role: "member", default_team_id: undefined, allowed_domains: "", claim_mappings: [], custom_claims: [], enabled: true,
 };
 
 export function SSOProvidersTab() {
@@ -1299,10 +1311,11 @@ export function SSOProvidersTab() {
     if (!editing) return;
     setSaving(true);
     try {
+      const payload = buildSSOProviderPayload(editing);
       if (editing.id) {
-        await api.put(`/admin/sso/providers/${editing.id}`, editing);
+        await api.put(`/admin/sso/providers/${encodeURIComponent(editing.id)}`, payload);
       } else {
-        await api.post("/admin/sso/providers", editing);
+        await api.post("/admin/sso/providers", payload);
       }
       qc.invalidateQueries({ queryKey: ["admin-sso-providers"] });
       setEditing(null);
@@ -1504,13 +1517,16 @@ export function SSOProvidersTab() {
               <div className={`${!editing.auto_provision ? "opacity-60" : ""}`}>
                 <div className="space-y-1">
                   <Label className="text-xs">Default Team</Label>
-                  <Select value={editing.default_team_id ?? "__none__"} onValueChange={(v) => set("default_team_id", v === "__none__" ? undefined : v)}>
+                  <Select value={editing.default_team_id || "__none__"} onValueChange={(v) => set("default_team_id", v === "__none__" ? undefined : v)}>
                     <SelectTrigger className="h-8"><SelectValue placeholder="No default team" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="__none__">None</SelectItem>
                       {teams.map((t) => (
                         <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
                       ))}
+                      {editing.default_team_id && !teams.some((t) => t.id === editing.default_team_id) && (
+                        <SelectItem value={editing.default_team_id}>{editing.default_team_id.slice(0, 8)}…</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
                 </div>
@@ -1569,12 +1585,23 @@ export function SSOProvidersTab() {
                       }} placeholder="org role" className="h-7 text-xs" />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-[10px]">Team ID</Label>
-                      <Input value={m.team_id ?? ""} onChange={(e) => {
+                      <Label className="text-[10px]">Team</Label>
+                      <Select value={m.team_id || "__none__"} onValueChange={(v) => {
                         const mappings = [...(editing.claim_mappings ?? [])];
-                        mappings[i] = { ...mappings[i], team_id: e.target.value };
+                        mappings[i] = { ...mappings[i], team_id: v === "__none__" ? "" : v };
                         set("claim_mappings", mappings);
-                      }} placeholder="team ID" className="h-7 text-xs" />
+                      }}>
+                        <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="No team" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">No team</SelectItem>
+                          {teams.map((t) => (
+                            <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
+                          ))}
+                          {m.team_id && !teams.some((t) => t.id === m.team_id) && (
+                            <SelectItem value={m.team_id}>{m.team_id.slice(0, 8)}…</SelectItem>
+                          )}
+                        </SelectContent>
+                      </Select>
                     </div>
                     <div className="space-y-1">
                       <Label className="text-[10px]">Team Role</Label>

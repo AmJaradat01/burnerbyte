@@ -337,9 +337,7 @@ func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID 
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.inboxRepo.ListByTeamWithStatus(ctx, teamID, userID, status, page, perPage)
 }
 
@@ -469,9 +467,7 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	// Only the teams whose inboxes the caller could open count: the user is
 	// still a member and their team role (or org-role fallback) holds
 	// team.inboxes.view. An API key additionally sees only its own team,

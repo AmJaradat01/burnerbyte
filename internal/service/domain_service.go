@@ -71,17 +71,28 @@ func ComputeStatus(d *domain.Domain) string {
 	return "partially_verified"
 }
 
-func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input domain.CreateDomainInput) (*domain.Domain, error) {
-	if input.DomainName == "" {
-		return nil, fmt.Errorf("domain_name is required")
+// NormalizeDomainName trims and lowercases a domain name and checks that it
+// is a well-formed public hostname: the rule every path that creates a domain
+// (the domains endpoint and the setup wizard) applies.
+func NormalizeDomainName(raw string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if name == "" {
+		return "", fmt.Errorf("domain_name is required")
 	}
-	name := strings.ToLower(strings.TrimSpace(input.DomainName))
 	if !domainNameRe.MatchString(name) {
-		return nil, fmt.Errorf("invalid domain name format")
+		return "", fmt.Errorf("invalid domain name format")
 	}
 	// Block localhost and private hostnames
 	if name == "localhost" || strings.HasSuffix(name, ".local") || strings.HasSuffix(name, ".internal") {
-		return nil, fmt.Errorf("cannot add private/internal domain")
+		return "", fmt.Errorf("cannot add private/internal domain")
+	}
+	return name, nil
+}
+
+func (s *DomainService) AddDomain(ctx context.Context, orgID uuid.UUID, input domain.CreateDomainInput) (*domain.Domain, error) {
+	name, err := NormalizeDomainName(input.DomainName)
+	if err != nil {
+		return nil, err
 	}
 	input.DomainName = name
 
@@ -250,9 +261,7 @@ func (s *DomainService) ListByOrg(ctx context.Context, orgID uuid.UUID, filter d
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 
 	domains, total, err := s.domainRepo.ListByOrgFiltered(ctx, orgID, filter, page, perPage)
 	if err != nil {

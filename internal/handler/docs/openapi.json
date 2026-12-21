@@ -395,7 +395,8 @@
           "total_pages": {
             "type": "integer"
           }
-        }
+        },
+        "description": "Envelope of every list endpoint. Lists returned whole (pending invites, the caller's domains) use it too, with page 1 and total_pages 1."
       },
       "SessionLimitError": {
         "type": "object",
@@ -538,9 +539,12 @@
       "perPage": {
         "name": "per_page",
         "in": "query",
+        "description": "Page size, 1-100. A larger value is clamped to 100 (not reset to the default); total and total_pages in the response tell the client to keep paging.",
         "schema": {
           "type": "integer",
-          "default": 20
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
         }
       }
     }
@@ -814,8 +818,117 @@
         ],
         "summary": "Create SSO provider",
         "responses": {
-          "200": {
-            "description": "OK"
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid field"
+          },
+          "409": {
+            "description": "A provider with this name already exists"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Immutable after creation."
+                  },
+                  "provider_type": {
+                    "type": "string",
+                    "enum": [
+                      "google",
+                      "github",
+                      "azure",
+                      "okta",
+                      "oidc"
+                    ]
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string",
+                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
+                  },
+                  "redirect_url": {
+                    "type": "string",
+                    "description": "https (http://localhost allowed for development)."
+                  },
+                  "issuer_url": {
+                    "type": "string",
+                    "description": "Required (https) for okta and oidc."
+                  },
+                  "tenant_id": {
+                    "type": "string",
+                    "description": "Required for azure."
+                  },
+                  "auto_provision": {
+                    "type": "boolean"
+                  },
+                  "default_org_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true,
+                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
+                  },
+                  "allowed_domains": {
+                    "type": "string"
+                  },
+                  "claim_mappings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "claim_name": {
+                          "type": "string"
+                        },
+                        "claim_value": {
+                          "type": "string"
+                        },
+                        "org_role": {
+                          "type": "string",
+                          "default": "member"
+                        },
+                        "team_id": {
+                          "type": "string",
+                          "description": "A team ID, or \"\" for none."
+                        },
+                        "team_role": {
+                          "type": "string",
+                          "description": "Defaults to member when team_id is set; ignored without a team."
+                        }
+                      },
+                      "required": [
+                        "claim_name"
+                      ]
+                    }
+                  },
+                  "custom_claims": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -890,6 +1003,112 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid field, or an attempt to rename the provider"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Immutable after creation."
+                  },
+                  "provider_type": {
+                    "type": "string",
+                    "enum": [
+                      "google",
+                      "github",
+                      "azure",
+                      "okta",
+                      "oidc"
+                    ]
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string",
+                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
+                  },
+                  "redirect_url": {
+                    "type": "string",
+                    "description": "https (http://localhost allowed for development)."
+                  },
+                  "issuer_url": {
+                    "type": "string",
+                    "description": "Required (https) for okta and oidc."
+                  },
+                  "tenant_id": {
+                    "type": "string",
+                    "description": "Required for azure."
+                  },
+                  "auto_provision": {
+                    "type": "boolean"
+                  },
+                  "default_org_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true,
+                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
+                  },
+                  "allowed_domains": {
+                    "type": "string"
+                  },
+                  "claim_mappings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "claim_name": {
+                          "type": "string"
+                        },
+                        "claim_value": {
+                          "type": "string"
+                        },
+                        "org_role": {
+                          "type": "string",
+                          "default": "member"
+                        },
+                        "team_id": {
+                          "type": "string",
+                          "description": "A team ID, or \"\" for none."
+                        },
+                        "team_role": {
+                          "type": "string",
+                          "description": "Defaults to member when team_id is set; ignored without a team."
+                        }
+                      },
+                      "required": [
+                        "claim_name"
+                      ]
+                    }
+                  },
+                  "custom_claims": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1131,8 +1350,38 @@
                   },
                   "max_sessions": {
                     "type": "integer",
+                    "nullable": true,
                     "minimum": 1,
-                    "maximum": 100
+                    "maximum": 100,
+                    "description": "Omit to leave unchanged; null clears the per-user override (platform default applies)."
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "IANA zone, e.g. Europe/Berlin. Omit to leave unchanged; null or \"\" clears it (platform default)."
+                  },
+                  "date_format": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "YYYY-MM-DD",
+                      "MM/DD/YYYY",
+                      "DD/MM/YYYY",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged; null or \"\" clears it."
+                  },
+                  "time_format": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "24h",
+                      "12h",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged; null or \"\" clears it."
                   }
                 }
               }
@@ -2267,7 +2516,14 @@
         "summary": "List my domains",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2891,7 +3147,14 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found"
@@ -3128,12 +3391,47 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "User deactivated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "expired_inboxes": {
+                      "type": "integer",
+                      "description": "Inboxes on this organization's domains that were expired."
+                    },
+                    "sessions_revoked": {
+                      "type": "boolean"
+                    },
+                    "sessions_status": {
+                      "type": "string",
+                      "enum": [
+                        "revoked",
+                        "retained",
+                        "failed"
+                      ],
+                      "description": "revoked: signed out everywhere. retained: the user still belongs to another organization, so their sessions stay (access to this organization is already gone). failed: revocation was attempted and failed."
+                    }
+                  },
+                  "required": [
+                    "message",
+                    "expired_inboxes",
+                    "sessions_revoked",
+                    "sessions_status"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found"
           }
-        }
+        },
+        "description": "Removes the user from the organization and all its teams and expires their inboxes on the org's domains. Sessions are handled here: they are revoked only when the user belongs to no other organization. Clients must not follow this with DELETE /admin/users/{userId}/sessions. Requires org.members.remove."
       }
     },
     "/orgs/{orgId}/settings": {
@@ -3166,6 +3464,65 @@
         "responses": {
           "200": {
             "description": "Settings updated"
+          },
+          "403": {
+            "description": "Quota change by a non-system-admin"
+          }
+        },
+        "description": "Quota fields (max_domains, max_teams, max_inboxes_per_domain, max_attachment_size_mb) can be changed only by a system administrator; sending a quota unchanged is accepted from anyone with org.settings.manage.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "A merge: only the fields present change.",
+                "properties": {
+                  "attachments_enabled": {
+                    "type": "boolean"
+                  },
+                  "enforce_sso": {
+                    "type": "boolean"
+                  },
+                  "default_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration. \"\" or \"inherit\" clears the override."
+                  },
+                  "max_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
+                  },
+                  "renewal_policy": {
+                    "type": "string",
+                    "enum": [
+                      "original",
+                      "default",
+                      "fixed"
+                    ]
+                  },
+                  "renewal_ttl": {
+                    "type": "string",
+                    "description": "Required while renewal_policy is fixed. \"\" clears it."
+                  },
+                  "max_domains": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_teams": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_inboxes_per_domain": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_attachment_size_mb": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -3182,6 +3539,65 @@
         "responses": {
           "200": {
             "description": "Settings updated"
+          },
+          "403": {
+            "description": "Quota change by a non-system-admin"
+          }
+        },
+        "description": "Quota fields (max_domains, max_teams, max_inboxes_per_domain, max_attachment_size_mb) can be changed only by a system administrator; sending a quota unchanged is accepted from anyone with org.settings.manage.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "A merge: only the fields present change.",
+                "properties": {
+                  "attachments_enabled": {
+                    "type": "boolean"
+                  },
+                  "enforce_sso": {
+                    "type": "boolean"
+                  },
+                  "default_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration. \"\" or \"inherit\" clears the override."
+                  },
+                  "max_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
+                  },
+                  "renewal_policy": {
+                    "type": "string",
+                    "enum": [
+                      "original",
+                      "default",
+                      "fixed"
+                    ]
+                  },
+                  "renewal_ttl": {
+                    "type": "string",
+                    "description": "Required while renewal_policy is fixed. \"\" clears it."
+                  },
+                  "max_domains": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_teams": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_inboxes_per_domain": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_attachment_size_mb": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -3267,7 +3683,8 @@
           "200": {
             "description": "Team updated"
           }
-        }
+        },
+        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain."
       },
       "delete": {
         "tags": [
@@ -4246,8 +4663,15 @@
         "responses": {
           "200": {
             "description": "Setup completed"
+          },
+          "400": {
+            "description": "Invalid field"
+          },
+          "409": {
+            "description": "Setup already completed, or the admin email exists"
           }
-        }
+        },
+        "description": "Creates the admin, organization, SMTP and storage configuration, the first domain and optionally a team, branding and invites, in one transaction. When a team is given, the domain is assigned to it (access_level full, assigned by the admin); the assignment becomes usable once the domain's DNS is verified. The domain name, logo URLs and invites are validated with the rules of the normal endpoints; any invalid invite (format, unknown role, duplicate, the admin's own address) fails the request with 400."
       }
     },
     "/setup/status": {
@@ -4364,10 +4788,14 @@
         ],
         "summary": "Admin stats WS",
         "responses": {
-          "200": {
-            "description": "OK"
+          "101": {
+            "description": "Switching protocols; messages are {\"type\":\"admin.stats\",\"data\":SystemStats}"
+          },
+          "403": {
+            "description": "Not a system admin (non-WebSocket request)"
           }
-        }
+        },
+        "description": "Platform-wide statistics stream (all organizations), for system admins. A WebSocket request from anyone else is upgraded and closed immediately with close code 4403, which clients must treat as final; a plain HTTP request gets 403."
       }
     },
     "/ws/inboxes/{inboxId}": {

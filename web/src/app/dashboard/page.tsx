@@ -15,13 +15,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
 import { ChartTooltip } from "../analytics/chart-tooltip";
 import { computeTrend } from "../analytics/page";
-import type { AnalyticsStats, AuditEntry, EmailsPerDay, PaginatedResponse, User } from "@/types";
+import type { AnalyticsStats, AuditEntry, EmailsPerDay, PaginatedResponse, SystemStats, User } from "@/types";
+import { createReconnectingSocket, type SocketStatus } from "@/lib/reconnecting-socket";
+import { canStreamPlatformStats, parseAdminStatsMessage } from "@/lib/admin-stats";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { timeAgo } from "@/lib/time";
 import {
   ArrowDownRight, ArrowUpRight, BarChart3, Clock, Globe, HardDrive,
-  Inbox as InboxIcon, Key, Mail, Plus, RefreshCw, Shield,
+  Inbox as InboxIcon, Key, Mail, Monitor, Plus, RefreshCw, Shield,
   TrendingUp, Users, Webhook,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -133,60 +135,20 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
     queryFn: () => api.get<Insights>(`/orgs/${org.id}/analytics/insights`, { days: "7" }),
   });
 
+  // The audit widget needs org.audit.view, which the dashboard's own gate
+  // (org.analytics.view) does not imply; without it the request was a
+  // silent 403 on every load.
+  const canViewAudit = useOrgStore((s) => s.permissions.includes("org.audit.view")) || !!user?.is_system_admin;
   const { data: auditData, isLoading: auditLoading } = useQuery({
     queryKey: ["dashboard-audit", org.id],
     queryFn: () => api.get<PaginatedResponse<AuditEntry>>(`/orgs/${org.id}/audit`, { per_page: "6", page: "1" }),
+    enabled: canViewAudit,
   });
 
-  // Real-time admin stats via WebSocket
-  useEffect(() => {
-    if (!autoRefresh) return;
-
-    let ws: WebSocket | null = null;
-    let reconnectTimeout: ReturnType<typeof setTimeout>;
-    let disposed = false;
-
-    async function connect() {
-      if (disposed) return;
-      try {
-        const ticket = await getWsTicket();
-        if (disposed) return;
-        ws = new WebSocket(`${WS_BASE}/admin-stats?ticket=${ticket}`);
-        ws.onmessage = (e) => {
-          try {
-            const msg = JSON.parse(e.data);
-            if (msg.type === "admin.stats" && msg.data) {
-              qc.setQueryData(["org-analytics", org.id], (prev: AnalyticsStats | undefined) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  total_emails: msg.data.total_emails,
-                  active_inboxes: msg.data.active_inboxes,
-                  total_domains: msg.data.total_domains,
-                  total_members: msg.data.total_users,
-                  total_teams: msg.data.total_teams,
-                  storage_used_bytes: msg.data.storage_used_bytes,
-                };
-              });
-            }
-          } catch { /* ignore parse errors */ }
-        };
-        ws.onclose = () => {
-          if (!disposed) reconnectTimeout = setTimeout(connect, 5000);
-        };
-        ws.onerror = () => ws?.close();
-      } catch {
-        if (!disposed) reconnectTimeout = setTimeout(connect, 5000);
-      }
-    }
-
-    connect();
-    return () => {
-      disposed = true;
-      clearTimeout(reconnectTimeout);
-      ws?.close();
-    };
-  }, [autoRefresh, org.id, qc]);
+  // The organization's numbers come from the org analytics endpoint only
+  // (refetched while auto-refresh is on). Platform-wide totals are shown
+  // separately, to system admins, in the Platform section below.
+  const showPlatform = canStreamPlatformStats(user);
 
   // Computed values (kept above early return so hooks run unconditionally)
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -245,7 +207,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
             />
             <span className="hidden sm:inline">Auto-refresh</span>
           </label>
-          <Button variant="outline" size="sm" className="gap-1.5" onClick={() => { refetch(); qc.invalidateQueries({ queryKey: ["org-emails-per-day"] }); qc.invalidateQueries({ queryKey: ["org-emails-week"] }); qc.invalidateQueries({ queryKey: ["org-insights-dashboard"] }); qc.invalidateQueries({ queryKey: ["dashboard-audit"] }); }}>
+          <Button variant="outline" size="sm" className="gap-1.5" onClick={() => { refetch(); qc.invalidateQueries({ queryKey: ["org-emails-per-day"] }); qc.invalidateQueries({ queryKey: ["org-emails-week"] }); qc.invalidateQueries({ queryKey: ["org-insights-dashboard"] }); qc.invalidateQueries({ queryKey: ["dashboard-audit"] }); qc.invalidateQueries({ queryKey: ["admin-system-stats"] }); }}>
             <RefreshCw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Refresh</span>
           </Button>
@@ -471,7 +433,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
           </Card>
 
           {/* Recent Activity */}
-          <Card className="overflow-hidden">
+          {canViewAudit && <Card className="overflow-hidden">
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -515,9 +477,11 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
                 <p className="text-sm text-muted-foreground py-4 text-center">No recent activity</p>
               )}
             </CardContent>
-          </Card>
+          </Card>}
         </div>
       </div>
+
+      {showPlatform && <PlatformStatsSection live={autoRefresh} />}
 
       {/* Quick links */}
       <div className="flex flex-wrap gap-2">
@@ -540,6 +504,93 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
         ))}
       </div>
     </div>
+  );
+}
+
+/* ── Platform section (system admins only) ── */
+
+/** Platform-wide totals across every organization. Loaded from
+ *  /admin/stats and, while auto-refresh is on, kept live over
+ *  /ws/admin-stats. Kept apart from the org numbers above and labelled as
+ *  platform data; only rendered for system admins, who alone may read it. */
+function PlatformStatsSection({ live }: { live: boolean }) {
+  const qc = useQueryClient();
+  const [status, setStatus] = useState<SocketStatus | "stopped">("closed");
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["admin-system-stats"],
+    queryFn: () => api.get<SystemStats>("/admin/stats"),
+  });
+
+  useEffect(() => {
+    if (!live) return;
+    const socket = createReconnectingSocket({
+      getUrl: async () => `${WS_BASE}/admin-stats?ticket=${encodeURIComponent(await getWsTicket())}`,
+      onMessage: (msg) => {
+        const stats = parseAdminStatsMessage(msg);
+        if (stats) qc.setQueryData(["admin-system-stats"], stats);
+      },
+      onStatus: setStatus,
+      // A 4403 close (no longer a system admin) or repeated refusals end
+      // the stream for good instead of retrying every few seconds.
+      onGiveUp: () => setStatus("stopped"),
+    });
+    return () => socket.close();
+  }, [live, qc]);
+
+  const items: { icon: typeof Mail; label: string; value: string }[] = data ? [
+    { icon: Users, label: "Users", value: data.total_users.toLocaleString() },
+    { icon: Users, label: "Teams", value: data.total_teams.toLocaleString() },
+    { icon: Globe, label: "Domains", value: data.total_domains.toLocaleString() },
+    { icon: InboxIcon, label: "Active inboxes", value: data.active_inboxes.toLocaleString() },
+    { icon: Mail, label: "Emails", value: data.total_emails.toLocaleString() },
+    { icon: HardDrive, label: "Storage", value: formatBytes(data.storage_used_bytes) },
+    { icon: Clock, label: "Sessions", value: data.total_sessions.toLocaleString() },
+    { icon: Webhook, label: "Webhooks", value: data.total_webhooks.toLocaleString() },
+    { icon: Key, label: "API keys", value: data.total_api_keys.toLocaleString() },
+  ] : [];
+
+  return (
+    <section aria-labelledby="platform-stats-title">
+      <Card>
+        <CardHeader className="pb-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="h-6 w-6 rounded-md bg-muted flex items-center justify-center">
+                <Monitor className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              </div>
+              <CardTitle id="platform-stats-title" className="text-base">Platform</CardTitle>
+              <Badge variant="outline" className="text-[10px]">All organizations</Badge>
+            </div>
+            {live && (
+              <span className="text-xs text-muted-foreground" role="status">
+                {status === "connected" ? "Live" : status === "stopped" ? "Live updates unavailable" : "Connecting…"}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">Totals across every organization on this instance. Visible to system admins only.</p>
+        </CardHeader>
+        <CardContent>
+          {isLoading ? (
+            <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+              {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-14 w-full" />)}
+            </div>
+          ) : isError || !data ? (
+            <p className="text-sm text-muted-foreground">Platform statistics are unavailable.</p>
+          ) : (
+            <dl className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-5">
+              {items.map((it) => (
+                <div key={it.label} className="rounded-lg border p-3">
+                  <dt className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <it.icon className="h-3 w-3" aria-hidden="true" />{it.label}
+                  </dt>
+                  <dd className="text-lg font-semibold tabular-nums">{it.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </CardContent>
+      </Card>
+    </section>
   );
 }
 
