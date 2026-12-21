@@ -20,14 +20,12 @@ func NewAdminWSHandler(hub *realtime.AdminHub, origins []string) *AdminWSHandler
 	return &AdminWSHandler{hub: hub, origins: origins}
 }
 
-func (h *AdminWSHandler) AdminStatsWS(w http.ResponseWriter, r *http.Request) {
-	uc := auth.GetUser(r.Context())
-	if uc == nil || !uc.IsSystemAdmin {
-		writeError(w, http.StatusForbidden, "admin access required")
-		return
-	}
+// closeForbidden is the WebSocket close code sent to a caller who may not
+// use the stream (4000-4999 is the application range; 4403 mirrors HTTP 403).
+const closeForbidden = 4403
 
-	upgrader := websocket.Upgrader{
+func (h *AdminWSHandler) upgrader() websocket.Upgrader {
+	return websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			if origin == "" {
@@ -40,6 +38,34 @@ func (h *AdminWSHandler) AdminStatsWS(w http.ResponseWriter, r *http.Request) {
 			}
 			return false
 		},
+	}
+}
+
+// AdminStatsWS streams platform-wide statistics to system admins.
+//
+// A browser cannot read the status of a refused WebSocket handshake: an HTTP
+// 403 reaches the page as a generic close (1006), indistinguishable from a
+// network drop, and the dashboard reconnected every 5 seconds forever. A
+// WebSocket request from a caller who is not a system admin is therefore
+// upgraded and closed at once with code 4403, which the client treats as
+// final. Plain HTTP requests still get a 403.
+func (h *AdminWSHandler) AdminStatsWS(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	upgrader := h.upgrader()
+	if uc == nil || !uc.IsSystemAdmin {
+		if !websocket.IsWebSocketUpgrade(r) {
+			writeError(w, http.StatusForbidden, "admin access required")
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return // Upgrade has already answered (bad origin or handshake).
+		}
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(closeForbidden, "admin access required"),
+			time.Now().Add(wsWriteWait))
+		_ = conn.Close()
+		return
 	}
 
 	conn, err := upgrader.Upgrade(w, r, nil)
