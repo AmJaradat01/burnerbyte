@@ -185,6 +185,8 @@ export interface APIKey {
   expires_at?: string;
   revoked_at?: string;
   created_at: string;
+  /** User id of the key's creator; only they may edit or rotate it. */
+  created_by: string;
   created_by_email?: string;
   created_by_name?: string;
   raw_key?: string;

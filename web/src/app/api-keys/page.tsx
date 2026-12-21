@@ -4,6 +4,8 @@ import { useState, useMemo, useCallback } from "react";
 import { api } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useOrgStore } from "@/stores/org-store";
+import { useAuthStore } from "@/stores/auth-store";
+import { apiKeyActions } from "@/lib/api-key-actions";
 import { usePermissions } from "@/hooks/use-permissions";
 import { pickTeam, teamsWith } from "@/lib/permissions";
 import { clampPage } from "@/lib/pagination";
@@ -50,6 +52,7 @@ import {
   Clock,
   Copy,
   Edit2,
+  Power,
   Globe,
   Key,
   Plus,
@@ -956,6 +959,24 @@ function KeyDetailDialog({
 
   const isExpired = key.expires_at && new Date(key.expires_at) < new Date();
   const isRevoked = !!key.revoked_at;
+  const userId = useAuthStore((s) => s.user?.id);
+  const actions = apiKeyActions(key, { userId, canManage });
+  const [deactivating, setDeactivating] = useState(false);
+
+  const handleDeactivate = async () => {
+    setDeactivating(true);
+    try {
+      // A non-creator may send exactly this body and nothing else.
+      await api.patch(`/orgs/${orgId}/teams/${teamId}/api-keys/${key.id}`, { is_active: false });
+      qc.invalidateQueries({ queryKey: ["api-key-detail", teamId, key.id] });
+      toast.success("API key deactivated");
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to deactivate key");
+    } finally {
+      setDeactivating(false);
+    }
+  };
 
   const handleRotate = async () => {
     setRotating(true);
@@ -1119,13 +1140,16 @@ function KeyDetailDialog({
             </div>
 
             {/* Actions */}
-            {!isRevoked && canManage && (
+            {(actions.edit || actions.rotate || actions.deactivate || actions.revoke) && (
               <>
                 <Separator />
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditing(true)}>
-                    <Edit2 className="h-3.5 w-3.5" /> Edit
-                  </Button>
+                  {actions.edit && (
+                    <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditing(true)}>
+                      <Edit2 className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                  )}
+                  {actions.rotate && (
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="gap-1.5" disabled={rotating}>
@@ -1137,6 +1161,21 @@ function KeyDetailDialog({
                     onConfirm={handleRotate}
                     variant="default"
                   />
+                  )}
+                  {actions.deactivate && (
+                    <ConfirmDialog
+                      trigger={
+                        <Button variant="outline" size="sm" className="gap-1.5" disabled={deactivating}>
+                          <Power className="h-3.5 w-3.5" /> Deactivate
+                        </Button>
+                      }
+                      title="Deactivate API key?"
+                      description={`"${key.name}" will stop working until its creator re-activates it. Only the creator can edit or rotate this key.`}
+                      onConfirm={handleDeactivate}
+                      variant="default"
+                    />
+                  )}
+                  {actions.revoke && (
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive">
@@ -1147,7 +1186,13 @@ function KeyDetailDialog({
                     description={`"${key.name}" will immediately stop working. This cannot be undone.`}
                     onConfirm={handleRevoke}
                   />
+                  )}
                 </div>
+                {!actions.edit && actions.revoke && (
+                  <p className="text-xs text-muted-foreground">
+                    Only the key&apos;s creator{key.created_by_email ? ` (${key.created_by_email})` : ""} can edit or rotate it.
+                  </p>
+                )}
               </>
             )}
           </div>
