@@ -198,6 +198,30 @@ export interface PaginatedResponse<T> {
   total_pages: number;
 }
 
+/** What deactivating a member did to their sign-in sessions. */
+export type SessionsStatus = "revoked" | "retained" | "failed";
+
+/** Response of POST /orgs/{orgId}/members/{userId}/deactivate. */
+export interface DeactivateMemberResponse {
+  message: string;
+  expired_inboxes: number;
+  sessions_revoked: boolean;
+  sessions_status: SessionsStatus;
+}
+
+/** Body of PATCH /admin/users/{userId}: omit a field to leave it alone;
+ *  null clears an override back to the platform default. */
+export interface AdminUserPatch {
+  display_name?: string;
+  is_system_admin?: boolean;
+  email_verified?: boolean;
+  auth_method_lock?: "sso" | "password" | null;
+  max_sessions?: number | null;
+  timezone?: string | null;
+  date_format?: string | null;
+  time_format?: string | null;
+}
+
 export interface Membership {
   id: string;
   user_id: string;

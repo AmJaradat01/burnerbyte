@@ -1,4 +1,4 @@
-import type { User } from "@/types";
+import type { AdminUserPatch, User } from "@/types";
 
 /** The editable state of the user dialog. Empty strings mean "not set". */
 export interface UserEditForm {
@@ -64,12 +64,12 @@ export function maxSessionsError(value: string): string | null {
  * fields that changed, with null to clear an override (session limit,
  * timezone, formats) back to the platform default.
  */
-export function buildAdminUserPatch(before: UserEditForm, after: UserEditForm): Record<string, unknown> {
-  const body: Record<string, unknown> = {};
+export function buildAdminUserPatch(before: UserEditForm, after: UserEditForm): AdminUserPatch {
+  const body: AdminUserPatch = {};
   if (after.displayName !== before.displayName) body.display_name = after.displayName.trim();
   if (after.isSystemAdmin !== before.isSystemAdmin) body.is_system_admin = after.isSystemAdmin;
   if (after.emailVerified !== before.emailVerified) body.email_verified = after.emailVerified;
-  if (after.authMethodLock !== before.authMethodLock) body.auth_method_lock = after.authMethodLock === "any" ? null : after.authMethodLock;
+  if (after.authMethodLock !== before.authMethodLock) body.auth_method_lock = after.authMethodLock === "sso" || after.authMethodLock === "password" ? after.authMethodLock : null;
   const maxSessions = optional(before.maxSessions, after.maxSessions);
   if (maxSessions !== undefined) body.max_sessions = maxSessions === null ? null : Number(maxSessions);
   for (const [key, b, a] of [

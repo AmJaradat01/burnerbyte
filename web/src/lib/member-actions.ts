@@ -1,19 +1,7 @@
 import { api } from "@/lib/api";
+import type { DeactivateMemberResponse, SessionsStatus } from "@/types";
 
-/** What happened to the user's sign-in sessions when they were deactivated:
- *  - "revoked": signed out everywhere (they belong to no organization now);
- *  - "retained": they still belong to another organization, so their sessions
- *    stay; their access to this organization is gone immediately;
- *  - "failed": the server could not revoke them. */
-export type SessionsStatus = "revoked" | "retained" | "failed";
-
-/** The server's answer to POST /orgs/{id}/members/{userId}/deactivate. */
-export interface DeactivateResponse {
-  message: string;
-  expired_inboxes: number;
-  sessions_revoked: boolean;
-  sessions_status: SessionsStatus;
-}
+export type { SessionsStatus };
 
 export interface DeactivateResult {
   /** True when the user's sessions were revoked as well. */
@@ -32,7 +20,7 @@ export interface DeactivateResult {
  * signed a multi-org user out of every other organization too.
  */
 export async function deactivateMember(orgId: string, userId: string): Promise<DeactivateResult> {
-  const res = await api.post<DeactivateResponse>(
+  const res = await api.post<DeactivateMemberResponse>(
     `/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}/deactivate`,
   );
   const status: SessionsStatus =
