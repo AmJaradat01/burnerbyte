@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **SSO sign-in codes and session-limit choices are bound to the browser that started the sign-in.** The one-time `/login?sso_code=` code and the `pending_token` from a session-limit conflict could be redeemed by any browser, so an attacker could finish a sign-in to their own account inside a victim's browser (login CSRF) and then read whatever mail the victim's new inboxes received. The server now sets an httpOnly login-binding cookie (`__Host-bb_login_binding` over HTTPS) and stores only its hash with the code or pending login; redeeming without the same cookie fails with `401 login_binding_mismatch`, and a token issued to a non-browser client can never become a cookie session. Linking a provider from the profile (`POST /auth/sso/{provider}/link`) is unchanged.
+- **OIDC sign-ins use PKCE (S256) and a nonce.** The ID token must echo the nonce sent with the sign-in, so an authorization code or ID token from another sign-in cannot be injected or replayed. GitHub (plain OAuth2) is unchanged.
+- **Accounts without a password must prove a recent sign-in to delete themselves.** SSO-only accounts confirm by typing their email address, and the session must have signed in within `security.reauth_max_age` (default 10m); otherwise `DELETE /auth/me` answers `403 reauth_required` and `POST /auth/sso/{provider}/reauth` sends them through their identity provider again (`prompt=login`, `max_age=0`, `auth_time` checked). A stolen access token or a session left open on a shared machine is no longer enough to destroy the account.
+- **Registration no longer reveals which addresses have accounts.** When email verification is required, registering an address that already exists gets the same `201` "check your inbox" answer as a new one (`user: null`, `tokens: null`), and the owner is emailed that someone tried to register, with links to sign in or reset their password. With verification turned off a new account is still signed in at once, so the answers differ; require verification to close this fully.
+
+### Fixed
+- **Opening several tabs at once no longer signs the user out everywhere.** Tabs that refreshed together presented the same refresh cookie twice, and the second was treated as token theft, revoking the whole session (a regression from v1.25.0; browser session restore triggered it too). The server now answers a repeat of a just-rotated refresh token from the same client within `jwt.refresh_reuse_grace` (default 20s, at most 1m, 0 disables) from the session that replaced it, without starting a second chain; a repeat after the window or from another client still revokes the family. The web app also serialises refreshes across tabs with the Web Locks API, falling back to a localStorage lease.
+- **A transient error while confirming the session no longer signs the user out of the UI.** A 429, a 5xx or a network blip on `/auth/me` or on the refresh behind it cleared the user and redirected to /login. Only a definitive 401/403 now ends the session; otherwise the app keeps it, retries with backoff and shows a reconnecting notice. Failed org and team fetches no longer surface as unhandled "rate limit exceeded" page errors or send members to onboarding.
+- **`/auth/sso-status` reports `enforce_sso` for the caller.** It reflected whichever organization came first on the instance, so on a multi-org instance users saw another org's SSO policy. With a session it now answers for the caller's own organizations; without one it is `false`.
+- **The register page's SSO buttons work when the API is on another origin.** They used a relative `/api/v1/...` link that 404ed; they now use the configured API base.
+- **The invite page guides an existing account to sign in.** Its "already registered" fallback could never fire; after "Create account & join" it now explains how to finish whether the address is new or already has an account, and the invite is accepted on sign-in.
+
+### Added
+- **Resend verification email.** `POST /auth/resend-verification` (rate limited by `rate_limit.verification_resend`, default 5 an hour per IP, plus a 2-minute per-address cooldown) always gives the same answer. The login page offers it when a sign-in is refused as unverified, the register page on its check-your-inbox step, and the verify-email page when a link is invalid or expired.
+- **`has_password` on the user object**, so the profile and delete pages can tell an SSO-only account from a password account that also has SSO linked.
+
+### Changed
+- **Signing out, revoking one session, the session limit and refresh-token reuse cut off only that session's access tokens.** Access tokens now carry their session's token family (`fam`), and revocation is recorded per family; previously each of these invalidated every access token the user held on every device until it expired. "Sign out everywhere" and password changes are still account-wide. Access tokens issued before this release carry no family and are only covered by account-wide revocations until they expire.
+- **`POST /auth/register` returns `user: null` while verification is pending**, for new and existing addresses alike (see Security).
+- Migration `000058` adds `rotated_at`, `replaced_by` and `authenticated_at` to `sessions`.
+
 ## v1.25.1 (December 2026) — Clean shutdown, keyword/value database URLs and complete migration rollbacks
 
 ### Fixed
