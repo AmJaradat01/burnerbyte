@@ -403,6 +403,11 @@ func (s *TeamService) ListByUserMembership(ctx context.Context, orgID, userID uu
 	return s.teamRepo.ListByUserMembership(ctx, orgID, userID, opts)
 }
 
+// ListMyTeamRoles returns the team memberships userID holds in orgID.
+func (s *TeamService) ListMyTeamRoles(ctx context.Context, orgID, userID uuid.UUID) ([]domain.MyTeamRole, error) {
+	return s.teamRepo.ListUserTeamRoles(ctx, orgID, userID)
+}
+
 func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input domain.UpdateTeamInput) (*domain.Team, error) {
 	team, err := s.teamRepo.GetByID(ctx, id)
 	if err != nil {

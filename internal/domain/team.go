@@ -49,6 +49,18 @@ type TeamMembership struct {
 	DisplayName string    `json:"display_name,omitempty"`
 }
 
+// MyTeamRole is one of the caller's own team memberships in an org: which
+// team, and the team role they hold there. The UI resolves the role to its
+// permissions with the role catalogue (GET /roles) so it can gate team-scoped
+// actions the same way RequireTeamPermission does.
+type MyTeamRole struct {
+	TeamID     uuid.UUID `json:"team_id"`
+	TeamName   string    `json:"team_name"`
+	TeamSlug   string    `json:"team_slug"`
+	Role       string    `json:"role"`
+	IsArchived bool      `json:"is_archived"`
+}
+
 type CreateTeamInput struct {
 	Name        string                  `json:"name"`
 	Description *string                 `json:"description,omitempty"`
