@@ -101,15 +101,61 @@ func (r *InboxRepo) ListByUserWithStatus(ctx context.Context, userID uuid.UUID, 
 // ListByUserInTeamWithStatus is ListByUserWithStatus restricted to inboxes
 // created on one team's domain assignments.
 func (r *InboxRepo) ListByUserInTeamWithStatus(ctx context.Context, userID, teamID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
-	return r.listByUser(ctx, userID, &teamID, status, search, page, perPage)
+	return r.listByUser(ctx, userID, []uuid.UUID{teamID}, status, search, page, perPage)
 }
 
-func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, teamID *uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+// ListByUserInTeamsWithStatus is ListByUserWithStatus restricted to inboxes
+// created on the domain assignments of the given teams. An empty teamIDs
+// matches nothing.
+func (r *InboxRepo) ListByUserInTeamsWithStatus(ctx context.Context, userID uuid.UUID, teamIDs []uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+	if teamIDs == nil {
+		teamIDs = []uuid.UUID{}
+	}
+	return r.listByUser(ctx, userID, teamIDs, status, search, page, perPage)
+}
+
+// InboxTeam is a team, with its org, that holds the domain assignment of at
+// least one of a user's inboxes.
+type InboxTeam struct {
+	TeamID uuid.UUID
+	OrgID  uuid.UUID
+}
+
+// ListInboxTeamsForUser returns the teams under which userID created inboxes
+// and is still a member, each with the org that owns it. These are the only
+// teams whose inboxes GetAccessibleByID would hand to the user.
+func (r *InboxRepo) ListInboxTeamsForUser(ctx context.Context, userID uuid.UUID) ([]InboxTeam, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT DISTINCT da.team_id, t.org_id
+		 FROM inboxes i
+		 JOIN domains d ON i.domain_id = d.id
+		 JOIN domain_assignments da ON da.id = i.domain_assignment_id
+		 JOIN teams t ON t.id = da.team_id AND t.org_id = d.org_id
+		 JOIN team_memberships tm ON tm.team_id = da.team_id AND tm.user_id = $1
+		 WHERE i.created_by = $1`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxTeam
+	for rows.Next() {
+		var t InboxTeam
+		if err := rows.Scan(&t.TeamID, &t.OrgID); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// listByUser lists userID's inboxes. A nil teamIDs lists across every team; a
+// non-nil one (even empty) restricts the result to those teams' assignments.
+func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, teamIDs []uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
 	where := `WHERE i.created_by = $1` + statusClause(status)
 	args := []any{userID}
-	if teamID != nil {
-		args = append(args, *teamID)
-		where += fmt.Sprintf(` AND i.domain_assignment_id IN (SELECT da.id FROM domain_assignments da WHERE da.team_id = $%d)`, len(args))
+	if teamIDs != nil {
+		args = append(args, teamIDs)
+		where += fmt.Sprintf(` AND i.domain_assignment_id IN (SELECT da.id FROM domain_assignments da WHERE da.team_id = ANY($%d))`, len(args))
 	}
 	if search != "" {
 		// Escape LIKE metacharacters so the search is a literal substring
@@ -488,4 +534,11 @@ func (r *InboxRepo) ListActive(ctx context.Context) ([]domain.Inbox, error) {
 		return nil, err
 	}
 	return inboxes, nil
+}
+
+// CountEmails returns how many emails the inbox currently holds.
+func (r *InboxRepo) CountEmails(ctx context.Context, inboxID uuid.UUID) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM emails WHERE inbox_id = $1`, inboxID).Scan(&n)
+	return n, err
 }

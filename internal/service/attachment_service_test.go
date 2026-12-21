@@ -55,7 +55,7 @@ func newAttachmentSvcWithOwner(inboxOwner uuid.UUID) *AttachmentService {
 		},
 	}
 
-	return NewAttachmentService(
+	svc := NewAttachmentService(
 		postgres.NewAttachmentRepo(db),
 		postgres.NewEmailRepo(db),
 		postgres.NewInboxRepo(db),
@@ -64,6 +64,8 @@ func newAttachmentSvcWithOwner(inboxOwner uuid.UUID) *AttachmentService {
 		25,
 		15*time.Minute,
 	)
+	svc.SetTeamPermissionChecker(allowAllPerms())
+	return svc
 }
 
 // TestAttachmentAuthorizeKeyAccess guards the local-FS /files authorization that
@@ -75,8 +77,17 @@ func TestAttachmentAuthorizeKeyAccess(t *testing.T) {
 
 	t.Run("owner allowed", func(t *testing.T) {
 		svc := newAttachmentSvcWithOwner(owner)
-		if err := svc.AuthorizeKeyAccess(context.Background(), key, owner); err != nil {
+		if err := svc.AuthorizeKeyAccess(asUser(owner), key, owner); err != nil {
 			t.Fatalf("owner should be authorized, got: %v", err)
+		}
+	})
+
+	t.Run("owner whose team role lacks emails.view denied", func(t *testing.T) {
+		svc := newAttachmentSvcWithOwner(owner)
+		svc.SetTeamPermissionChecker(denyPerms("team.emails.view"))
+		err := svc.AuthorizeKeyAccess(asUser(owner), key, owner)
+		if err == nil || !strings.Contains(err.Error(), "forbidden") {
+			t.Fatalf("custom role without team.emails.view must be refused, got: %v", err)
 		}
 	})
 

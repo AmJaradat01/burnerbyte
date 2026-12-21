@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 
@@ -16,7 +15,13 @@ type EmailService struct {
 	inboxRepo      *postgres.InboxRepo
 	attachmentRepo *postgres.AttachmentRepo
 	attachmentSvc  AttachmentCleaner
+	perms          TeamPermissionChecker
 }
+
+// SetTeamPermissionChecker installs the RBAC check the flat /emails routes
+// run against the caller's team role. Without one, every operation that
+// needs a team permission is refused.
+func (s *EmailService) SetTeamPermissionChecker(p TeamPermissionChecker) { s.perms = p }
 
 // AttachmentCleaner deletes attachments for an email.
 type AttachmentCleaner interface {
@@ -28,21 +33,27 @@ func NewEmailService(emailRepo *postgres.EmailRepo, inboxRepo *postgres.InboxRep
 }
 
 // checkInboxAccess allows access only when userID created the inbox and is
-// still a member of the team that holds its domain assignment. Anything else
-// is reported as not found (with notFoundMsg), so ids of other users' inboxes
-// and emails can't be probed and former members lose access immediately.
-func (s *EmailService) checkInboxAccess(ctx context.Context, inboxID, userID uuid.UUID, notFoundMsg string) error {
-	if _, err := s.inboxRepo.GetAccessibleByID(ctx, inboxID, userID); err != nil {
+// still a member of the team that holds its domain assignment, and the
+// caller's team role (or org-role fallback) holds perm in that team. An
+// unreachable inbox is reported as not found (with notFoundMsg), so ids of
+// other users' inboxes and emails can't be probed and former members lose
+// access immediately; a reachable one the role may not act on is forbidden.
+func (s *EmailService) checkInboxAccess(ctx context.Context, inboxID, userID uuid.UUID, notFoundMsg, perm string) (*domain.Inbox, error) {
+	inbox, err := s.inboxRepo.GetAccessibleByID(ctx, inboxID, userID)
+	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
-			return notFound(notFoundMsg)
+			return nil, notFound(notFoundMsg)
 		}
-		return err
+		return nil, err
 	}
 	// An API key may only reach inboxes on its own team's domains.
 	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inboxID); err != nil {
-		return notFound(notFoundMsg)
+		return nil, notFound(notFoundMsg)
 	}
-	return nil
+	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, perm); err != nil {
+		return nil, err
+	}
+	return inbox, nil
 }
 
 func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) (*domain.Email, error) {
@@ -51,7 +62,7 @@ func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) 
 		return nil, err
 	}
 
-	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
+	if _, err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found", permEmailsView); err != nil {
 		return nil, err
 	}
 
@@ -71,7 +82,7 @@ func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) 
 }
 
 func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUID, page, perPage int) ([]domain.EmailSummary, int, error) {
-	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
+	if _, err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found", permEmailsView); err != nil {
 		return nil, 0, err
 	}
 	if page < 1 {
@@ -84,7 +95,7 @@ func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUI
 }
 
 func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, query string, page, perPage int) ([]domain.EmailSummary, int, error) {
-	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
+	if _, err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found", permEmailsView); err != nil {
 		return nil, 0, err
 	}
 	if page < 1 {
@@ -101,33 +112,46 @@ func (s *EmailService) MarkReadUnread(ctx context.Context, emailID, userID uuid.
 	if err != nil {
 		return err
 	}
-	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
+	if _, err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found", permEmailsManage); err != nil {
 		return err
 	}
 	return s.emailRepo.MarkRead(ctx, emailID, isRead)
 }
 
-func (s *EmailService) MarkAllRead(ctx context.Context, inboxID, userID uuid.UUID) (int64, error) {
-	if err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found"); err != nil {
-		return 0, err
+func (s *EmailService) MarkAllRead(ctx context.Context, inboxID, userID uuid.UUID) (int64, *domain.Inbox, error) {
+	inbox, err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found", permEmailsManage)
+	if err != nil {
+		return 0, nil, err
 	}
-	return s.emailRepo.MarkAllRead(ctx, inboxID)
+	n, err := s.emailRepo.MarkAllRead(ctx, inboxID)
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, inbox, nil
 }
 
-func (s *EmailService) DeleteEmail(ctx context.Context, emailID, userID uuid.UUID) error {
+// DeleteEmail deletes an email for a caller holding team.emails.manage. It
+// returns the deleted email and the inbox it lived in, so the caller can
+// audit the deletion without a separate read (which would demand
+// team.emails.view and mark the message read as a side effect).
+func (s *EmailService) DeleteEmail(ctx context.Context, emailID, userID uuid.UUID) (*domain.Email, *domain.Inbox, error) {
 	email, err := s.emailRepo.GetByID(ctx, emailID)
 	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
-			return fmt.Errorf("email not found")
+			return nil, nil, notFound("email not found")
 		}
-		return err
+		return nil, nil, err
 	}
-	if err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found"); err != nil {
-		return err
+	inbox, err := s.checkInboxAccess(ctx, email.InboxID, userID, "email not found", permEmailsManage)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Clean up S3 attachments
 	if s.attachmentSvc != nil {
 		_ = s.attachmentSvc.DeleteByEmail(ctx, emailID)
 	}
-	return s.emailRepo.Delete(ctx, emailID)
+	if err := s.emailRepo.Delete(ctx, emailID); err != nil {
+		return nil, nil, err
+	}
+	return email, inbox, nil
 }

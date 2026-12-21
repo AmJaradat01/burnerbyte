@@ -249,6 +249,9 @@ var (
 	// ErrAPIKeyWrongTeam is returned when an API key is used on a team route
 	// for a team other than the one it was issued for.
 	ErrAPIKeyWrongTeam = errors.New("API key is not valid for this team")
+	// ErrAPIKeyScope is returned when an API key lacks the scope a team
+	// permission check asks for.
+	ErrAPIKeyScope = errors.New("API key is missing the required scope")
 )
 
 // orgTeamOverridePermission is the org permission that lets an org-level role
@@ -324,7 +327,19 @@ func (c *Checker) RequireOrgPermission(r *http.Request, orgID uuid.UUID, permiss
 // everything to "rank >= 2", and an org role can never borrow the permissions
 // of the team role that happens to share its name.
 func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID, permissionKey string) error {
-	uc := auth.GetUser(r.Context())
+	return c.RequireTeamPermissionCtx(r.Context(), orgID, teamID, permissionKey)
+}
+
+// RequireTeamPermissionCtx is RequireTeamPermission for callers that hold a
+// context rather than the request: the service layer, which authorizes the
+// flat /inboxes and /emails routes after resolving an inbox to its team.
+//
+// For an API key the result is the intersection of three things, all checked
+// on every call: the key's team binding, the key's own scopes, and the
+// permissions its creator holds right now. A creator who is demoted after
+// minting a key therefore cannot keep using the wider grant through it.
+func (c *Checker) RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uuid.UUID, permissionKey string) error {
+	uc := auth.GetUser(ctx)
 	if uc == nil {
 		return ErrUnauthorized
 	}
@@ -335,6 +350,9 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 	if uc.IsAPIKey() && uc.APIKeyTeamID != teamID {
 		return ErrAPIKeyWrongTeam
 	}
+	if uc.IsAPIKey() && !auth.HasScope(ctx, permissionKey) {
+		return ErrAPIKeyScope
+	}
 	if uc.IsSystemAdmin {
 		return nil
 	}
@@ -343,7 +361,7 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 	// (org-level fallback) or teamID (team membership); without confirming the
 	// team actually lives in this org, an admin of their own org could pair that
 	// orgID with another org's teamID and act across the tenant boundary.
-	teamOrgID, err := c.team.GetTeamOrgID(r.Context(), teamID)
+	teamOrgID, err := c.team.GetTeamOrgID(ctx, teamID)
 	if err != nil {
 		return ErrNotTeamMember
 	}
@@ -353,13 +371,13 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 
 	// Org-level fallback: only an explicit grant of this team key on the
 	// caller's org-scoped role counts.
-	m, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
+	m, err := c.org.GetMembership(ctx, uc.UserID, orgID)
 	if err == nil && c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
 		return nil
 	}
 
 	// Team-level check
-	tm, err := c.team.GetMembership(r.Context(), uc.UserID, teamID)
+	tm, err := c.team.GetMembership(ctx, uc.UserID, teamID)
 	if err != nil {
 		return ErrNotTeamMember
 	}

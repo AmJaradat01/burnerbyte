@@ -268,7 +268,15 @@ func main() {
 
 	// RBAC & Audit
 	rbac.SetDefaultCache(permCache)
-	handler.InitRBAC(rbac.NewChecker(orgRepo, teamRepo, permCache))
+	rbacChecker := rbac.NewChecker(orgRepo, teamRepo, permCache)
+	handler.InitRBAC(rbacChecker)
+	// The flat /inboxes, /emails and attachment routes authorize in the
+	// service layer, once an inbox has been resolved to its team.
+	inboxSvc.SetTeamPermissionChecker(rbacChecker)
+	emailSvc.SetTeamPermissionChecker(rbacChecker)
+	if attachmentSvc != nil {
+		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
+	}
 	auditRecorder := audit.NewRecorder(auditSvc)
 	handler.InitAudit(auditRecorder)
 	handler.InitWebhookDispatch(webhookDispatcher)
@@ -310,7 +318,7 @@ func main() {
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
-	wsHandler := handler.NewWSHandler(hub, inboxRepo, cfg.CORS.AllowedOrigins)
+	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins)
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
