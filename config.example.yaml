@@ -196,6 +196,10 @@ defaults:
   # Deactivate a webhook after this many consecutive failed deliveries (each
   # delivery = 1 attempt + webhook_max_retries retries). 0 = never.
   webhook_disable_after: 20
+  # Per process: at most webhook_workers deliveries run at once and at most
+  # webhook_queue_size more wait; further deliveries are dropped and logged.
+  webhook_workers: 16
+  webhook_queue_size: 1000
   analytics_default_days: 30
   timezone: UTC
   date_format: YYYY-MM-DD

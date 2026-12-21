@@ -312,7 +312,12 @@ type DefaultsConfig struct {
 	WebhookMaxRetries int           `mapstructure:"webhook_max_retries"`
 	// WebhookDisableAfter deactivates a webhook after this many consecutive
 	// deliveries that exhausted every retry (0 = never auto-disable).
-	WebhookDisableAfter  int           `mapstructure:"webhook_disable_after"`
+	WebhookDisableAfter int `mapstructure:"webhook_disable_after"`
+	// WebhookWorkers caps concurrent webhook deliveries per process, and
+	// WebhookQueueSize how many more may wait; beyond that new deliveries
+	// are dropped and logged.
+	WebhookWorkers       int           `mapstructure:"webhook_workers"`
+	WebhookQueueSize     int           `mapstructure:"webhook_queue_size"`
 	AnalyticsCacheTTL    time.Duration `mapstructure:"analytics_cache_ttl"`
 	AnalyticsDefaultDays int           `mapstructure:"analytics_default_days"`
 	Timezone             string        `mapstructure:"timezone"`
@@ -596,6 +601,8 @@ func Load() (*Config, error) {
 	// BB_DEFAULTS_* overrides take effect at all.
 	v.SetDefault("defaults.webhook_max_retries", 3)
 	v.SetDefault("defaults.webhook_disable_after", 20)
+	v.SetDefault("defaults.webhook_workers", 16)
+	v.SetDefault("defaults.webhook_queue_size", 1000)
 	v.SetDefault("defaults.analytics_default_days", 30)
 	v.SetDefault("defaults.timezone", "UTC")
 	v.SetDefault("defaults.date_format", "YYYY-MM-DD")
