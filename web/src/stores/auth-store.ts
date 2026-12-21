@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, onSessionExpired, API_BASE } from "@/lib/api";
+import { api, ApiError, setAccessToken, getAccessToken, setSessionHint, hasSession, onSessionExpired, isTransientError, API_BASE } from "@/lib/api";
 import { clearClientCaches } from "@/lib/client-cache";
 import { safeRedirect } from "@/lib/safe-redirect";
 import type { User, TokenPair, Session } from "@/types";
@@ -25,7 +25,9 @@ export interface RegisterResult {
 }
 
 interface RegisterResponse {
-  user: User;
+  /** null while the address awaits verification — including when it was
+   *  already registered, which the server deliberately does not reveal. */
+  user: User | null;
   tokens: TokenPair | null;
   verification_required?: boolean;
   message?: string;
@@ -34,6 +36,10 @@ interface RegisterResponse {
 interface AuthState {
   user: User | null;
   loading: boolean;
+  /** The server could not be reached to confirm the session (network, 429,
+   *  5xx). The session is kept and fetchMe retries with backoff; the shell
+   *  shows a notice instead of sending the user to /login. */
+  reconnecting: boolean;
   sessionConflict: SessionConflictState | null;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<RegisterResult>;
@@ -47,6 +53,7 @@ interface AuthState {
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   loading: true,
+  reconnecting: false,
   sessionConflict: null,
 
   login: async (email, password) => {
@@ -56,7 +63,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       const res = await api.post<{ user: User; tokens: TokenPair }>("/auth/login", { email, password, use_cookie: true });
       setAccessToken(res.tokens.access_token);
       setSessionHint(true);
-      set({ user: res.user, loading: false });
+      set({ user: res.user, loading: false, reconnecting: false });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         const conflict = err.data as SessionConflictResponse;
@@ -75,7 +82,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   register: async (email, password, display_name, inviteToken) => {
     const res = await api.post<RegisterResponse>("/auth/register", { email, password, display_name, invite_token: inviteToken, use_cookie: true });
-    if (res.verification_required || !res.tokens?.access_token) {
+    if (res.verification_required || !res.tokens?.access_token || !res.user) {
       // No session yet: leave the signed-out state untouched.
       return {
         verificationRequired: true,
@@ -84,7 +91,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
     setAccessToken(res.tokens.access_token);
     setSessionHint(true);
-    set({ user: res.user, loading: false });
+    set({ user: res.user, loading: false, reconnecting: false });
     return { verificationRequired: false };
   },
 
@@ -115,7 +122,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     // Nothing cached while this user was signed in may survive for the next
     // person on a shared browser.
     await clearClientCaches();
-    set({ user: null });
+    cancelReconnect();
+    set({ user: null, reconnecting: false });
     // A full page load is intentional here, not an oversight: it is the only
     // way to discard every piece of in-memory state at once (React Query
     // cache, Zustand stores, open WebSockets) without each one needing its
@@ -127,19 +135,33 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 
   fetchMe: async () => {
+    cancelReconnect();
+    // Without an access token in memory, only bootstrap when a session
+    // plausibly exists (cookie hint or a legacy refresh token).
+    if (!getAccessToken() && !hasSession()) {
+      set({ loading: false, reconnecting: false });
+      return;
+    }
     try {
-      // Without an access token in memory, only bootstrap when a session
-      // plausibly exists (cookie hint or a legacy refresh token).
-      if (!getAccessToken() && !hasSession()) { set({ loading: false }); return; }
       const user = await api.get<User>("/auth/me");
-      set({ user, loading: false });
+      reconnectAttempt = 0;
+      set({ user, loading: false, reconnecting: false });
     } catch (err) {
+      // Only the server refusing the session (after the refresh in the API
+      // client has had its chance) ends it. A 429, a 5xx or a dropped
+      // connection says nothing about the session: keep the user and try
+      // again, instead of bouncing a signed-in user to /login.
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        reconnectAttempt = 0;
         setAccessToken(null);
         localStorage.removeItem("refresh_token");
         setSessionHint(false);
+        set({ user: null, loading: false, reconnecting: false });
+        return;
       }
-      set({ user: null, loading: false });
+      if (!isTransientError(err)) console.error("fetching the signed-in user failed", err);
+      set({ loading: false, reconnecting: true });
+      scheduleReconnect(() => useAuthStore.getState().fetchMe());
     }
   },
 
@@ -148,11 +170,56 @@ export const useAuthStore = create<AuthState>((set) => ({
   },
 }));
 
+/* Reconnect backoff for fetchMe: 1s, 2s, 4s … capped at 30s, with jitter so
+   many tabs (or many users after an outage) do not retry in lockstep. Coming
+   back online retries at once. */
+const RECONNECT_BASE_MS = 1_000;
+const RECONNECT_MAX_MS = 30_000;
+let reconnectAttempt = 0;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let onlineListener: (() => void) | null = null;
+
+/** Delay before reconnect attempt n (0-based), without jitter. */
+export function reconnectDelay(attempt: number): number {
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(attempt, 10));
+}
+
+function cancelReconnect() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  if (onlineListener && typeof window !== "undefined") window.removeEventListener("online", onlineListener);
+  onlineListener = null;
+}
+
+function scheduleReconnect(retry: () => void) {
+  cancelReconnect();
+  if (typeof window === "undefined") return;
+  const base = reconnectDelay(reconnectAttempt++);
+  const delay = base * (0.8 + Math.random() * 0.4);
+  const fire = () => {
+    cancelReconnect();
+    retry();
+  };
+  reconnectTimer = setTimeout(fire, delay);
+  onlineListener = fire;
+  window.addEventListener("online", fire);
+}
+
+/** Asks the server to send a fresh verification link. The answer is the same
+ *  whether or not the address has an account, so it reveals nothing. */
+export async function resendVerification(email: string): Promise<string> {
+  const res = await api.post<{ message?: string }>("/auth/resend-verification", { email });
+  return res?.message ?? "If that address has an account waiting for verification, a new link is on its way.";
+}
+
 // When a request finds the session dead and the refresh cookie cannot revive
 // it, drop the user. The app shell's route guard notices and sends the
 // visitor to /login (with ?redirect= back to where they were) via the router.
 if (typeof window !== "undefined") {
   onSessionExpired(() => {
-    if (useAuthStore.getState().user) useAuthStore.setState({ user: null, loading: false });
+    cancelReconnect();
+    if (useAuthStore.getState().user || useAuthStore.getState().reconnecting) {
+      useAuthStore.setState({ user: null, loading: false, reconnecting: false });
+    }
   });
 }

@@ -17,6 +17,9 @@ export function useOrgBootstrap() {
   const router = useRouter();
   const { orgs, currentOrg, fetchOrgs, setCurrentOrg, fetchTeams, fetchRole } = useOrgStore();
   const [orgsLoaded, setOrgsLoaded] = useState(false);
+  // Bumped to retry a failed org fetch; see below.
+  const [orgRetry, setOrgRetry] = useState(0);
+  const orgFailures = useRef(0);
   const fetchingOrgs = useRef(false);
   const prevPathname = useRef(pathname);
 
@@ -31,9 +34,23 @@ export function useOrgBootstrap() {
 
     fetchingOrgs.current = true;
     setOrgsLoaded(false);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     fetchOrgs()
-      .finally(() => { fetchingOrgs.current = false; setOrgsLoaded(true); });
-  }, [user, fetchOrgs, pathname, orgsLoaded]);
+      .then(() => {
+        orgFailures.current = 0;
+        setOrgsLoaded(true);
+      })
+      .catch(() => {
+        // A failed fetch (rate limited, server briefly down) must neither
+        // surface as an unhandled rejection nor count as "no organizations",
+        // which sent members to onboarding. Leave the list unloaded and try
+        // again with backoff.
+        const delay = Math.min(30_000, 2_000 * 2 ** orgFailures.current++);
+        retryTimer = setTimeout(() => setOrgRetry((n) => n + 1), delay);
+      })
+      .finally(() => { fetchingOrgs.current = false; });
+    return () => { if (retryTimer) clearTimeout(retryTimer); };
+  }, [user, fetchOrgs, pathname, orgsLoaded, orgRetry]);
 
   // Force onboarding when the user has no organization. This is server-
   // authoritative (based on the fetched org list, not a dismissable client
@@ -63,7 +80,9 @@ export function useOrgBootstrap() {
   // the currentOrg object without the selection changing.
   const currentOrgId = currentOrg?.id;
   useEffect(() => {
-    if (currentOrgId) fetchTeams(currentOrgId);
+    // Teams are refetched by the pages that need them; a failure here only
+    // leaves the team switcher empty and must not be an unhandled rejection.
+    if (currentOrgId) fetchTeams(currentOrgId).catch(() => {});
   }, [currentOrgId, fetchTeams]);
 
   // Fetch role when org and user are available. Keyed on the user's id, not
