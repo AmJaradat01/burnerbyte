@@ -207,8 +207,10 @@ func TestGate(t *testing.T) {
 func TestWriteConfigLoadsBackThroughConfigLoad(t *testing.T) {
 	for _, k := range []string{"DATABASE_URL", "REDIS_URL", "JWT_SECRET", "ENCRYPTION_KEY"} {
 		if v, ok := os.LookupEnv(k); ok {
-			os.Unsetenv(k)
-			defer os.Setenv(k, v)
+			t.Setenv(k, v) // restores the value when the test ends
+			if err := os.Unsetenv(k); err != nil {
+				t.Fatalf("unset %s: %v", k, err)
+			}
 		}
 	}
 	path := filepath.Join(t.TempDir(), "config.yaml")

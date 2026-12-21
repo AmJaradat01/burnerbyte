@@ -170,13 +170,6 @@ func checkTeamRankAbove(w http.ResponseWriter, r *http.Request, orgID, teamID, t
 	return false
 }
 
-// auditRecord is a convenience wrapper for audit recording in handlers.
-func auditRecord(r *http.Request, orgID uuid.UUID, action, resourceType string, resourceID uuid.UUID, meta map[string]any) {
-	if Audit != nil {
-		Audit.RecordFromRequest(r, orgID, action, resourceType, resourceID, meta)
-	}
-}
-
 // auditRecordEnhanced is a convenience wrapper for enhanced audit recording in handlers.
 func auditRecordEnhanced(r *http.Request, orgID uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, meta map[string]any) {
 	if Audit != nil {

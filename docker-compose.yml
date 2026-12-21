@@ -58,7 +58,7 @@ services:
   # One-shot: generate or refresh the secrets volume, then exit. Every other
   # service waits for it. Has no network: it needs none.
   init-secrets:
-    image: alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     entrypoint: ["/bin/sh", "/deploy/init-secrets.sh"]
     environment:
       # Operator overrides from .env; empty means "generate or keep".

@@ -160,13 +160,12 @@ func TestIntegration_CreateInbox_DemoCapEvictsOldest(t *testing.T) {
 // team member; everything else is 404, never 403.
 func TestIntegration_InboxAccess_RequiresCurrentTeamMembership(t *testing.T) {
 	pool := svcTestPool(t)
-	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	emailSvc := NewEmailService(postgres.NewEmailRepo(pool), postgres.NewInboxRepo(pool), nil, nil)
 	checker, _ := dbChecker(pool)
 	emailSvc.SetTeamPermissionChecker(checker)
 	f := seedInboxFixture(t, pool)
-	ctx = asUser(f.user)
+	ctx := asUser(f.user)
 	inboxID, _ := seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 
 	if _, err := svc.GetInbox(ctx, inboxID, f.user); err != nil {
@@ -196,10 +195,9 @@ func TestIntegration_InboxAccess_RequiresCurrentTeamMembership(t *testing.T) {
 // with the inbox.
 func TestIntegration_ExtendTTL_ValidatesAndExtendsEmails(t *testing.T) {
 	pool := svcTestPool(t)
-	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	f := seedInboxFixture(t, pool)
-	ctx = asUser(f.user)
+	ctx := asUser(f.user)
 	inboxID, addr := seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 	emailID := uuid.New()
 	mustExec(t, pool, `INSERT INTO emails (id, inbox_id, from_address, to_address, expires_at) VALUES ($1,$2,'a@b.c',$3,$4)`,
@@ -226,10 +224,9 @@ func TestIntegration_ExtendTTL_ValidatesAndExtendsEmails(t *testing.T) {
 // Inbox search treats LIKE metacharacters literally.
 func TestIntegration_InboxSearch_EscapesLikePatterns(t *testing.T) {
 	pool := svcTestPool(t)
-	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	f := seedInboxFixture(t, pool)
-	ctx = asUser(f.user)
+	ctx := asUser(f.user)
 	seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 	seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 

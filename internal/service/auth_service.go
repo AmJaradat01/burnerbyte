@@ -1354,7 +1354,7 @@ func (s *AuthService) resolveSSOProvider(ctx context.Context, name string) (*dom
 }
 
 func ssoEmailNotVerifiedError(provider string) error {
-	return fmt.Errorf("this email address is not verified by %s, so it can't be used to sign in or create an account. Verify it with %s, or sign in to your existing account and link %s from your profile.", provider, provider, provider)
+	return fmt.Errorf("this email address is not verified by %s, so it can't be used to sign in or create an account. Verify it with %s, or sign in to your existing account and link %s from your profile", provider, provider, provider)
 }
 
 func (s *AuthService) SSOLogin(ctx context.Context, result *domain.SSOCallbackResult, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
@@ -1510,7 +1510,7 @@ func (s *AuthService) linkSSOToExistingAccount(ctx context.Context, user *domain
 	if !safe {
 		slog.Warn("SSO auto-link refused: existing account has not verified its email",
 			"user_id", user.ID, "provider", result.Provider)
-		return fmt.Errorf("an account with this email address already exists but its email address has not been verified, so %s can't be linked to it automatically. Sign in with your password (or reset it) and link %s from your profile.", result.Provider, result.Provider)
+		return fmt.Errorf("an account with this email address already exists but its email address has not been verified, so %s can't be linked to it automatically. Sign in with your password (or reset it) and link %s from your profile", result.Provider, result.Provider)
 	}
 
 	if s.ssoIdentityRepo != nil {

@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -180,12 +181,16 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 
 		cw := csv.NewWriter(w)
-		// Write header row
-		cw.Write([]string{
+		// The status line is already sent, so a write error (the client went
+		// away) can only end the stream early; it is logged, not reported.
+		if err := cw.Write([]string{
 			"id", "created_at", "org_id", "actor_id", "actor_email", "actor_display_name",
 			"action", "severity", "category", "resource_type", "resource_id", "resource_name",
 			"ip_address", "user_agent", "metadata",
-		})
+		}); err != nil {
+			slog.Warn("audit export: writing CSV failed", "error", err)
+			return
+		}
 
 		for _, e := range entries {
 			actorID := ""
@@ -198,7 +203,7 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 			}
 			metaJSON, _ := json.Marshal(e.Metadata)
 
-			cw.Write(csvRow(
+			if err := cw.Write(csvRow(
 				e.ID.String(),
 				e.CreatedAt.UTC().Format(time.RFC3339),
 				e.OrgID.String(),
@@ -214,9 +219,15 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 				ipAddress,
 				e.UserAgent,
 				string(metaJSON),
-			))
+			)); err != nil {
+				slog.Warn("audit export: writing CSV failed", "error", err)
+				return
+			}
 		}
 		cw.Flush()
+		if err := cw.Error(); err != nil {
+			slog.Warn("audit export: writing CSV failed", "error", err)
+		}
 
 	case "json":
 		filename := fmt.Sprintf("audit_export_%s.json", timestamp)

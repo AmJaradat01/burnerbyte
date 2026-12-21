@@ -90,7 +90,7 @@ func validSpoolID(id string) bool {
 		return false
 	}
 	for _, c := range id {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && c != '-' {
 			return false
 		}
 	}
@@ -107,22 +107,24 @@ func writeFileSync(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	// On failure the temp file is abandoned: the write's own error is the one
+	// worth reporting, and a leftover .tmp is never read as a message.
 	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(tmp)
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
@@ -131,7 +133,7 @@ func writeFileSync(path string, data []byte) error {
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
-		d.Close()
+		_ = d.Close()
 	}
 }
 
@@ -143,7 +145,9 @@ func (s *Spool) Write(meta SpoolMeta, data []byte) (SpoolMeta, error) {
 		return meta, fmt.Errorf("spool message: %w", err)
 	}
 	if err := s.UpdateMeta(meta); err != nil {
-		os.Remove(s.emlPath(meta.ID))
+		// A message without metadata is never replayed, so removing it is
+		// best-effort; the metadata error is the one to report.
+		_ = os.Remove(s.emlPath(meta.ID))
 		return meta, err
 	}
 	syncDir(s.dir)

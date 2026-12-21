@@ -176,7 +176,7 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 				}
 			}
 			// Channel closed — Redis disconnected
-			sub.Close()
+			_ = sub.Close()
 			slog.Warn("redis subscription lost, reconnecting in 5s")
 			select {
 			case <-ctx.Done():
