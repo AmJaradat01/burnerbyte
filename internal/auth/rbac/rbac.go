@@ -504,7 +504,13 @@ func (c *Checker) RequireTeamRankAbove(r *http.Request, orgID, teamID, targetUse
 // can add another lead, a member-level manager cannot mint leads). Org roles
 // holding org.teams.manage may grant any team role. System admins are exempt.
 func (c *Checker) RequireCanGrantTeamRole(r *http.Request, orgID, teamID uuid.UUID, newRole string) error {
-	uc := auth.GetUser(r.Context())
+	return c.RequireCanGrantTeamRoleCtx(r.Context(), orgID, teamID, newRole)
+}
+
+// RequireCanGrantTeamRoleCtx is RequireCanGrantTeamRole for the service
+// layer, which applies it to the team roles an invite will hand out.
+func (c *Checker) RequireCanGrantTeamRoleCtx(ctx context.Context, orgID, teamID uuid.UUID, newRole string) error {
+	uc := auth.GetUser(ctx)
 	if uc == nil {
 		return ErrUnauthorized
 	}
@@ -514,11 +520,11 @@ func (c *Checker) RequireCanGrantTeamRole(r *http.Request, orgID, teamID uuid.UU
 	if c.cache == nil {
 		return ErrInsufficientTeam
 	}
-	if actorOrg, err := c.org.GetMembership(r.Context(), uc.UserID, orgID); err == nil &&
+	if actorOrg, err := c.org.GetMembership(ctx, uc.UserID, orgID); err == nil &&
 		c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
 		return nil
 	}
-	if actor, err := c.team.GetMembership(r.Context(), uc.UserID, teamID); err == nil &&
+	if actor, err := c.team.GetMembership(ctx, uc.UserID, teamID); err == nil &&
 		c.cache.GetRank(ScopeTeam, actor.Role) >= c.cache.GetRank(ScopeTeam, newRole) {
 		return nil
 	}

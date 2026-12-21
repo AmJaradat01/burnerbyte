@@ -171,6 +171,20 @@ func (r *OrgRepo) CountMembershipsByUser(ctx context.Context, userID uuid.UUID) 
 	return n, err
 }
 
+// UsersShareOrg reports whether a and b are both members of at least one org.
+func (r *OrgRepo) UsersShareOrg(ctx context.Context, a, b uuid.UUID) (bool, error) {
+	var shared bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (
+		   SELECT 1 FROM org_memberships ma
+		   JOIN org_memberships mb ON mb.org_id = ma.org_id
+		   WHERE ma.user_id = $1 AND mb.user_id = $2)`, a, b).Scan(&shared)
+	if err != nil {
+		return false, fmt.Errorf("users share org: %w", err)
+	}
+	return shared, nil
+}
+
 func (r *OrgRepo) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*domain.OrgMembership, error) {
 	var m domain.OrgMembership
 	err := r.db.QueryRow(ctx,
@@ -274,6 +288,24 @@ func (r *OrgRepo) GetInviteByToken(ctx context.Context, token string) (*domain.I
 		_ = json.Unmarshal(allowedAuth, &inv.AllowedAuth)
 	}
 	return &inv, nil
+}
+
+// RefreshInvite gives a pending invite of orgID a new token and expiry and
+// records who resent it, keeping every other field (roles, team assignments,
+// allowed_auth). The old token stops working. ErrNotFound when there is no
+// pending invite with that id in orgID.
+func (r *OrgRepo) RefreshInvite(ctx context.Context, orgID, id uuid.UUID, token string, expiresAt time.Time, invitedBy uuid.UUID) error {
+	tag, err := r.db.Exec(ctx,
+		`UPDATE invites SET token_hash = $3, expires_at = $4, invited_by = $5
+		 WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL`,
+		id, orgID, HashToken(token), expiresAt, invitedBy)
+	if err != nil {
+		return fmt.Errorf("refresh invite: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *OrgRepo) MarkInviteAccepted(ctx context.Context, id uuid.UUID) error {

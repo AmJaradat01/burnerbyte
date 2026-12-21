@@ -96,6 +96,7 @@ var CategoryMap = map[string]string{
 	"org.settings.updated": "org",
 	// member
 	"member.invited":      "member",
+	"invite.resent":       "member",
 	"member.role_changed": "member",
 	"member.removed":      "member",
 	"member.deactivated":  "member",

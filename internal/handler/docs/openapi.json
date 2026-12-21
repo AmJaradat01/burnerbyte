@@ -2867,8 +2867,12 @@
         "responses": {
           "201": {
             "description": "Invite sent"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check."
       },
       "get": {
         "tags": [
@@ -2917,8 +2921,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Same checks as a single invite; the shared team_assignments are checked once against the inviter's grant rights."
       }
     },
     "/orgs/{orgId}/invites/{inviteId}": {
@@ -3017,8 +3025,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Adds an existing account without an invite. A system admin may add any user; anyone else only a user who already shares an organization with them. An unknown user id and a user who may not be added get the same 404, so ids cannot be probed; invite such users by email."
       }
     },
     "/orgs/{orgId}/members/me": {
@@ -3188,8 +3200,12 @@
         "responses": {
           "201": {
             "description": "Team created"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires org.teams.create. Assigning domains in the same request (domains) also requires org.domains.manage."
       },
       "get": {
         "tags": [
@@ -4415,6 +4431,54 @@
           }
         },
         "description": "Issues a single-use ticket (valid 30 seconds) that a browser presents as ?ticket= on a /ws/* upgrade request, which cannot carry an Authorization header. Tickets are accepted only on the /ws/* upgrade routes. Only interactive (JWT) sessions may request one; API keys are refused and should send their Authorization header on the upgrade instead."
+      }
+    },
+    "/orgs/{orgId}/invites/{inviteId}/resend": {
+      "post": {
+        "tags": [
+          "Members"
+        ],
+        "summary": "Resend invite",
+        "description": "Re-issues a pending invite with a new token and expiry and emails it again. The org role, team assignments and allowed_auth are kept. Held to the same checks as creating it: org.members.invite, the right to grant its org role and each of its team roles; its teams must still belong to the org and not be archived. The previous link stops working.",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "inviteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resent invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invite"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "No pending invite with this id in the org"
+          },
+          "409": {
+            "description": "The invitee is already a member"
+          }
+        }
       }
     }
   }

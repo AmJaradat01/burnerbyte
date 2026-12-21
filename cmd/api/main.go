@@ -275,6 +275,10 @@ func main() {
 	inboxSvc.SetTeamPermissionChecker(rbacChecker)
 	emailSvc.SetTeamPermissionChecker(rbacChecker)
 	apikeySvc.SetTeamPermissionChecker(rbacChecker)
+	// Invites hand out team roles on acceptance: hold them to the same rule
+	// as a direct team role grant.
+	orgSvc.SetTeamRoleGrantChecker(rbacChecker)
+	orgSvc.SetInviteMXCheck(func() string { return cfg.RuntimeDefaults().InviteMXCheck })
 	if attachmentSvc != nil {
 		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
 	}
@@ -451,6 +455,7 @@ func main() {
 			r.Post("/orgs/{orgId}/invites/bulk", orgHandler.BulkInviteMembers)
 			r.Get("/orgs/{orgId}/invites", orgHandler.ListPendingInvites)
 			r.Delete("/orgs/{orgId}/invites/{inviteId}", orgHandler.RevokeInvite)
+			r.Post("/orgs/{orgId}/invites/{inviteId}/resend", orgHandler.ResendInvite)
 			r.Post("/invites/{token}/accept", orgHandler.AcceptInvite)
 
 			// Domains

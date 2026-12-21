@@ -301,9 +301,15 @@ type DefaultsConfig struct {
 	EnforceSSO          bool          `mapstructure:"enforce_sso"`
 	PasswordResetTTL    time.Duration `mapstructure:"password_reset_ttl"`
 	InviteExpiryTTL     time.Duration `mapstructure:"invite_expiry_ttl"`
-	PresignedURLTTL     time.Duration `mapstructure:"presigned_url_ttl"`
-	WebhookTimeout      time.Duration `mapstructure:"webhook_timeout"`
-	WebhookMaxRetries   int           `mapstructure:"webhook_max_retries"`
+	// InviteMXCheck controls the DNS check on an invitee's email domain:
+	// "on" (default) rejects a domain that definitively has no MX and no
+	// A/AAAA record, and accepts with a logged warning when the resolver
+	// fails or times out; "strict" also rejects on resolver failure; "off"
+	// skips the lookup.
+	InviteMXCheck     string        `mapstructure:"invite_mx_check"`
+	PresignedURLTTL   time.Duration `mapstructure:"presigned_url_ttl"`
+	WebhookTimeout    time.Duration `mapstructure:"webhook_timeout"`
+	WebhookMaxRetries int           `mapstructure:"webhook_max_retries"`
 	// WebhookDisableAfter deactivates a webhook after this many consecutive
 	// deliveries that exhausted every retry (0 = never auto-disable).
 	WebhookDisableAfter  int           `mapstructure:"webhook_disable_after"`
@@ -581,6 +587,7 @@ func Load() (*Config, error) {
 	v.SetDefault("defaults.max_sessions_per_user", 5)
 	v.SetDefault("defaults.password_reset_ttl", "1h")
 	v.SetDefault("defaults.invite_expiry_ttl", "48h")
+	v.SetDefault("defaults.invite_mx_check", "on")
 	v.SetDefault("defaults.presigned_url_ttl", "15m")
 	v.SetDefault("defaults.webhook_timeout", "10s")
 	v.SetDefault("defaults.analytics_cache_ttl", "2h")
