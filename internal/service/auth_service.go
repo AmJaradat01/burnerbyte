@@ -125,12 +125,59 @@ func NewAuthService(
 	}
 }
 
-func (s *AuthService) StoreSSOCode(ctx context.Context, code string, tokens *domain.TokenPair, userID uuid.UUID) error {
-	return s.ssoCodeStore.Store(ctx, code, tokens.AccessToken, tokens.RefreshToken, userID)
+// LoginBinding ties a sign-in hand-off (an SSO code, a session-conflict
+// pending token) to the browser it was issued to. Hash is the SHA-256 of the
+// login-binding cookie: the one being set when the hand-off is created, or
+// the one the request presented when it is redeemed ("" if none). CookieMode
+// is true when the request asks for a browser session (refresh cookie).
+type LoginBinding struct {
+	Hash       string
+	CookieMode bool
 }
 
-func (s *AuthService) ExchangeSSOCode(ctx context.Context, code string) (*auth.SSOCodeData, error) {
-	return s.ssoCodeStore.Exchange(ctx, code)
+type loginBindingKey struct{}
+
+// WithLoginBinding attaches the request's login binding to ctx for Login,
+// SSOLogin, ResolveLogin and GetPendingSessions.
+func WithLoginBinding(ctx context.Context, b LoginBinding) context.Context {
+	return context.WithValue(ctx, loginBindingKey{}, b)
+}
+
+func loginBindingFrom(ctx context.Context) LoginBinding {
+	b, _ := ctx.Value(loginBindingKey{}).(LoginBinding)
+	return b
+}
+
+// ErrLoginBindingMismatch is returned when a pending sign-in is redeemed by a
+// browser other than the one it was issued to.
+var ErrLoginBindingMismatch = errors.New("this sign-in was started in another browser; sign in again here")
+
+// checkPendingBinding enforces the browser binding of a pending login.
+func checkPendingBinding(pending *auth.PendingLogin, b LoginBinding) error {
+	if pending.BindingHash != "" {
+		if !auth.BindingMatches(pending.BindingHash, b.Hash) {
+			return ErrLoginBindingMismatch
+		}
+		return nil
+	}
+	// Unbound: issued to a non-browser client, which got the token in its
+	// own response body. It must never become a browser session.
+	if b.CookieMode {
+		return ErrLoginBindingMismatch
+	}
+	return nil
+}
+
+// StoreSSOCode records the one-time code the SSO callback hands to the
+// browser, bound to that browser's login-binding cookie (bindingHash).
+func (s *AuthService) StoreSSOCode(ctx context.Context, code string, tokens *domain.TokenPair, userID uuid.UUID, bindingHash string) error {
+	return s.ssoCodeStore.Store(ctx, code, tokens.AccessToken, tokens.RefreshToken, userID, bindingHash)
+}
+
+// ExchangeSSOCode redeems a code; bindingHash must match the one it was
+// stored with (see LoginBinding).
+func (s *AuthService) ExchangeSSOCode(ctx context.Context, code, bindingHash string) (*auth.SSOCodeData, error) {
+	return s.ssoCodeStore.Exchange(ctx, code, bindingHash)
 }
 
 func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput) (*domain.User, *domain.TokenPair, error) {
@@ -199,7 +246,11 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 
 	if err := userRepoTx.Create(ctx, user); err != nil {
 		if errors.Is(err, postgres.ErrConflict) {
-			return nil, nil, fmt.Errorf("email already registered")
+			// Answered exactly like a sign-up that needs email
+			// verification, so the response does not reveal that the
+			// address has an account. The owner is told by email instead.
+			s.notifyRegistrationAttempt(input.Email)
+			return nil, nil, ErrRegistrationPendingVerification
 		}
 		return nil, nil, err
 	}
@@ -222,29 +273,103 @@ func (s *AuthService) Register(ctx context.Context, input domain.CreateUserInput
 
 	// Send verification email (non-blocking). Always when verification is
 	// required — otherwise the new account could never sign in.
-	if (s.cfg.EmailVerificationEnabled() || requireVerification) && s.emailVerifyRepo != nil && s.mailer != nil {
-		bgtask.Go("verification-email", func(ctx context.Context) {
-			token := generateSecureToken(32)
-			tokenHash := postgres.HashToken(token)
-			ttl := s.cfg.EmailVerification.TTL
-			if ttl <= 0 {
-				ttl = 24 * time.Hour
-			}
-			expiresAt := time.Now().Add(ttl)
-			if err := s.emailVerifyRepo.Create(ctx, user.ID, tokenHash, expiresAt); err != nil {
-				slog.Error("failed to create email verification token", "error", err, "user_id", user.ID)
-				return
-			}
-			verifyURL := fmt.Sprintf("%s/verify-email?token=%s", s.cfg.Server.FrontendURL, token)
-			if err := s.mailer.SendContext(ctx, user.Email, "Verify your email", "verify_email.html", map[string]string{
-				"VerifyURL": verifyURL,
-			}); err != nil {
-				slog.Error("failed to send verification email", "error", err, "email", user.Email)
-			}
-		})
+	if s.verificationMailEnabled() {
+		s.sendVerificationEmail(user.ID, user.Email)
 	}
 
 	return user, tokenPair, nil
+}
+
+// ErrRegistrationPendingVerification is returned by Register when the address
+// already has an account. The handler answers it exactly like a sign-up that
+// awaits email verification, so registration is not an oracle for which
+// addresses have accounts; the account's owner is emailed instead.
+var ErrRegistrationPendingVerification = errors.New("registration pending email verification")
+
+// verificationMailEnabled reports whether verification emails are sent.
+func (s *AuthService) verificationMailEnabled() bool {
+	return (s.cfg.EmailVerificationEnabled() || s.cfg.Security.RequireEmailVerification) &&
+		s.emailVerifyRepo != nil && s.mailer != nil
+}
+
+// sendVerificationEmail issues a verification token and mails the link, in
+// the background.
+func (s *AuthService) sendVerificationEmail(userID uuid.UUID, email string) {
+	bgtask.Go("verification-email", func(ctx context.Context) {
+		token := generateSecureToken(32)
+		tokenHash := postgres.HashToken(token)
+		ttl := s.cfg.EmailVerification.TTL
+		if ttl <= 0 {
+			ttl = 24 * time.Hour
+		}
+		expiresAt := time.Now().Add(ttl)
+		if err := s.emailVerifyRepo.Create(ctx, userID, tokenHash, expiresAt); err != nil {
+			slog.Error("failed to create email verification token", "error", err, "user_id", userID)
+			return
+		}
+		verifyURL := fmt.Sprintf("%s/verify-email?token=%s", s.cfg.Server.FrontendURL, token)
+		if err := s.mailer.SendContext(ctx, email, "Verify your email", "verify_email.html", map[string]string{
+			"VerifyURL": verifyURL,
+		}); err != nil {
+			slog.Error("failed to send verification email", "error", err, "user_id", userID)
+		}
+	})
+}
+
+// notifyRegistrationAttempt tells the owner of an existing account that
+// someone tried to register with their address, pointing them at sign-in and
+// password reset.
+func (s *AuthService) notifyRegistrationAttempt(email string) {
+	if s.mailer == nil {
+		return
+	}
+	base := s.cfg.Server.FrontendURL
+	bgtask.Go("registration-attempt-email", func(ctx context.Context) {
+		if err := s.mailer.SendContext(ctx, email, "Someone tried to register with your email address", "registration_attempt.html", map[string]string{
+			"LoginURL": base + "/login",
+			"ResetURL": base + "/forgot-password",
+		}); err != nil {
+			slog.Error("failed to send registration-attempt email", "error", err)
+		}
+	})
+}
+
+// verificationResendCooldown is the minimum time between two verification
+// emails to one address, however many clients ask.
+const verificationResendCooldown = 2 * time.Minute
+
+// ResendVerification mails a fresh verification link to an account that has
+// not verified its address. It reports nothing: unknown addresses, verified
+// accounts, deployments with verification off and requests inside the
+// per-address cooldown all return nil, and the handler answers every request
+// identically, so the endpoint reveals nothing about which addresses exist.
+func (s *AuthService) ResendVerification(ctx context.Context, email string) error {
+	if !s.verificationMailEnabled() {
+		return nil
+	}
+	email = domain.NormalizeEmail(email)
+	if _, err := mail.ParseAddress(email); err != nil {
+		return nil
+	}
+	user, err := s.userRepo.GetByEmail(ctx, email)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if user.EmailVerified {
+		return nil
+	}
+	last, ok, err := s.emailVerifyRepo.LatestIssuedAt(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	if ok && time.Since(last) < verificationResendCooldown {
+		return nil
+	}
+	s.sendVerificationEmail(user.ID, user.Email)
+	return nil
 }
 
 func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
@@ -381,7 +506,18 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLoginInput, ip, userAgent string) (*domain.User, *domain.TokenPair, error) {
 	ip = stripPort(ip)
 
-	// Step 1: Consume pending token (single-use)
+	// Step 1: Check the token belongs to this browser, then consume it
+	// (single-use). A mismatched attempt leaves the token for its owner.
+	binding := loginBindingFrom(ctx)
+	peeked, err := s.pendingLoginStore.Peek(ctx, input.PendingToken)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid or expired pending login token")
+	}
+	if err := checkPendingBinding(peeked, binding); err != nil {
+		slog.Warn("pending login redeemed without its browser binding",
+			"user_id", peeked.UserID, "cookie_mode", binding.CookieMode)
+		return nil, nil, err
+	}
 	pending, err := s.pendingLoginStore.Consume(ctx, input.PendingToken)
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid or expired pending login token")
@@ -421,6 +557,7 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 			IP:              pending.IP,
 			UserAgent:       pending.UserAgent,
 			SSOProviderName: pending.SSOProviderName,
+			BindingHash:     pending.BindingHash, // still the same browser
 		})
 		if storeErr != nil {
 			return nil, nil, fmt.Errorf("failed to store new pending login: %w", storeErr)
@@ -856,26 +993,101 @@ func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.U
 	return enforced
 }
 
-func (s *AuthService) DeleteAccount(ctx context.Context, userID uuid.UUID, password string) error {
+// Errors returned by DeleteAccount and ConfirmSSOReauth.
+var (
+	ErrIncorrectPassword    = errors.New("incorrect password")
+	ErrDeleteEmailMismatch  = errors.New("type your account's email address to confirm")
+	ErrReauthRequired       = errors.New("sign in again to confirm it's you, then retry")
+	ErrReauthWrongIdentity  = errors.New("the identity you signed in with is not linked to this account")
+	ErrReauthNotFresh       = errors.New("the identity provider did not re-authenticate you")
+	ErrReauthSessionGone    = errors.New("the session to re-authenticate has ended")
+	ErrSSOIdentityNotLinked = errors.New("no identity from this provider is linked to your account")
+)
+
+// DeleteAccount permanently deletes the caller's account.
+//
+// Accounts with a password confirm with it. Accounts without one (SSO only)
+// cannot, so they confirm by typing their email address and must have proven
+// their identity recently on the session making the request: a sign-in, or a
+// re-authentication with their identity provider (ConfirmSSOReauth), within
+// security.reauth_max_age. A stolen access token alone, or a session left
+// open on a shared machine, is then not enough to destroy the account.
+func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.UUID, input domain.DeleteAccountInput) error {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
 
 	if user.PasswordHash != nil {
-		// Password-based user: verify password
-		if !auth.CheckPassword(*user.PasswordHash, password) {
-			return fmt.Errorf("incorrect password")
+		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
+			return ErrIncorrectPassword
 		}
 	} else {
-		// SSO-only user: require a recent SSO session (no password to verify).
-		// We reject the request because there's no way to confirm identity
-		// without a password. The user must re-authenticate via SSO first.
-		return fmt.Errorf("SSO-only accounts must re-authenticate via SSO before deletion")
+		if domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
+			return ErrDeleteEmailMismatch
+		}
+		if !s.recentlyAuthenticated(ctx, userID, sessionID) {
+			return ErrReauthRequired
+		}
 	}
 
 	slog.Info("account deleted", "user_id", userID, "email", user.Email)
 	return s.userRepo.Delete(ctx, userID)
+}
+
+// recentlyAuthenticated reports whether the user proved their identity on
+// the given live session within security.reauth_max_age.
+func (s *AuthService) recentlyAuthenticated(ctx context.Context, userID, sessionID uuid.UUID) bool {
+	if sessionID == uuid.Nil {
+		return false
+	}
+	sess, err := s.sessionRepo.GetActiveByIDForUser(ctx, userID, sessionID)
+	if err != nil || sess.AuthenticatedAt == nil {
+		return false
+	}
+	return time.Since(*sess.AuthenticatedAt) <= s.cfg.Security.ReauthWindow()
+}
+
+// HasSSOIdentity reports whether the user has an identity from the provider.
+func (s *AuthService) HasSSOIdentity(ctx context.Context, userID uuid.UUID, provider string) bool {
+	if s.ssoIdentityRepo == nil {
+		return false
+	}
+	_, err := s.ssoIdentityRepo.GetByUserAndProvider(ctx, userID, provider)
+	return err == nil
+}
+
+// ConfirmSSOReauth records a successful re-authentication with an identity
+// provider on the user's session. The identity returned by the provider must
+// be one already linked to this user (by provider subject, not by email), and
+// when the provider reports when it authenticated the user, that must be
+// within security.reauth_max_age.
+func (s *AuthService) ConfirmSSOReauth(ctx context.Context, userID, sessionID uuid.UUID, result *domain.SSOCallbackResult) error {
+	if s.ssoIdentityRepo == nil {
+		return ErrSSOIdentityNotLinked
+	}
+	identity, err := s.ssoIdentityRepo.GetByProviderSubject(ctx, result.Provider, result.Subject)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return ErrReauthWrongIdentity
+		}
+		return err
+	}
+	if identity.UserID != userID {
+		return ErrReauthWrongIdentity
+	}
+	if result.AuthTime != nil && time.Since(*result.AuthTime) > s.cfg.Security.ReauthWindow() {
+		return ErrReauthNotFresh
+	}
+	ok, err := s.sessionRepo.MarkAuthenticated(ctx, userID, sessionID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrReauthSessionGone
+	}
+	_ = s.ssoIdentityRepo.UpdateLastUsed(ctx, identity.ID)
+	return nil
 }
 
 func (s *AuthService) ListSessions(ctx context.Context, userID uuid.UUID) ([]domain.Session, error) {
@@ -1437,13 +1649,6 @@ func generateSecureToken(bytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func (s *AuthService) ListAllOrgs(ctx context.Context, page, perPage int) ([]domain.Organization, int, error) {
-	if s.orgRepo == nil {
-		return nil, 0, nil
-	}
-	return s.orgRepo.ListAll(ctx, page, perPage)
-}
-
 func (s *AuthService) ListAllUsers(ctx context.Context, page, perPage int) ([]domain.User, int, error) {
 	return s.userRepo.ListAll(ctx, page, perPage)
 }
@@ -1542,6 +1747,7 @@ func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User
 			IP:              ip,
 			UserAgent:       userAgent,
 			SSOProviderName: ssoProviderName,
+			BindingHash:     loginBindingFrom(ctx).Hash,
 		})
 		if storeErr != nil {
 			// Redis unavailable — fall back to auto-revoking oldest session
@@ -1952,6 +2158,12 @@ func (s *AuthService) GetPendingSessions(ctx context.Context, token string) ([]d
 	pending, err := s.pendingLoginStore.Peek(ctx, token)
 	if err != nil {
 		return nil, 0, fmt.Errorf("invalid or expired pending login token")
+	}
+	// Listing reveals the account's devices and addresses: only to the
+	// browser the login started in. Listing never yields a session, so an
+	// unbound (API-client) token may be listed by its holder.
+	if pending.BindingHash != "" && !auth.BindingMatches(pending.BindingHash, loginBindingFrom(ctx).Hash) {
+		return nil, 0, ErrLoginBindingMismatch
 	}
 	user, err := s.userRepo.GetByID(ctx, pending.UserID)
 	if err != nil {

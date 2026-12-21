@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -893,7 +894,9 @@ func TestRegister_OpenRegistration_Success(t *testing.T) {
 }
 
 // TestRegister_DuplicateEmail confirms a unique-violation on the user insert
-// surfaces as a friendly "already registered" error (and not the raw DB error).
+// surfaces as ErrRegistrationPendingVerification (answered like a sign-up
+// awaiting verification, so registration reveals nothing) and not the raw DB
+// error.
 func TestRegister_DuplicateEmail(t *testing.T) {
 	db := &mockDBTX{
 		execHandler: func(sql string, args ...any) (pgconn.CommandTag, error) {
@@ -917,8 +920,8 @@ func TestRegister_DuplicateEmail(t *testing.T) {
 		Password:    "Str0ng-Passw0rd!",
 		DisplayName: "Taken",
 	})
-	if err == nil || !strings.Contains(err.Error(), "already registered") {
-		t.Fatalf("expected an 'already registered' error, got: %v", err)
+	if !errors.Is(err, ErrRegistrationPendingVerification) {
+		t.Fatalf("expected ErrRegistrationPendingVerification, got: %v", err)
 	}
 	if db.committed {
 		t.Error("a failed registration must not commit")

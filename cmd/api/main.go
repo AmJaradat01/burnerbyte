@@ -300,6 +300,8 @@ func main() {
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)
 	authHandler := handler.NewAuthHandler(authSvc, ssoMgr, cfg, ssoStateStore)
+	// /auth/sso-status answers enforce_sso for the signed-in caller.
+	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
 	orgHandler := handler.NewOrgHandler(orgSvc, userRepo)
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)

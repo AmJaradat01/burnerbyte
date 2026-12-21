@@ -1,10 +1,13 @@
 package handler
 
 import (
-	"github.com/amjaradat01/burnerbyte/internal/clientip"
+	"crypto/rand"
+	"encoding/hex"
 	"net/http"
 	"time"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 )
@@ -101,4 +104,90 @@ func stripRefreshToken(tokens *domain.TokenPair) *domain.TokenPair {
 	stripped := *tokens
 	stripped.RefreshToken = ""
 	return &stripped
+}
+
+// Login-binding cookie.
+//
+// Some sign-ins finish in a second request: the SSO callback hands the
+// browser a one-time code (/login?sso_code=...) that the login page then
+// exchanges, and a sign-in that hits the session limit hands it a pending
+// token (also put in a /login#...pending_token= link by the SSO callback).
+// Whoever holds such a value could have it redeemed by someone else's
+// browser — completing SSO for their own account, stopping at the redirect
+// and sending the link to a victim signs the victim in to the attacker's
+// account (login CSRF), and in a temp-mail product the attacker then reads
+// whatever mail the victim's new inboxes receive.
+//
+// So every hand-off is bound to the browser it is issued to: a random value
+// goes into this httpOnly cookie and only its hash is stored with the code or
+// pending token, and redeeming requires the same cookie. Over HTTPS the
+// cookie carries the __Host- prefix, which a sibling subdomain cannot set, so
+// an attacker cannot plant their own binding in the victim's browser either.
+const (
+	loginBindingCookieName       = "bb_login_binding"
+	loginBindingCookieNameSecure = "__Host-bb_login_binding"
+	// loginBindingTTL covers the pending-login (5m) and SSO-code (60s)
+	// lifetimes with room for the user to pick a session to sign out.
+	loginBindingTTL = 10 * time.Minute
+)
+
+// loginBindingCookie returns the cookie name, path and attributes for the
+// request's scheme.
+func loginBindingCookie(r *http.Request, cfg *config.Config) (name, path string, sameSite http.SameSite, secure bool) {
+	sameSite, forceSecure := refreshCookieSameSite(cfg)
+	secure = forceSecure || requestIsHTTPS(r)
+	if secure {
+		// __Host- requires Secure, Path=/ and no Domain.
+		return loginBindingCookieNameSecure, "/", sameSite, true
+	}
+	return loginBindingCookieName, refreshCookiePath, sameSite, false
+}
+
+// newLoginBinding generates a binding value and returns it with its hash.
+func newLoginBinding() (value, hash string, err error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
+	value = hex.EncodeToString(b)
+	return value, auth.HashToken(value), nil
+}
+
+// setLoginBinding stores a binding value in the browser.
+func setLoginBinding(w http.ResponseWriter, r *http.Request, cfg *config.Config, value string) {
+	name, path, sameSite, secure := loginBindingCookie(r, cfg)
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    value,
+		Path:     path,
+		MaxAge:   int(loginBindingTTL / time.Second),
+		HttpOnly: true,
+		SameSite: sameSite,
+		Secure:   secure,
+	})
+}
+
+// clearLoginBinding expires the binding once the hand-off is redeemed.
+func clearLoginBinding(w http.ResponseWriter, r *http.Request, cfg *config.Config) {
+	name, path, sameSite, secure := loginBindingCookie(r, cfg)
+	http.SetCookie(w, &http.Cookie{
+		Name:     name,
+		Value:    "",
+		Path:     path,
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: sameSite,
+		Secure:   secure,
+	})
+}
+
+// presentedLoginBinding returns the hash of the binding cookie the request
+// carries, or "" without one. Over HTTPS only the __Host- cookie counts.
+func presentedLoginBinding(r *http.Request, cfg *config.Config) string {
+	name, _, _, _ := loginBindingCookie(r, cfg)
+	c, err := r.Cookie(name)
+	if err != nil || c.Value == "" {
+		return ""
+	}
+	return auth.HashToken(c.Value)
 }

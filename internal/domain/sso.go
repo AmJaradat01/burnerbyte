@@ -63,6 +63,10 @@ type SSOCallbackResult struct {
 	Provider      string         `json:"provider"`
 	Subject       string         `json:"subject"`
 	Claims        map[string]any `json:"claims,omitempty"`
+	// AuthTime is when the provider last authenticated the user (OIDC
+	// auth_time claim), if it said. Used to check a re-authentication was
+	// fresh.
+	AuthTime *time.Time `json:"-"`
 }
 
 // SSOTestResult holds the result of an SSO connection test.

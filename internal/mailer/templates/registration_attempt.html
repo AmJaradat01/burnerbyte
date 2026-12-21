@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h2>Someone tried to create an account with your address</h2>
+  <p>We received a request to create a new BurnerByte account for this email address, but you already have one. No new account was created and your existing account is unchanged.</p>
+  <p>If this was you, sign in instead. If you have forgotten your password, you can reset it.</p>
+  <p>
+    <a href="{{.LoginURL}}" style="display: inline-block; padding: 12px 24px; background: #2563eb; color: #fff; text-decoration: none; border-radius: 6px;">Sign in</a>
+    &nbsp;
+    <a href="{{.ResetURL}}" style="display: inline-block; padding: 12px 24px; color: #2563eb; text-decoration: none;">Reset password</a>
+  </p>
+  <p style="color: #6b7280; font-size: 14px;">If this wasn't you, you can ignore this email.</p>
+</body>
+</html>

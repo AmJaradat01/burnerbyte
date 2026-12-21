@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -218,8 +219,38 @@ func (s *SSOManager) GenerateState() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// SSOFlow is the per-sign-in material that travels with a state value.
+//
+// CodeVerifier is a PKCE (RFC 7636) verifier: only its S256 challenge goes to
+// the provider, and the code exchange must present the verifier, so an
+// authorization code intercepted on its way back (a leaky redirect, logs, a
+// malicious app registered for the same redirect) is useless on its own.
+// Nonce is the OIDC nonce: the ID token must echo it, which ties the token to
+// this sign-in and stops a token minted for another one from being replayed.
+// Both are applied to OIDC providers; GitHub's OAuth2 flow has no ID token.
+type SSOFlow struct {
+	CodeVerifier string
+	Nonce        string
+	// ForceReauth asks the provider to authenticate the user again rather
+	// than reuse its own session (prompt=login, max_age=0).
+	ForceReauth bool
+}
+
+// NewSSOFlow generates a fresh PKCE verifier and nonce.
+func NewSSOFlow(forceReauth bool) (SSOFlow, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return SSOFlow{}, fmt.Errorf("generate nonce: %w", err)
+	}
+	return SSOFlow{
+		CodeVerifier: oauth2.GenerateVerifier(),
+		Nonce:        hex.EncodeToString(b),
+		ForceReauth:  forceReauth,
+	}, nil
+}
+
 // RedirectURL returns the authorization URL for the given provider.
-func (s *SSOManager) RedirectURL(ctx context.Context, providerName, state string) (string, error) {
+func (s *SSOManager) RedirectURL(ctx context.Context, providerName, state string, flow SSOFlow) (string, error) {
 	s.mu.RLock()
 	ps, ok := s.providers[providerName]
 	s.mu.RUnlock()
@@ -245,11 +276,24 @@ func (s *SSOManager) RedirectURL(ctx context.Context, providerName, state string
 		return "https://github.com/login/oauth/authorize?" + params.Encode(), nil
 	}
 
-	return ps.oauth.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account")), nil
+	opts := []oauth2.AuthCodeOption{oauth2.AccessTypeOffline}
+	if flow.ForceReauth {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "login"), oauth2.SetAuthURLParam("max_age", "0"))
+	} else {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", "select_account"))
+	}
+	if flow.CodeVerifier != "" {
+		opts = append(opts, oauth2.S256ChallengeOption(flow.CodeVerifier))
+	}
+	if flow.Nonce != "" {
+		opts = append(opts, oidc.Nonce(flow.Nonce))
+	}
+	return ps.oauth.AuthCodeURL(state, opts...), nil
 }
 
-// HandleCallback processes the SSO callback for the given provider.
-func (s *SSOManager) HandleCallback(ctx context.Context, providerName string, r *http.Request) (*domain.SSOCallbackResult, error) {
+// HandleCallback processes the SSO callback for the given provider. flow is
+// the material recorded with the state value when the sign-in started.
+func (s *SSOManager) HandleCallback(ctx context.Context, providerName string, r *http.Request, flow SSOFlow) (*domain.SSOCallbackResult, error) {
 	s.mu.RLock()
 	ps, ok := s.providers[providerName]
 	s.mu.RUnlock()
@@ -266,7 +310,7 @@ func (s *SSOManager) HandleCallback(ctx context.Context, providerName string, r 
 	if ps.config.ProviderType == "github" {
 		return s.handleGitHubCallback(ctx, ps, code)
 	}
-	return s.handleOIDCCallback(ctx, ps, code)
+	return s.handleOIDCCallback(ctx, ps, code, flow)
 }
 
 // handleGitHubCallback implements the GitHub OAuth2 flow.
@@ -406,8 +450,12 @@ func (s *SSOManager) fetchGitHubPrimaryEmail(ctx context.Context, accessToken st
 }
 
 // handleOIDCCallback implements the standard OIDC callback flow.
-func (s *SSOManager) handleOIDCCallback(ctx context.Context, ps *providerState, code string) (*domain.SSOCallbackResult, error) {
-	token, err := ps.oauth.Exchange(ctx, code)
+func (s *SSOManager) handleOIDCCallback(ctx context.Context, ps *providerState, code string, flow SSOFlow) (*domain.SSOCallbackResult, error) {
+	var exchangeOpts []oauth2.AuthCodeOption
+	if flow.CodeVerifier != "" {
+		exchangeOpts = append(exchangeOpts, oauth2.VerifierOption(flow.CodeVerifier))
+	}
+	token, err := ps.oauth.Exchange(ctx, code, exchangeOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange: %w", err)
 	}
@@ -420,6 +468,12 @@ func (s *SSOManager) handleOIDCCallback(ctx context.Context, ps *providerState, 
 	idToken, err := ps.verifier.Verify(ctx, rawIDToken)
 	if err != nil {
 		return nil, fmt.Errorf("verify id_token: %w", err)
+	}
+	// The nonce sent with this sign-in must come back in the ID token.
+	// (States recorded before nonces were sent carry none; they expire
+	// within the state TTL.)
+	if flow.Nonce != "" && subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(flow.Nonce)) != 1 {
+		return nil, fmt.Errorf("id_token nonce does not match this sign-in")
 	}
 
 	claims := s.extractClaims(idToken, ps.config.CustomClaims)
@@ -440,14 +494,22 @@ func (s *SSOManager) handleOIDCCallback(ctx context.Context, ps *providerState, 
 
 	subject, _ := claims["sub"].(string)
 
-	return &domain.SSOCallbackResult{
+	result := &domain.SSOCallbackResult{
 		Email:         email,
 		EmailVerified: claimBool(claims["email_verified"]),
 		DisplayName:   displayName,
 		Provider:      ps.config.Name,
 		Subject:       subject,
 		Claims:        claims,
-	}, nil
+	}
+	var at struct {
+		AuthTime float64 `json:"auth_time"`
+	}
+	if err := idToken.Claims(&at); err == nil && at.AuthTime > 0 {
+		t := time.Unix(int64(at.AuthTime), 0)
+		result.AuthTime = &t
+	}
+	return result, nil
 }
 
 // claimBool interprets an OIDC claim that may be a JSON boolean or a string

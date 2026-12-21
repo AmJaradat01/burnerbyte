@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +25,18 @@ type User struct {
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 	LastLoginAt       *time.Time `json:"last_login_at,omitempty"`
+}
+
+// MarshalJSON adds has_password, derived from PasswordHash (which is never
+// serialized itself). Clients need it to decide how an account confirms
+// sensitive actions: a user who signs in with SSO may or may not also have a
+// password, so sso_provider alone cannot tell.
+func (u User) MarshalJSON() ([]byte, error) {
+	type plain User
+	return json.Marshal(struct {
+		plain
+		HasPassword bool `json:"has_password"`
+	}{plain(u), u.PasswordHash != nil})
 }
 
 type CreateUserInput struct {
@@ -71,8 +84,13 @@ type UpdateProfileInput struct {
 	TimeFormat  *string `json:"time_format,omitempty"`
 }
 
+// DeleteAccountInput confirms an account deletion. Accounts with a password
+// confirm with it. Accounts without one (SSO only) type their email address
+// instead and must have signed in, or re-authenticated with their identity
+// provider, within security.reauth_max_age.
 type DeleteAccountInput struct {
-	Password string `json:"password"`
+	Password     string `json:"password"`
+	ConfirmEmail string `json:"confirm_email,omitempty"`
 }
 
 type ResolveLoginInput struct {

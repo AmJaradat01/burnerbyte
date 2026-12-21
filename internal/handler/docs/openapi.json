@@ -54,6 +54,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "has_password": {
+            "type": "boolean",
+            "description": "Whether the account has a password. Accounts without one (SSO only) confirm sensitive actions with a recent sign-in instead."
           }
         }
       },
@@ -1292,7 +1296,8 @@
           "429": {
             "description": "Rate limited"
           }
-        }
+        },
+        "description": "In cookie mode a 409 session conflict also sets the httpOnly login-binding cookie; the pending token can then only be used from this browser."
       }
     },
     "/auth/login/pending-sessions": {
@@ -1301,7 +1306,7 @@
           "Auth"
         ],
         "summary": "Get pending login sessions",
-        "description": "Returns the active sessions for a pending login token without consuming it. Used by the SSO conflict flow to fetch session list for display.",
+        "description": "Returns the active sessions for a pending login token without consuming it. Used by the SSO conflict flow to fetch session list for display. A token issued to a browser can only be read with that browser's login-binding cookie.",
         "security": [],
         "parameters": [
           {
@@ -1340,7 +1345,7 @@
             "description": "Missing token parameter"
           },
           "401": {
-            "description": "Invalid or expired pending login token"
+            "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           }
         }
       }
@@ -1351,7 +1356,7 @@
           "Auth"
         ],
         "summary": "Resolve session conflict",
-        "description": "Complete a pending login by revoking the chosen session. Called after POST /auth/login returns 409.",
+        "description": "Complete a pending login by revoking the chosen session. Called after POST /auth/login returns 409, or after the SSO callback redirects with a session conflict. A pending token issued to a browser (cookie-mode login, SSO) is bound to it through the login-binding cookie and can only be resolved with that cookie; a pending token issued to a non-browser client can never be resolved into a cookie-mode session.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1377,7 +1382,7 @@
             "description": "Missing pending_token or revoke_session_id"
           },
           "401": {
-            "description": "Invalid or expired pending login token"
+            "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
             "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
@@ -1458,8 +1463,35 @@
         ],
         "summary": "Delete account",
         "responses": {
-          "200": {
+          "204": {
             "description": "Account deleted"
+          },
+          "400": {
+            "description": "Incorrect password, or confirm_email does not match the account"
+          },
+          "403": {
+            "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
+          }
+        },
+        "description": "Permanently deletes the caller's account. Accounts with a password send it in `password`. Accounts without one (SSO only) send their email address in `confirm_email` and must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age (default 10 minutes); otherwise the answer is 403 with code `reauth_required`. Not available to API keys.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Required for accounts with a password."
+                  },
+                  "confirm_email": {
+                    "type": "string",
+                    "description": "Required for accounts without a password: the account's email address."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1581,7 +1613,7 @@
           "Auth"
         ],
         "summary": "Refresh tokens",
-        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body. Presenting a token that was already rotated, or racing two refreshes of the same token, is treated as theft: the whole token family is revoked and access tokens already issued from it stop working. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
+        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body.\n\nReuse detection: presenting a token that was already rotated is treated as theft: the whole token family (that one sign-in) is revoked and access tokens already issued from it stop working; the user's other sign-ins are unaffected.\n\nGrace window: a browser sends one refresh cookie from every tab, so two tabs loading at once present the same token twice. A rotated token presented again within jwt.refresh_reuse_grace (default 20s) by the same client (same IP address and user agent as the request that rotated it) is answered from the session that replaced it: an access token bound to that session and, when available, the same successor refresh token the first request received (in cookie mode, the same Set-Cookie). If the successor's refresh token is not available the response carries no refresh token (and no Set-Cookie): keep using the one from the concurrent response. No second token chain is ever created. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
         "security": [],
         "requestBody": {
           "required": false,
@@ -1605,10 +1637,17 @@
         },
         "responses": {
           "200": {
-            "description": "Tokens refreshed"
+            "description": "Tokens refreshed. `refresh_token` may be absent in body mode for a request answered within the reuse grace window; keep the current one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPair"
+                }
+              }
+            }
           },
           "401": {
-            "description": "Missing, invalid, expired, or reused refresh token"
+            "description": "Missing, invalid, expired, or reused refresh token (reuse revokes the token family)"
           }
         }
       }
@@ -1652,14 +1691,15 @@
         },
         "responses": {
           "201": {
-            "description": "User created. When security.require_email_verification is enabled no session is issued: `tokens` is null, `verification_required` is true and `code` is `email_unverified`; the user must confirm the address and then sign in.",
+            "description": "Account created and signed in, or (`verification_required: true`, `code: email_unverified`, `user` and `tokens` null) check your inbox: either a new account awaiting verification or an address that already has an account; the two are indistinguishable.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "user": {
-                      "type": "object"
+                      "type": "object",
+                      "nullable": true
                     },
                     "tokens": {
                       "type": "object",
@@ -1679,16 +1719,14 @@
               }
             }
           },
-          "409": {
-            "description": "Email exists"
-          },
           "403": {
             "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
           },
           "429": {
             "description": "Rate limited"
           }
-        }
+        },
+        "description": "Creates an account. When the address already has an account, or when security.require_email_verification is on, the answer is the same 201 with `verification_required: true`, `user: null` and `tokens: null` (the owner of an existing account is emailed that someone tried to register with their address), so registration does not reveal which addresses have accounts. With verification off, a new account is signed in at once and `user` and `tokens` are returned."
       }
     },
     "/auth/reset-password": {
@@ -1761,10 +1799,75 @@
         "summary": "SSO status",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "allow_registration": {
+                      "type": "boolean"
+                    },
+                    "enforce_sso": {
+                      "type": "boolean",
+                      "description": "Whether an organization of the signed-in caller enforces SSO; false for anonymous callers."
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "provider_type": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "password_policy": {
+                      "type": "object",
+                      "properties": {
+                        "min_length": {
+                          "type": "integer"
+                        },
+                        "require_uppercase": {
+                          "type": "boolean"
+                        },
+                        "require_lowercase": {
+                          "type": "boolean"
+                        },
+                        "require_number": {
+                          "type": "boolean"
+                        },
+                        "require_special": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         },
-        "security": []
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Public SSO and password-policy information for the sign-in pages. Optionally authenticated: with a valid access token, `enforce_sso` reports whether an organization the caller belongs to enforces SSO (which is when the server refuses their password sign-in and password changes). Without one it is false."
       }
     },
     "/auth/sso/exchange": {
@@ -1773,7 +1876,7 @@
           "Auth"
         ],
         "summary": "SSO exchange",
-        "description": "Exchanges the one-time sso_code from the SSO callback redirect for tokens.",
+        "description": "Exchanges the one-time sso_code from the SSO callback redirect for tokens. The code is bound to the browser that completed the callback through an httpOnly login-binding cookie (`__Host-bb_login_binding` over HTTPS, `bb_login_binding` otherwise) and is only redeemable with it, so a code planted in another browser (login CSRF) is refused. Call with credentials.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1802,7 +1905,7 @@
             "description": "Tokens issued"
           },
           "401": {
-            "description": "Invalid or expired code"
+            "description": "Invalid or expired code, or the code was issued to another browser"
           },
           "403": {
             "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
@@ -4396,6 +4499,112 @@
           }
         },
         "description": "Issues a single-use ticket (valid 30 seconds) that a browser presents as ?ticket= on a /ws/* upgrade request, which cannot carry an Authorization header. Tickets are accepted only on the /ws/* upgrade routes. Only interactive (JWT) sessions may request one; API keys are refused and should send their Authorization header on the upgrade instead."
+      }
+    },
+    "/auth/sso/{provider}/reauth": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Re-authenticate with a linked SSO provider",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to /profile/delete with `?reauth=ok` or `?reauth_error=<message>`. Not available to API keys.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redirect_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "redirect_url"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No identity from this provider is linked, or the access token names no session"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys cannot re-authenticate"
+          },
+          "404": {
+            "description": "SSO provider not configured"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/auth/resend-verification": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Resend the email verification link",
+        "description": "Mails a new verification link to an account that has not verified its address. The answer is the same whether or not the address has an account, is already verified, or was sent a link in the last two minutes, so it reveals nothing about which addresses exist. Rate limited per IP (rate_limit.verification_resend per hour).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Request accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing email"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
       }
     }
   }
