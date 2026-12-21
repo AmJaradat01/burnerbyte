@@ -164,3 +164,42 @@ func TestRefreshIntegration_ReuseOutsideGraceRevokesFamily(t *testing.T) {
 		}
 	})
 }
+
+// A sign-in stopped by the session limit hands out a pending token that only
+// the browser it started in may redeem: the token records that browser's
+// login-binding hash.
+func TestSessionLimitIntegration_PendingTokenIsBound(t *testing.T) {
+	pool := svcTestPool(t)
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	store := auth.NewPendingLoginStore(rdb, 5*time.Minute)
+
+	cfg := testJWTConfig()
+	svc := NewAuthService(pool, postgres.NewUserRepo(pool), postgres.NewSessionRepo(pool),
+		nil, nil, nil, nil, nil, nil, nil,
+		auth.NewTokenManager(cfg.JWT), nil, nil, cfg, nil, store, nil)
+
+	uid, _, _ := seedSSOOnlyUser(t, pool, nil)
+	mustExec(t, pool, `UPDATE users SET max_sessions = 1 WHERE id = $1`, uid)
+	user, err := postgres.NewUserRepo(pool).GetByID(context.Background(), uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, hash := range map[string]string{"browser": "binding-hash", "api client": ""} {
+		ctx := WithLoginBinding(context.Background(), LoginBinding{Hash: hash, CookieMode: hash != ""})
+		proceed, err := svc.enforceSessionLimit(ctx, user, "10.0.0.1", "ua", nil)
+		var limitErr *SessionLimitError
+		if proceed || !errors.As(err, &limitErr) {
+			t.Fatalf("%s: want SessionLimitError, got proceed=%v err=%v", name, proceed, err)
+		}
+		pending, err := store.Peek(context.Background(), limitErr.PendingToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pending.BindingHash != hash {
+			t.Fatalf("%s: binding %q recorded, want %q", name, pending.BindingHash, hash)
+		}
+	}
+}
