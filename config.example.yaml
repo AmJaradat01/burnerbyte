@@ -233,7 +233,9 @@ security:
   # Re-enables "?token=<jwt>" on the WebSocket endpoints; the browser client
   # uses the one-time ?ticket= flow instead.
   allow_token_query_param: false
-  # Refuse password logins until the email address is confirmed.
+  # Refuse password logins until the email address is confirmed. With it off,
+  # open registration signs a new address in at once, so the different answer
+  # for an existing address tells a caller that it has an account.
   require_email_verification: false
   # Require SSO for accounts with is_system_admin. The org-level enforce_sso
   # setting joins through org membership and so never covers a system admin
