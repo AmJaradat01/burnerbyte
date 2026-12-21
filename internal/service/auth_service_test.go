@@ -989,6 +989,9 @@ func logoutSessionRow(sessionID, userID, family uuid.UUID, revoked bool) *mockRo
 		revoked,            // revoked
 		now,                // created_at
 		nil,                // sso_provider_name
+		nil,                // rotated_at
+		nil,                // replaced_by
+		nil,                // authenticated_at
 	}}
 }
 

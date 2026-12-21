@@ -92,4 +92,12 @@ type Session struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 	Revoked          bool      `json:"-"`
 	CreatedAt        time.Time `json:"created_at"`
+	// RotatedAt and ReplacedBy are set when a refresh retired this session in
+	// favour of ReplacedBy (as opposed to a sign-out or revocation).
+	RotatedAt  *time.Time `json:"-"`
+	ReplacedBy *uuid.UUID `json:"-"`
+	// AuthenticatedAt is when the user last proved their identity for this
+	// sign-in (password, SSO, or SSO re-authentication). Rotation carries it
+	// forward. Nil when unknown, which counts as "not recent".
+	AuthenticatedAt *time.Time `json:"-"`
 }

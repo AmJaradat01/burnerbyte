@@ -298,7 +298,13 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cookieMode {
-		setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
+		// A refresh answered within the reuse grace window (two tabs sending
+		// the same cookie) may carry no refresh token: the concurrent request
+		// that rotated it has already set the successor cookie, which must
+		// not be overwritten or cleared here.
+		if tokens.RefreshToken != "" {
+			setRefreshCookie(w, r, h.cfg, tokens.RefreshToken)
+		}
 		tokens = stripRefreshToken(tokens)
 	}
 	writeJSON(w, http.StatusOK, tokens)

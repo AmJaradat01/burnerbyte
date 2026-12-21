@@ -21,6 +21,12 @@ type Claims struct {
 	// change keeps the caller's session and revokes the rest. Empty on tokens
 	// minted before this claim existed.
 	SessionID string `json:"sid,omitempty"`
+	// Family ("fam") names the refresh-token family (one sign-in on one
+	// device, across all its rotations) the token was minted for. Signing out
+	// or revoking a session revokes its family, and the middleware rejects
+	// tokens of a revoked family without touching the user's other devices.
+	// Empty on tokens minted before this claim existed.
+	Family string `json:"fam,omitempty"`
 	// IssuedAtMs repeats iat with millisecond precision. The registered iat
 	// claim is whole seconds, while password_changed_at is stored with
 	// microseconds, so a token minted in the same second as a password change
@@ -40,6 +46,18 @@ func (c *Claims) IssuedBefore(t time.Time) bool {
 		return false
 	}
 	return c.IssuedAt.Unix() < t.Unix()
+}
+
+// FamilyUUID returns the parsed fam claim, or uuid.Nil when absent/invalid.
+func (c *Claims) FamilyUUID() uuid.UUID {
+	if c.Family == "" {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(c.Family)
+	if err != nil {
+		return uuid.Nil
+	}
+	return id
 }
 
 // SessionUUID returns the parsed sid claim, or uuid.Nil when absent/invalid.
@@ -77,6 +95,13 @@ func (tm *TokenManager) GenerateAccessToken(userID uuid.UUID, email string, isSy
 // GenerateSessionAccessToken mints an access token bound to the given
 // refresh-token session (carried in the "sid" claim).
 func (tm *TokenManager) GenerateSessionAccessToken(userID uuid.UUID, email string, isSystemAdmin bool, sessionID uuid.UUID) (string, error) {
+	return tm.GenerateFamilyAccessToken(userID, email, isSystemAdmin, sessionID, uuid.Nil)
+}
+
+// GenerateFamilyAccessToken mints an access token bound to a refresh-token
+// session ("sid") and its token family ("fam"), so revoking that one sign-in
+// also stops the access tokens minted from it.
+func (tm *TokenManager) GenerateFamilyAccessToken(userID uuid.UUID, email string, isSystemAdmin bool, sessionID, family uuid.UUID) (string, error) {
 	now := time.Now()
 	claims := Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -90,6 +115,9 @@ func (tm *TokenManager) GenerateSessionAccessToken(userID uuid.UUID, email strin
 	}
 	if sessionID != uuid.Nil {
 		claims.SessionID = sessionID.String()
+	}
+	if family != uuid.Nil {
+		claims.Family = family.String()
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

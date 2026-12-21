@@ -61,13 +61,32 @@ type AuthService struct {
 	pendingLoginStore *auth.PendingLoginStore
 	ssoCodeStore      *auth.SSOCodeStore
 	ssoProviders      SSOProviderResolver
+	refreshGrace      refreshSuccessorStore
 }
 
-// revocationMarker records that a user's sessions were revoked so access
-// tokens issued before now are rejected by the auth middleware.
+// refreshSuccessorStore remembers which refresh token replaced a rotated one
+// for the grace window. *auth.RefreshGraceStore satisfies it.
+type refreshSuccessorStore interface {
+	Put(ctx context.Context, presented, successor string, ttl time.Duration) error
+	Get(ctx context.Context, presented string) (string, error)
+}
+
+// SetRefreshGraceStore wires the store that lets a refresh repeated within
+// the grace window receive the same successor refresh token. Without it such
+// a request still succeeds, with an access token only.
+func (s *AuthService) SetRefreshGraceStore(st *auth.RefreshGraceStore) {
+	if st != nil {
+		s.refreshGrace = st
+	}
+}
+
+// revocationMarker publishes session revocations so the auth middleware
+// rejects the access tokens concerned at once: MarkRevoked for every session
+// of a user, MarkFamilyRevoked for one sign-in (token family).
 // *auth.SessionRevocationCache satisfies it.
 type revocationMarker interface {
 	MarkRevoked(ctx context.Context, userID uuid.UUID)
+	MarkFamilyRevoked(ctx context.Context, family uuid.UUID)
 }
 
 func NewAuthService(
@@ -382,14 +401,10 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 		return nil, nil, fmt.Errorf("user not found")
 	}
 
-	// Step 4: Revoke the chosen session
-	if err := s.sessionRepo.RevokeForUser(ctx, user.ID, input.RevokeSessionID); err != nil {
+	// Step 4: Revoke the chosen session, and (step 5) cut off the access
+	// tokens of that sign-in only: the user's other devices stay signed in.
+	if err := s.revokeSessionFamily(ctx, user.ID, input.RevokeSessionID); err != nil {
 		return nil, nil, fmt.Errorf("failed to revoke session: %w", err)
-	}
-
-	// Step 5: Mark revocation for immediate token invalidation
-	if s.revocationCache != nil {
-		s.revocationCache.MarkRevoked(ctx, user.ID)
 	}
 
 	// Step 6: Re-check limit (handle race condition)
@@ -428,6 +443,23 @@ func (s *AuthService) ResolveLogin(ctx context.Context, input domain.ResolveLogi
 	return user, tokenPair, nil
 }
 
+// Refresh rotates a refresh token: the presented session is retired and a
+// successor in the same token family is issued.
+//
+// Reuse detection: a token presented after it was retired means it was
+// copied, so the whole family is revoked and its access tokens are cut off.
+//
+// Grace window: a browser sends one refresh cookie from every tab, so two tabs
+// loading at once (or a restored session) present the same token twice. The
+// request that loses that race used to be indistinguishable from theft and
+// signed the user out everywhere. A retired token presented again within
+// jwt.refresh_reuse_grace of its rotation, by the same client (IP address and
+// user agent as the request that rotated it), is instead answered from the
+// successor session: an access token bound to the successor and, when the
+// successor's refresh token is still on record (RefreshGraceStore), that same
+// refresh token, so both responses converge on one cookie. No second chain is
+// ever created. Anything else — after the window, from another client, or a
+// successor that is no longer live — is reuse and revokes the family.
 func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
 	hash := auth.HashToken(refreshToken)
@@ -440,9 +472,10 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		return nil, err
 	}
 
-	// Token reuse detection — a revoked token being presented again means it
-	// was copied: kill the whole family and every access token minted from it.
 	if session.Revoked {
+		if pair, ok := s.refreshWithinGrace(ctx, session, refreshToken, ip, userAgent); ok {
+			return pair, nil
+		}
 		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
@@ -450,61 +483,85 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		return nil, fmt.Errorf("refresh token expired")
 	}
 
-	// Revoke the presented session atomically. Two concurrent refreshes of
-	// the same token both got past the check above; only one can flip the
-	// row from live to revoked. The other is a replay (or a stolen copy
-	// racing the owner) and is handled exactly like reuse.
-	won, err := s.sessionRepo.RevokeIfActive(ctx, session.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !won {
-		return nil, s.handleRefreshReuse(ctx, session)
-	}
-
 	user, err := s.userRepo.GetByID(ctx, session.UserID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Check session auth method matches user's lock
-	if err := checkSessionAuthMethodLock(user, session); err != nil {
-		return nil, err
+	// A session that may no longer be renewed is ended rather than left for
+	// the next attempt: the auth-method lock no longer matches how it signed
+	// in, or require_email_verification is on and the address is unconfirmed
+	// (a session created before the setting was turned on, or before an admin
+	// cleared the flag).
+	refuse := checkSessionAuthMethodLock(user, session)
+	if refuse == nil && s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
+		refuse = &EmailNotVerifiedError{Email: user.Email}
+	}
+	if refuse != nil {
+		if _, err := s.sessionRepo.RevokeIfActive(ctx, session.ID); err != nil {
+			slog.Warn("failed to revoke session refused at refresh", "session_id", session.ID, "error", err)
+		}
+		return nil, refuse
 	}
 
-	// require_email_verification: a session must not be renewable by an
-	// account that has not confirmed its address (e.g. a session created
-	// before the setting was turned on, or before an admin cleared the flag).
-	if s.cfg.Security.RequireEmailVerification && !user.EmailVerified {
-		return nil, &EmailNotVerifiedError{Email: user.Email}
-	}
-
-	// Create new session in same family
 	rawRefresh, refreshHash, err := s.tokens.GenerateRefreshToken()
 	if err != nil {
 		return nil, fmt.Errorf("generate refresh token: %w", err)
 	}
-	newSessionID := uuid.New()
-	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, newSessionID)
+	successor := &domain.Session{
+		ID:               uuid.New(),
+		UserID:           user.ID,
+		RefreshTokenHash: refreshHash,
+		TokenFamily:      session.TokenFamily,     // same family
+		SSOProviderName:  session.SSOProviderName, // carry forward auth method
+		AuthenticatedAt:  session.AuthenticatedAt, // a refresh is not a sign-in
+		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
+	}
+	if ip != "" {
+		successor.IPAddress = &ip
+	}
+	if userAgent != "" {
+		successor.UserAgent = &userAgent
+	}
+
+	// The successor's token is recorded for the grace window before the
+	// rotation commits, so a concurrent request that waits on the row lock
+	// can always hand back the same token. A recorded token whose rotation
+	// then fails to commit is never served: the grace path checks it against
+	// the successor row.
+	recordSuccessor := func() {
+		if s.refreshGrace == nil {
+			return
+		}
+		if grace := s.cfg.JWT.RefreshGrace(); grace > 0 {
+			if err := s.refreshGrace.Put(ctx, refreshToken, rawRefresh, grace); err != nil {
+				// Without it a concurrent request still gets an access token,
+				// just not the refresh token; nothing is weakened.
+				slog.Warn("failed to record refresh successor for the grace window", "error", err)
+			}
+		}
+	}
+	won, err := s.rotateSession(ctx, session.ID, successor, recordSuccessor)
 	if err != nil {
 		return nil, err
 	}
-
-	newSession := &domain.Session{
-		ID:               newSessionID,
-		UserID:           user.ID,
-		RefreshTokenHash: refreshHash,
-		TokenFamily:      session.TokenFamily, // same family
-		IPAddress:        &ip,
-		UserAgent:        &userAgent,
-		SSOProviderName:  session.SSOProviderName, // carry forward auth method
-		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
+	if !won {
+		// Another request rotated this token between our read and our
+		// update. rotateSession serialises on the row lock, so that request's
+		// rotation and its successor are committed by now: re-read and see
+		// whether this is the same client's concurrent request.
+		if current, err := s.sessionRepo.GetByID(ctx, session.ID); err == nil {
+			if pair, ok := s.refreshWithinGrace(ctx, current, refreshToken, ip, userAgent); ok {
+				return pair, nil
+			}
+		}
+		return nil, s.handleRefreshReuse(ctx, session)
 	}
 
-	if err := s.sessionRepo.Create(ctx, newSession); err != nil {
+	accessToken, err := s.tokens.GenerateFamilyAccessToken(user.ID, user.Email, user.IsSystemAdmin, successor.ID, successor.TokenFamily)
+	if err != nil {
 		return nil, err
 	}
-
 	return &domain.TokenPair{
 		AccessToken:  accessToken,
 		RefreshToken: rawRefresh,
@@ -512,20 +569,170 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 	}, nil
 }
 
+// rotateSession retires the session and inserts its successor in one
+// transaction. The conditional update takes the row lock, so a concurrent
+// rotation of the same session waits for this one to commit and then sees it
+// lost — with the successor already visible for the grace path. won is false
+// when another request had already rotated (or revoked) the session.
+//
+// beforeCommit runs once the rotation is certain to be this request's, just
+// before it commits.
+func (s *AuthService) rotateSession(ctx context.Context, sessionID uuid.UUID, successor *domain.Session, beforeCommit func()) (won bool, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	repo := s.sessionRepo.WithTx(tx)
+	won, err = repo.MarkRotated(ctx, sessionID, successor.ID)
+	if err != nil || !won {
+		return false, err
+	}
+	if err := repo.Create(ctx, successor); err != nil {
+		return false, err
+	}
+	if beforeCommit != nil {
+		beforeCommit()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit rotation: %w", err)
+	}
+	return true, nil
+}
+
+// maxGraceHops bounds how far refreshWithinGrace follows a chain of rotations
+// that all happened inside one grace window.
+const maxGraceHops = 4
+
+// refreshWithinGrace answers a retired refresh token presented again shortly
+// after its rotation by the client that rotated it. See Refresh. ok is false
+// whenever the request does not qualify, and the caller then treats it as
+// reuse.
+func (s *AuthService) refreshWithinGrace(ctx context.Context, session *domain.Session, presented, ip, userAgent string) (*domain.TokenPair, bool) {
+	grace := s.cfg.JWT.RefreshGrace()
+	if grace <= 0 || session.RotatedAt == nil || session.ReplacedBy == nil {
+		return nil, false // revoked by sign-out or revocation, not rotated
+	}
+	if time.Since(*session.RotatedAt) > grace {
+		return nil, false
+	}
+
+	successor, err := s.sessionRepo.GetByID(ctx, *session.ReplacedBy)
+	if err != nil || successor.UserID != session.UserID || successor.TokenFamily != session.TokenFamily {
+		return nil, false
+	}
+	// The same client: the request that rotated the token recorded its IP
+	// address and user agent on the successor. A copy of the token replayed
+	// from anywhere else is theft, grace window or not.
+	if !sameClient(successor, ip, userAgent) {
+		return nil, false
+	}
+
+	// Follow rotations that happened within the window (a tab refreshing
+	// again almost at once) to the live head of the chain, recovering each
+	// successor's refresh token where it is still on record.
+	raw := ""
+	if s.refreshGrace != nil {
+		if r, err := s.refreshGrace.Get(ctx, presented); err == nil && auth.HashToken(r) == successor.RefreshTokenHash {
+			raw = r
+		}
+	}
+	for hop := 0; successor.Revoked; hop++ {
+		if hop >= maxGraceHops || successor.RotatedAt == nil || successor.ReplacedBy == nil ||
+			time.Since(*successor.RotatedAt) > grace {
+			return nil, false
+		}
+		next, err := s.sessionRepo.GetByID(ctx, *successor.ReplacedBy)
+		if err != nil || next.UserID != session.UserID || next.TokenFamily != session.TokenFamily {
+			return nil, false
+		}
+		nextRaw := ""
+		if raw != "" && s.refreshGrace != nil {
+			if r, err := s.refreshGrace.Get(ctx, raw); err == nil && auth.HashToken(r) == next.RefreshTokenHash {
+				nextRaw = r
+			}
+		}
+		successor, raw = next, nextRaw
+	}
+	if time.Now().After(successor.ExpiresAt) {
+		return nil, false
+	}
+
+	user, err := s.userRepo.GetByID(ctx, successor.UserID)
+	if err != nil {
+		return nil, false
+	}
+	if checkSessionAuthMethodLock(user, successor) != nil ||
+		(s.cfg.Security.RequireEmailVerification && !user.EmailVerified) {
+		return nil, false
+	}
+	accessToken, err := s.tokens.GenerateFamilyAccessToken(user.ID, user.Email, user.IsSystemAdmin, successor.ID, successor.TokenFamily)
+	if err != nil {
+		return nil, false
+	}
+	slog.Info("refresh token presented again within the grace window; answered from its successor",
+		"user_id", user.ID, "family", session.TokenFamily, "session_id", session.ID,
+		"successor_id", successor.ID, "refresh_token_reissued", raw != "")
+	return &domain.TokenPair{
+		AccessToken:  accessToken,
+		RefreshToken: raw, // "" when the successor's token is not on record: keep the current one
+		ExpiresIn:    int64(s.tokens.AccessTTL().Seconds()),
+	}, true
+}
+
+// sameClient reports whether a request comes from the client recorded on a
+// session: the same IP address and the same user agent.
+func sameClient(sess *domain.Session, ip, userAgent string) bool {
+	recordedIP, recordedUA := "", ""
+	if sess.IPAddress != nil {
+		recordedIP = *sess.IPAddress
+	}
+	if sess.UserAgent != nil {
+		recordedUA = *sess.UserAgent
+	}
+	if recordedUA != userAgent {
+		return false
+	}
+	if recordedIP == ip {
+		return true
+	}
+	a, b := parseSessionIP(recordedIP), parseSessionIP(ip)
+	return a != nil && b != nil && a.Equal(b)
+}
+
+// parseSessionIP parses an address as stored on a session. The column is
+// inet, whose text form carries a prefix length ("10.0.0.7/32").
+func parseSessionIP(s string) net.IP {
+	if ip, _, err := net.ParseCIDR(s); err == nil {
+		return ip
+	}
+	return net.ParseIP(s)
+}
+
 // handleRefreshReuse responds to a refresh token presented after it was
-// rotated (or concurrently with its own rotation): the whole token family is
-// revoked and the revocation is published so access tokens already minted
-// from the family stop working immediately rather than living out their TTL.
+// rotated (outside the grace window, or from another client): the whole token
+// family is revoked and the revocation is published so access tokens already
+// minted from the family stop working immediately rather than living out
+// their TTL. The user's other sign-ins (other families) are left alone: the
+// copied token only ever belonged to this one.
 func (s *AuthService) handleRefreshReuse(ctx context.Context, session *domain.Session) error {
 	slog.Warn("refresh token reuse detected, revoking family",
 		"family", session.TokenFamily, "user_id", session.UserID, "session_id", session.ID)
 	if err := s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily); err != nil {
 		slog.Error("failed to revoke token family after reuse", "error", err, "family", session.TokenFamily)
 	}
-	if s.revocationCache != nil {
-		s.revocationCache.MarkRevoked(ctx, session.UserID)
-	}
+	s.markFamiliesRevoked(ctx, session.TokenFamily)
 	return ErrRefreshTokenReused
+}
+
+// markFamiliesRevoked publishes family revocations to the access-token check.
+func (s *AuthService) markFamiliesRevoked(ctx context.Context, families ...uuid.UUID) {
+	if s.revocationCache == nil {
+		return
+	}
+	for _, f := range families {
+		s.revocationCache.MarkFamilyRevoked(ctx, f)
+	}
 }
 
 // ErrRefreshTokenReused is returned when a refresh token is replayed.
@@ -618,7 +825,11 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 		if err := s.sessionRepo.RevokeAllExcept(ctx, userID, current.ID); err != nil {
 			return nil, err
 		}
-		accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, current.ID)
+		// The current password was just proven on this session.
+		if _, err := s.sessionRepo.MarkAuthenticated(ctx, userID, current.ID); err != nil {
+			slog.Warn("failed to record re-authentication after password change", "user_id", userID, "error", err)
+		}
+		accessToken, err := s.tokens.GenerateFamilyAccessToken(user.ID, user.Email, user.IsSystemAdmin, current.ID, current.TokenFamily)
 		if err != nil {
 			return nil, err
 		}
@@ -671,13 +882,27 @@ func (s *AuthService) ListSessions(ctx context.Context, userID uuid.UUID) ([]dom
 	return s.sessionRepo.ListByUser(ctx, userID)
 }
 
+// RevokeSession signs one of the user's sessions out. Only the access tokens
+// minted from that sign-in (its token family) are cut off; revoking a session
+// on one device used to invalidate the access tokens of every device.
 func (s *AuthService) RevokeSession(ctx context.Context, userID, sessionID uuid.UUID) error {
-	if err := s.sessionRepo.RevokeForUser(ctx, userID, sessionID); err != nil {
+	return s.revokeSessionFamily(ctx, userID, sessionID)
+}
+
+// revokeSessionFamily revokes the user's session and publishes the
+// revocation of its token family.
+func (s *AuthService) revokeSessionFamily(ctx context.Context, userID, sessionID uuid.UUID) error {
+	sess, err := s.sessionRepo.GetByIDForUser(ctx, userID, sessionID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil // not this user's session: nothing to revoke
+		}
 		return err
 	}
-	if s.revocationCache != nil {
-		s.revocationCache.MarkRevoked(ctx, userID)
+	if err := s.sessionRepo.RevokeByFamily(ctx, sess.TokenFamily); err != nil {
+		return err
 	}
+	s.markFamiliesRevoked(ctx, sess.TokenFamily)
 	return nil
 }
 
@@ -711,9 +936,9 @@ func (s *AuthService) Logout(ctx context.Context, refreshToken string) (*domain.
 	if err := s.sessionRepo.RevokeByFamily(ctx, session.TokenFamily); err != nil {
 		return nil, err
 	}
-	if s.revocationCache != nil {
-		s.revocationCache.MarkRevoked(ctx, session.UserID)
-	}
+	// Only this device's access tokens: signing out on one device used to
+	// invalidate the access tokens of every other device as well.
+	s.markFamiliesRevoked(ctx, session.TokenFamily)
 	return session, nil
 }
 
@@ -1332,16 +1557,14 @@ func (s *AuthService) enforceSessionLimit(ctx context.Context, user *domain.User
 	}
 
 	// Auto-revoke oldest sessions to make room
-	revoked, revokeErr := s.sessionRepo.RevokeOldestExceeding(ctx, user.ID, limit-1)
+	families, revokeErr := s.sessionRepo.RevokeOldestExceedingFamilies(ctx, user.ID, limit-1)
 	if revokeErr != nil {
 		slog.Warn("auto-revoke failed",
 			"user_id", user.ID, "limit", limit, "error", revokeErr)
-	} else if revoked > 0 {
+	} else if len(families) > 0 {
 		slog.Info("revoked excess sessions due to session limit",
-			"user_id", user.ID, "revoked", revoked, "limit", limit)
-		if s.revocationCache != nil {
-			s.revocationCache.MarkRevoked(ctx, user.ID)
-		}
+			"user_id", user.ID, "revoked", len(families), "limit", limit)
+		s.markFamiliesRevoked(ctx, families...)
 	}
 
 	return true, nil
@@ -1358,8 +1581,8 @@ func (s *AuthService) updateLastLoginAt(ctx context.Context, user *domain.User) 
 
 func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	sessionID := uuid.New()
-	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
+	sessionID, family := uuid.New(), uuid.New()
+	accessToken, err := s.tokens.GenerateFamilyAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID, family)
 	if err != nil {
 		return nil, err
 	}
@@ -1376,16 +1599,14 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 		slog.Warn("failed to count active sessions for limit enforcement",
 			"user_id", user.ID, "error", countErr)
 	} else if activeCount >= limit {
-		revoked, revokeErr := repo.RevokeOldestExceeding(ctx, user.ID, limit-1)
+		families, revokeErr := repo.RevokeOldestExceedingFamilies(ctx, user.ID, limit-1)
 		if revokeErr != nil {
 			slog.Warn("failed to revoke excess sessions",
 				"user_id", user.ID, "limit", limit, "error", revokeErr)
-		} else if revoked > 0 {
+		} else if len(families) > 0 {
 			slog.Info("revoked excess sessions due to session limit",
-				"user_id", user.ID, "revoked", revoked, "limit", limit)
-			if s.revocationCache != nil {
-				s.revocationCache.MarkRevoked(ctx, user.ID)
-			}
+				"user_id", user.ID, "revoked", len(families), "limit", limit)
+			s.markFamiliesRevoked(ctx, families...)
 		}
 	}
 
@@ -1397,15 +1618,17 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 		uaPtr = &userAgent
 	}
 
+	now := time.Now()
 	session := &domain.Session{
 		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
-		TokenFamily:      uuid.New(),
+		TokenFamily:      family,
 		IPAddress:        ipPtr,
 		UserAgent:        uaPtr,
 		SSOProviderName:  ssoProviderName,
-		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
+		AuthenticatedAt:  &now, // a new session is a sign-in
+		ExpiresAt:        now.Add(s.tokens.RefreshTTL()),
 	}
 
 	if err := repo.Create(ctx, session); err != nil {
@@ -1427,8 +1650,8 @@ func (s *AuthService) createSession(ctx context.Context, repo *postgres.SessionR
 // refresh because the session looks like a password session.
 func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.SessionRepo, user *domain.User, ip, userAgent string, ssoProviderName *string) (*domain.TokenPair, error) {
 	ip = stripPort(ip)
-	sessionID := uuid.New()
-	accessToken, err := s.tokens.GenerateSessionAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID)
+	sessionID, family := uuid.New(), uuid.New()
+	accessToken, err := s.tokens.GenerateFamilyAccessToken(user.ID, user.Email, user.IsSystemAdmin, sessionID, family)
 	if err != nil {
 		return nil, err
 	}
@@ -1446,15 +1669,17 @@ func (s *AuthService) createSessionDirect(ctx context.Context, repo *postgres.Se
 		uaPtr = &userAgent
 	}
 
+	now := time.Now()
 	session := &domain.Session{
 		ID:               sessionID,
 		UserID:           user.ID,
 		RefreshTokenHash: refreshHash,
-		TokenFamily:      uuid.New(),
+		TokenFamily:      family,
 		IPAddress:        ipPtr,
 		UserAgent:        uaPtr,
 		SSOProviderName:  ssoProviderName,
-		ExpiresAt:        time.Now().Add(s.tokens.RefreshTTL()),
+		AuthenticatedAt:  &now, // a new session is a sign-in
+		ExpiresAt:        now.Add(s.tokens.RefreshTTL()),
 	}
 
 	if err := repo.Create(ctx, session); err != nil {

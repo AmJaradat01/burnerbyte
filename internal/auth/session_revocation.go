@@ -10,9 +10,20 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// SessionRevocationCache tracks when a user's sessions were last revoked
-// due to session limit enforcement. This allows the auth middleware to
-// immediately reject access tokens that were issued before the revocation.
+// SessionRevocationCache lets the auth middleware reject access tokens the
+// moment the sessions behind them are revoked, instead of when they expire.
+//
+// Two scopes exist:
+//
+//   - User-wide (MarkRevoked): every access token the user holds that was
+//     issued before now stops working. Used when every session of the user is
+//     revoked at once ("sign out everywhere", an admin revoking a user's
+//     sessions, deactivation).
+//   - Family (MarkFamilyRevoked): only the access tokens minted from one token
+//     family — one sign-in on one device, across all of its refresh
+//     rotations — stop working. Used for signing out, revoking a single
+//     session, refresh-token reuse and the session limit, so ending one
+//     device's session no longer signs the user's other devices out.
 type SessionRevocationCache struct {
 	rdb *redis.Client
 	ttl time.Duration // should match access token TTL
@@ -24,6 +35,10 @@ func NewSessionRevocationCache(rdb *redis.Client, accessTTL time.Duration) *Sess
 
 func (c *SessionRevocationCache) key(userID uuid.UUID) string {
 	return fmt.Sprintf("session_revoked_at:%s", userID)
+}
+
+func (c *SessionRevocationCache) familyKey(family uuid.UUID) string {
+	return fmt.Sprintf("session_family_revoked:%s", family)
 }
 
 // MarkRevoked records the current time as the revocation timestamp for a user.
@@ -44,4 +59,25 @@ func (c *SessionRevocationCache) RevokedAt(ctx context.Context, userID uuid.UUID
 		return 0
 	}
 	return ts
+}
+
+// MarkFamilyRevoked records that a token family was revoked. A revoked family
+// can never mint another access token (its refresh tokens are dead), so the
+// mark only has to outlive the access tokens already issued: one access TTL.
+func (c *SessionRevocationCache) MarkFamilyRevoked(ctx context.Context, family uuid.UUID) {
+	if family == uuid.Nil {
+		return
+	}
+	_ = c.rdb.Set(ctx, c.familyKey(family), "1", c.ttl).Err()
+}
+
+// FamilyRevoked reports whether the token family has been revoked. Errors
+// (Redis unreachable) read as "not revoked", the same fail-open stance
+// RevokedAt takes: the refresh-token check in the database still holds.
+func (c *SessionRevocationCache) FamilyRevoked(ctx context.Context, family uuid.UUID) bool {
+	if family == uuid.Nil {
+		return false
+	}
+	n, err := c.rdb.Exists(ctx, c.familyKey(family)).Result()
+	return err == nil && n > 0
 }
