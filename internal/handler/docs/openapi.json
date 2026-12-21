@@ -452,6 +452,46 @@
             "description": "ID of the session to revoke"
           }
         }
+      },
+      "MyMembership": {
+        "type": "object",
+        "description": "The caller's own membership in an organization, with the permission keys of its org role.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission keys held by the org role, sorted."
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "org_id",
+          "role",
+          "created_at",
+          "permissions"
+        ]
       }
     },
     "parameters": {
@@ -569,7 +609,7 @@
           "Audit"
         ],
         "summary": "List platform-level audit events (system admin)",
-        "description": "Audit events that have no owning organization \u2014 registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
+        "description": "Audit events that have no owning organization — registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -1531,7 +1571,7 @@
             "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
-            "description": "Session limit reached \u2014 returns pending token and active sessions list",
+            "description": "Session limit reached — returns pending token and active sessions list",
             "content": {
               "application/json": {
                 "schema": {
@@ -1638,7 +1678,7 @@
             "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
-            "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
+            "description": "Session limit still exceeded (race condition) — returns new pending token and updated sessions",
             "content": {
               "application/json": {
                 "schema": {
@@ -2215,7 +2255,7 @@
             "description": "SSO provider not configured"
           }
         },
-        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 — linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -3495,7 +3535,7 @@
           "Members"
         ],
         "summary": "Get own membership",
-        "description": "Returns the authenticated caller's own membership (role) in the organization, so the caller's role can be resolved without listing every member.",
+        "description": "Returns the authenticated caller's own membership in the organization: the org role and the permission keys it holds. Any member may read their own membership; no further permission is needed (`org.members.view` only guards listing other members). API keys are refused.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -3503,10 +3543,20 @@
         ],
         "responses": {
           "200": {
-            "description": "The caller's membership"
+            "description": "The caller's membership",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyMembership"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member of this organization, or called with an API key"
           },
           "404": {
-            "description": "Not a member of this organization"
+            "description": "A system admin who is not a member of this organization"
           }
         }
       }

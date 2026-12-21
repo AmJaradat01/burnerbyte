@@ -68,6 +68,7 @@ const authBouncePaths = [
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, loading, reconnecting } = useAuthStore();
   const roleLoaded = useOrgStore((s) => s.roleLoaded);
+  const roleError = useOrgStore((s) => s.roleError);
   const pathname = usePathname();
   const router = useRouter();
   const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
@@ -98,7 +99,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const hasManageNav = manageHrefs.length > 0;
   // Wait for role AND permissions together (see org-store fetchRole) before
   // choosing a layout or letting a page apply permission-based redirects.
-  const roleResolved = roleLoaded || user?.is_system_admin || !user;
+  // If they could not be loaded, render the shell with whatever the store
+  // holds (nothing, on a first load: no management navigation) while it
+  // retries; pages keep waiting on roleLoaded.
+  const roleResolved = roleLoaded || roleError || user?.is_system_admin || !user;
+  const roleNotice = user && roleError && !user.is_system_admin ? <RoleRetryNotice /> : null;
 
   useOrgBootstrap();
 
@@ -209,6 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <SkipToContent />
         <PageProgress />
         <OfflineBanner />
+        {roleNotice}
         <div className="hidden md:block">
           <Sidebar collapsed={sidebarCollapsed} onToggle={toggleSidebar} />
         </div>
@@ -253,6 +259,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <SkipToContent />
       <PageProgress />
       <OfflineBanner />
+      {roleNotice}
       <TopNav />
       <main id="main-content" className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6">
         <Breadcrumbs />
@@ -265,6 +272,18 @@ export function AppShell({ children }: { children: ReactNode }) {
       <Footer />
       <CommandPalette />
       <ShortcutHelp open={shortcutHelp.open} onOpenChange={shortcutHelp.setOpen} />
+    </div>
+  );
+}
+
+/** Shown while the caller's role in the current org could not be loaded. */
+function RoleRetryNotice() {
+  return (
+    <div
+      role="status"
+      className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md border bg-background px-4 py-2 text-sm text-muted-foreground shadow"
+    >
+      Could not load your permissions in this organization. Retrying…
     </div>
   );
 }

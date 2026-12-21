@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("@/lib/api", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/api")>();
@@ -6,7 +6,7 @@ vi.mock("@/lib/api", async (importActual) => {
 });
 
 import { api } from "@/lib/api";
-import { useOrgStore } from "./org-store";
+import { useOrgStore, roleRetryDelay } from "./org-store";
 import type { Organization } from "@/types";
 
 const get = api.get as unknown as ReturnType<typeof vi.fn>;
@@ -94,28 +94,52 @@ describe("org store role loading", () => {
     expect(s.roleLoaded).toBe(false);
   });
 
-  it("falls back to member with no permissions when the membership lookup fails", async () => {
+  it("never falls back to another role when the membership lookup fails", async () => {
     get.mockImplementation((path: string) =>
       path === "/roles" ? Promise.resolve(roles) : Promise.reject(new Error("boom"))
     );
     useOrgStore.getState().setCurrentOrg(org("o1"));
     await useOrgStore.getState().fetchRole("o1");
     const s = useOrgStore.getState();
-    expect(s.currentRole).toBe("member");
+    expect(s.currentRole).toBeNull();
     expect(s.permissions).toEqual([]);
-    expect(s.roleLoaded).toBe(true);
+    expect(s.teamPermissions).toEqual({});
+    expect(s.roleLoaded).toBe(false);
+    expect(s.roleError).toBe(true);
   });
 
-  it("keeps the role but grants nothing when the roles catalogue fails", async () => {
+  it("uses the permissions returned with the membership, without the catalogue", async () => {
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return roles;
+      if (path.endsWith("/members/me/teams")) return { data: [] };
+      return { role: "auditor", permissions: ["org.audit.view"] };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    const s = useOrgStore.getState();
+    expect(s.currentRole).toBe("auditor");
+    expect(s.permissions).toEqual(["org.audit.view"]);
+    expect(s.roleLoaded).toBe(true);
+    expect(s.roleError).toBe(false);
+  });
+
+  it("keeps the role from the membership when the roles catalogue fails, and retries", async () => {
     get.mockImplementation((path: string) =>
-      path === "/roles" ? Promise.reject(new Error("boom")) : Promise.resolve({ role: "admin" })
+      path === "/roles"
+        ? Promise.reject(new Error("boom"))
+        : path.endsWith("/members/me/teams")
+          ? Promise.resolve({ data: [] })
+          : Promise.resolve({ role: "admin", permissions: ["org.settings.manage"] })
     );
     useOrgStore.getState().setCurrentOrg(org("o1"));
     await useOrgStore.getState().fetchRole("o1");
     const s = useOrgStore.getState();
     expect(s.currentRole).toBe("admin");
-    expect(s.permissions).toEqual([]);
-    expect(s.roleLoaded).toBe(true);
+    expect(s.permissions).toEqual(["org.settings.manage"]);
+    // Team grants are unknown: not "loaded", and nothing extra granted.
+    expect(s.teamPermissions).toEqual({});
+    expect(s.roleLoaded).toBe(false);
+    expect(s.roleError).toBe(true);
   });
 
   it("resets roleLoaded when the organisation changes", async () => {
@@ -202,7 +226,8 @@ describe("org store team roles", () => {
     useOrgStore.getState().setCurrentOrg(org("o1"));
     await useOrgStore.getState().fetchRole("o1");
     expect(useOrgStore.getState().teamPermissions).toEqual({});
-    expect(useOrgStore.getState().roleLoaded).toBe(true);
+    expect(useOrgStore.getState().roleLoaded).toBe(false);
+    expect(useOrgStore.getState().roleError).toBe(true);
   });
 
   it("clears team permissions when the org changes, but not when the same org is re-selected", async () => {
@@ -248,5 +273,102 @@ describe("org store paging", () => {
     get.mockImplementation(paged(3));
     await useOrgStore.getState().fetchTeams("o1");
     expect(useOrgStore.getState().currentTeam?.id).toBe("x0");
+  });
+});
+
+describe("org store when /members/me fails", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    get.mockReset();
+    useOrgStore.setState({ currentOrg: null, currentRole: null, permissions: [], roleLoaded: false, roleError: false, myTeams: [], teamPermissions: {} });
+  });
+  afterEach(() => {
+    // Leave no retry behind for the next test.
+    useOrgStore.getState().setCurrentOrg(org("reset"));
+    vi.useRealTimers();
+  });
+
+  const catalogue = {
+    ...roles,
+    org_roles: [...roles.org_roles, { value: "member", permissions: ["org.view", "org.members.view"] }],
+    team_roles: [{ value: "lead", permissions: ["team.webhooks.manage"] }],
+  };
+
+  it("holds a state that grants nothing (no member-role fallback) and recovers on retry", async () => {
+    let meFails = true;
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path.endsWith("/members/me/teams")) return { data: [{ team_id: "t1", team_name: "A", team_slug: "a", role: "lead", is_archived: false }] };
+      // A custom role without org.members.view on an older server: 403.
+      if (meFails) throw Object.assign(new Error("forbidden"), { status: 403 });
+      return { role: "auditor", permissions: ["org.audit.view"] };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+
+    let s = useOrgStore.getState();
+    expect(s.currentRole).toBeNull();
+    expect(s.permissions).toEqual([]);
+    expect(s.hasPermission("org.members.view")).toBe(false);
+    expect(s.teamPermissions).toEqual({});
+    expect(s.roleLoaded).toBe(false);
+    expect(s.roleError).toBe(true);
+
+    meFails = false;
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(0));
+    s = useOrgStore.getState();
+    expect(s.currentRole).toBe("auditor");
+    expect(s.permissions).toEqual(["org.audit.view"]);
+    expect(s.teamPermissions).toEqual({ t1: ["team.webhooks.manage"] });
+    expect(s.roleLoaded).toBe(true);
+    expect(s.roleError).toBe(false);
+  });
+
+  it("keeps the already resolved role on a failed refresh instead of replacing it", async () => {
+    let meFails = false;
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path.endsWith("/members/me/teams")) return { data: [] };
+      if (meFails) throw new Error("boom");
+      return { role: "admin", permissions: ["org.settings.manage"] };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    meFails = true;
+    await useOrgStore.getState().fetchRole("o1");
+    const s = useOrgStore.getState();
+    expect(s.currentRole).toBe("admin");
+    expect(s.permissions).toEqual(["org.settings.manage"]);
+    expect(s.roleLoaded).toBe(true);
+    expect(s.roleError).toBe(true);
+  });
+
+  it("backs off between retries and stops retrying after the org changes", async () => {
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      throw new Error("down");
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    const calls = () => get.mock.calls.filter(([p]) => p === "/orgs/o1/members/me").length;
+    expect(calls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(0));
+    expect(calls()).toBe(2);
+    // The second retry waits twice as long.
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(0));
+    expect(calls()).toBe(2);
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(1) - roleRetryDelay(0));
+    expect(calls()).toBe(3);
+
+    useOrgStore.getState().setCurrentOrg(org("o2"));
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(5));
+    expect(calls()).toBe(3);
+    expect(useOrgStore.getState().roleError).toBe(false);
+  });
+
+  it("caps the retry delay", () => {
+    expect(roleRetryDelay(0)).toBe(2000);
+    expect(roleRetryDelay(1)).toBe(4000);
+    expect(roleRetryDelay(20)).toBe(30000);
   });
 });

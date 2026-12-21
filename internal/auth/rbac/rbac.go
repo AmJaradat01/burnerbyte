@@ -208,6 +208,22 @@ func (pc *PermissionCache) HasRole(scope, roleValue string) bool {
 	return exists
 }
 
+// RolePermissions returns the permission keys held by the scoped role, sorted,
+// or an empty slice when the role is unknown.
+func (pc *PermissionCache) RolePermissions(scope, roleValue string) []string {
+	pc.mu.RLock()
+	defer pc.mu.RUnlock()
+	permSet := pc.permissions[cacheKey(scope, roleValue)]
+	keys := make([]string, 0, len(permSet))
+	for k, ok := range permSet {
+		if ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // TeamPermissionKeys returns all team.* permission keys held by team-scoped roles.
 func (pc *PermissionCache) TeamPermissionKeys() []string {
 	pc.mu.RLock()
@@ -276,6 +292,20 @@ func (c *Checker) GetOrgRole(ctx context.Context, userID, orgID uuid.UUID) (stri
 		return "", err
 	}
 	return m.Role, nil
+}
+
+// GetOrgMembership returns the user's membership row in the org, or an error
+// (postgres.ErrNotFound from the production repository) when not a member.
+func (c *Checker) GetOrgMembership(ctx context.Context, userID, orgID uuid.UUID) (*domain.OrgMembership, error) {
+	return c.org.GetMembership(ctx, userID, orgID)
+}
+
+// OrgRolePermissions returns the permission keys of an org-scoped role.
+func (c *Checker) OrgRolePermissions(role string) []string {
+	if c.cache == nil {
+		return []string{}
+	}
+	return c.cache.RolePermissions(ScopeOrg, role)
 }
 
 // OrgRank returns the rank of the user's org role (0 when not a member).
