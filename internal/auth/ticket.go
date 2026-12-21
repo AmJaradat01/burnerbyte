@@ -49,6 +49,9 @@ type TicketGrant struct {
 	// SessionID is the refresh-token session behind the issuing access token
 	// (uuid.Nil for tokens minted before the sid claim existed).
 	SessionID uuid.UUID `json:"session_id"`
+	// TokenFamily is the refresh-token family of the issuing access token, so
+	// signing that device out also stops its tickets (uuid.Nil when unknown).
+	TokenFamily uuid.UUID `json:"token_family,omitempty"`
 	// TokenIssuedAt is when the issuing access token was minted. Redemption
 	// re-applies the password-change and revocation checks against it, so a
 	// ticket cannot outlive the token that bought it.
@@ -144,6 +147,7 @@ func IssueWSTicketHandler(issuer TicketIssuer) http.HandlerFunc {
 			Purpose:       TicketPurposeWebSocket,
 			AuthMethod:    uc.AuthMethod,
 			SessionID:     uc.SessionID,
+			TokenFamily:   uc.TokenFamily,
 			TokenIssuedAt: uc.TokenIssuedAt,
 		})
 		if err != nil {

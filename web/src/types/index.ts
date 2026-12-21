@@ -3,6 +3,11 @@ export interface User {
   email: string;
   display_name: string;
   sso_provider?: string;
+  /** Whether the account has a password. Accounts created through SSO have
+   *  none: they confirm sensitive actions by re-authenticating with their
+   *  identity provider instead. sso_provider alone cannot tell, since a
+   *  password account may also have SSO linked. */
+  has_password?: boolean;
   is_system_admin: boolean;
   email_verified: boolean;
   timezone?: string;

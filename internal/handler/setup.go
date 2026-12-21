@@ -657,8 +657,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create session for admin
-	sessionID := uuid.New()
-	accessToken, err := h.tokens.GenerateSessionAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID)
+	sessionID, family := uuid.New(), uuid.New()
+	accessToken, err := h.tokens.GenerateFamilyAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID, family)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
@@ -672,7 +672,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		ID:               sessionID,
 		UserID:           adminUser.ID,
 		RefreshTokenHash: refreshHash,
-		TokenFamily:      uuid.New(),
+		TokenFamily:      family,
+		AuthenticatedAt:  &now,
 		ExpiresAt:        time.Now().Add(h.tokens.RefreshTTL()),
 	}
 	if err := sessionRepoTx.Create(r.Context(), session); err != nil {

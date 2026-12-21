@@ -66,7 +66,7 @@ const authBouncePaths = [
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { user, loading } = useAuthStore();
+  const { user, loading, reconnecting } = useAuthStore();
   const roleLoaded = useOrgStore((s) => s.roleLoaded);
   const pathname = usePathname();
   const router = useRouter();
@@ -131,7 +131,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     // Unauthenticated user on protected route → login
     // Bring them back to the page they asked for once they have signed in;
     // the login page validates the value with safeRedirect.
-    if (!user && !isPublic && !isLanding) {
+    // While the server cannot be reached to confirm a session that exists,
+    // stay put: the store retries, and a definitive refusal clears
+    // `reconnecting` and lands here again.
+    if (!user && !isPublic && !isLanding && !reconnecting) {
       const here = `${window.location.pathname}${window.location.search}`;
       router.replace(here && here !== "/" ? `/login?redirect=${encodeURIComponent(here)}` : "/login");
       return;
@@ -143,7 +146,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       router.replace("/");
       return;
     }
-  }, [user, loading, isPublic, isLanding, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
+  }, [user, loading, reconnecting, isPublic, isLanding, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
 
   // Close mobile nav on route change
   useEffect(() => { setMobileOpen(false); }, [pathname]); // eslint-disable-line react-hooks/set-state-in-effect
@@ -156,6 +159,20 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" role="status">
           <span className="sr-only">Loading</span>
         </div>
+      </div>
+    );
+  }
+
+  // A protected page whose session could not be confirmed yet (server
+  // unreachable or rate limited): wait here rather than redirect to /login.
+  if (!user && reconnecting && !isPublic && !isLanding) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 text-center px-4">
+        <Logo size="lg" />
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" aria-hidden="true" />
+        <p role="status" className="text-sm text-muted-foreground">
+          Reconnecting to the server… Your session is kept and this page will load as soon as it answers.
+        </p>
       </div>
     );
   }

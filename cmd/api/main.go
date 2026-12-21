@@ -307,10 +307,15 @@ func main() {
 	// SSO logins read allowed_domains / auto_provision from the same merged
 	// (database + config file) view the manager authenticates against.
 	authSvc.SetSSOProviderResolver(ssoMgr)
+	// Lets a refresh repeated within jwt.refresh_reuse_grace (two tabs
+	// sending one cookie) receive the same successor token.
+	authSvc.SetRefreshGraceStore(auth.NewRefreshGraceStore(rdb))
 	// The SSO link intent is held server-side against the state value rather
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)
 	authHandler := handler.NewAuthHandler(authSvc, ssoMgr, cfg, ssoStateStore)
+	// /auth/sso-status answers enforce_sso for the signed-in caller.
+	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
 	orgHandler := handler.NewOrgHandler(orgSvc, userRepo)
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)

@@ -233,6 +233,13 @@ func (rl *RateLimiter) TokenLimiter(next http.Handler) http.Handler {
 	return rl.classLimiter("token", rl.cfg.Token, 10, time.Minute)(next)
 }
 
+// VerificationResendLimiter limits "resend verification email" requests (per
+// IP, per hour). Every request can cause an email to be sent, so the budget is
+// hourly like forgot-password, in its own bucket.
+func (rl *RateLimiter) VerificationResendLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("verify_resend", rl.cfg.VerificationResend, 5, time.Hour)(next)
+}
+
 // DemoLimiter returns middleware for the public "try it" demo (per-IP,
 // per-minute). More generous than LoginLimiter because the landing page polls a
 // demo inbox for incoming mail; still bounded so it can't be abused for load.

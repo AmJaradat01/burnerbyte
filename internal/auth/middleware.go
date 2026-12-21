@@ -42,6 +42,9 @@ type UserContext struct {
 	// SessionID is the refresh-token session behind a JWT (or the JWT that
 	// bought a WebSocket ticket). uuid.Nil when unknown.
 	SessionID uuid.UUID
+	// TokenFamily is the refresh-token family behind a JWT (or the JWT that
+	// bought a WebSocket ticket). uuid.Nil when unknown.
+	TokenFamily uuid.UUID
 	// TokenIssuedAt is when the presented access token was minted.
 	TokenIssuedAt time.Time
 	// APIKeyID and APIKeyTeamID identify the key for API-key auth. A key is
@@ -81,8 +84,11 @@ type UserRepo interface {
 }
 
 // SessionRevocationChecker is the interface the middleware needs to check session revocations.
+// RevokedAt is the user-wide cut-off ("sign out everywhere"); FamilyRevoked
+// covers a single sign-in (one device's refresh-token family).
 type SessionRevocationChecker interface {
 	RevokedAt(ctx context.Context, userID uuid.UUID) int64
+	FamilyRevoked(ctx context.Context, family uuid.UUID) bool
 }
 
 // AllowTokenQueryParam mirrors config.Security.AllowTokenQueryParam. A token
@@ -225,12 +231,17 @@ func authenticateJWT(r *http.Request, token string, tm *TokenManager, userRepo U
 		return nil, &authError{http.StatusUnauthorized, "token invalidated by password change"}
 	}
 
-	// Check if sessions were revoked after this token was issued (session limit enforcement)
+	// Sessions revoked after this token was issued: user-wide ("sign out
+	// everywhere") or only this token's own family (sign-out, a single
+	// session revoked, refresh-token reuse, the session limit).
 	if revocationCache != nil && claims.IssuedAt != nil {
 		revokedAt := revocationCache.RevokedAt(r.Context(), userID)
 		if revokedAt > 0 && claims.IssuedAt.Unix() < revokedAt {
 			return nil, &authError{http.StatusUnauthorized, "session revoked"}
 		}
+	}
+	if revocationCache != nil && revocationCache.FamilyRevoked(r.Context(), claims.FamilyUUID()) {
+		return nil, &authError{http.StatusUnauthorized, "session revoked"}
 	}
 
 	var issuedAt time.Time
@@ -253,6 +264,7 @@ func authenticateJWT(r *http.Request, token string, tm *TokenManager, userRepo U
 		IsSystemAdmin: user.IsSystemAdmin,
 		AuthMethod:    AuthMethodJWT,
 		SessionID:     claims.SessionUUID(),
+		TokenFamily:   claims.FamilyUUID(),
 		TokenIssuedAt: issuedAt,
 	}, nil
 }
@@ -307,6 +319,10 @@ func WSMiddleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, re
 					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session revoked"})
 					return
 				}
+				if revocationCache.FamilyRevoked(r.Context(), grant.TokenFamily) {
+					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session revoked"})
+					return
+				}
 			}
 			ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
 				UserID:        user.ID,
@@ -315,6 +331,7 @@ func WSMiddleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, re
 				IsSystemAdmin: user.IsSystemAdmin,
 				AuthMethod:    AuthMethodWSTicket,
 				SessionID:     grant.SessionID,
+				TokenFamily:   grant.TokenFamily,
 				TokenIssuedAt: grant.TokenIssuedAt,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -411,6 +428,10 @@ func OptionalAuth(tm *TokenManager, revocationCache ...SessionRevocationChecker)
 					return
 				}
 			}
+			if revCache != nil && revCache.FamilyRevoked(r.Context(), claims.FamilyUUID()) {
+				next.ServeHTTP(w, r) // treat as unauthenticated
+				return
+			}
 
 			ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
 				UserID:        userID,
@@ -418,6 +439,7 @@ func OptionalAuth(tm *TokenManager, revocationCache ...SessionRevocationChecker)
 				IsSystemAdmin: claims.IsSystemAdmin,
 				AuthMethod:    AuthMethodJWT,
 				SessionID:     claims.SessionUUID(),
+				TokenFamily:   claims.FamilyUUID(),
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

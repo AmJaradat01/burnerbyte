@@ -63,7 +63,7 @@ describe("AppShell routing", () => {
       if (path === "/auth/sso-status") return { allow_registration: true };
       return {};
     });
-    useAuthStore.setState({ user: null, loading: false });
+    useAuthStore.setState({ user: null, loading: false, reconnecting: false });
     useOrgStore.setState({ currentOrg: null, currentRole: null, permissions: [], roleLoaded: false });
   });
 
@@ -130,5 +130,28 @@ describe("AppShell routing", () => {
     renderWithClient(<AppShell><p>profile</p></AppShell>);
     expect(await screen.findByText("profile")).toBeInTheDocument();
     expect(screen.getByTestId("top-nav")).toBeInTheDocument();
+  });
+
+  it("waits on a protected page while the session cannot be confirmed, instead of sending the user to login", async () => {
+    setPath("/inboxes");
+    useAuthStore.setState({ user: null, loading: false, reconnecting: true });
+    renderWithClient(<AppShell><p>inboxes</p></AppShell>);
+    expect(await screen.findByText(/reconnecting to the server/i)).toBeInTheDocument();
+    expect(screen.queryByText("inboxes")).not.toBeInTheDocument();
+    expect(nav.replace).not.toHaveBeenCalled();
+
+    // A definitive refusal ends the wait and the guard redirects as usual.
+    act(() => useAuthStore.setState({ reconnecting: false }));
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/login?redirect=%2Finboxes"));
+  });
+
+  it("keeps a signed-in user on the page while reconnecting", async () => {
+    setPath("/inboxes");
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false, reconnecting: true });
+    useOrgStore.setState({ currentOrg: { id: "o1" } as never, currentRole: "member", permissions: [], roleLoaded: true });
+    renderWithClient(<AppShell><p>inboxes</p></AppShell>);
+    expect(await screen.findByText("inboxes")).toBeInTheDocument();
+    expect(screen.getByText(/you are still signed in/i)).toBeInTheDocument();
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 });
