@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -22,6 +23,41 @@ type ValidScopesProvider func() []string
 type APIKeyService struct {
 	repo           *postgres.APIKeyRepo
 	scopesProvider ValidScopesProvider
+	perms          TeamPermissionChecker
+}
+
+// SetTeamPermissionChecker installs the RBAC check that caps a key's scopes
+// at what the acting user (and, for a request made with an API key, that
+// key) currently holds. Without one, creating, updating or rotating a key is
+// refused.
+func (s *APIKeyService) SetTeamPermissionChecker(p TeamPermissionChecker) { s.perms = p }
+
+// Errors for key management. Each carries "forbidden" so handlers answer 403.
+var (
+	errAPIKeyNotCreator = errors.New("forbidden: only the key's creator can change or rotate it; others with team.apikeys.manage may disable or revoke it")
+	errAPIKeyNotAllowed = errors.New("forbidden: you may only revoke API keys you created")
+)
+
+// requireScopesHeld checks that the actor holds every scope in the team right
+// now. A key can never carry a permission its creator lacks, and a request
+// made with an API key can never hand out a scope that key lacks: the RBAC
+// check intersects the key's scopes with its creator's role.
+func (s *APIKeyService) requireScopesHeld(ctx context.Context, actorID, orgID, teamID uuid.UUID, scopes []string) error {
+	for _, sc := range scopes {
+		if err := requireTeamPermission(ctx, s.perms, actorID, orgID, teamID, sc); err != nil {
+			return fmt.Errorf("forbidden: cannot grant scope %s, which you do not hold in this team", sc)
+		}
+	}
+	return nil
+}
+
+// isDisableOnly reports whether input does nothing but deactivate the key.
+// That narrows what the key can do and reveals nothing, so a manager other
+// than the creator may apply it.
+func isDisableOnly(input domain.UpdateAPIKeyInput) bool {
+	return input.IsActive != nil && !*input.IsActive &&
+		input.Name == nil && input.Description == nil && len(input.Scopes) == 0 &&
+		input.ExpiresAt == nil && input.AllowedIPs == nil
 }
 
 func NewAPIKeyService(repo *postgres.APIKeyRepo, opts ...func(*APIKeyService)) *APIKeyService {
@@ -64,7 +100,10 @@ func ValidateIPs(ips []string) error {
 	return nil
 }
 
-func (s *APIKeyService) Generate(ctx context.Context, teamID, userID uuid.UUID, input domain.CreateAPIKeyInput) (*domain.APIKey, error) {
+// Generate creates a key for userID in teamID (which belongs to orgID). Every
+// requested scope must be held by userID in the team right now, and, when the
+// request itself is made with an API key, by that key as well.
+func (s *APIKeyService) Generate(ctx context.Context, orgID, teamID, userID uuid.UUID, input domain.CreateAPIKeyInput) (*domain.APIKey, error) {
 	if input.Name == "" {
 		return nil, fmt.Errorf("name is required")
 	}
@@ -75,6 +114,9 @@ func (s *APIKeyService) Generate(ctx context.Context, teamID, userID uuid.UUID, 
 		if !s.isValidScope(sc) {
 			return nil, fmt.Errorf("invalid scope: %s", sc)
 		}
+	}
+	if err := s.requireScopesHeld(ctx, userID, orgID, teamID, input.Scopes); err != nil {
+		return nil, err
 	}
 
 	if len(input.AllowedIPs) > 0 {
@@ -144,7 +186,13 @@ func (s *APIKeyService) List(ctx context.Context, teamID uuid.UUID, includeRevok
 	return s.repo.ListByTeam(ctx, teamID, includeRevoked, page, perPage)
 }
 
-func (s *APIKeyService) Update(ctx context.Context, teamID, keyID uuid.UUID, input domain.UpdateAPIKeyInput) (*domain.APIKey, error) {
+// Update changes a key. Only the key's creator may change it, and the
+// resulting scopes must all be held by the creator (and by the calling key,
+// for a request made with one) right now. Anyone else with
+// team.apikeys.manage may only disable it: rewriting another member's key
+// (its scopes, IP allowlist or expiry) and then rotating it was a way to take
+// it over.
+func (s *APIKeyService) Update(ctx context.Context, orgID, teamID, keyID, actorID uuid.UUID, input domain.UpdateAPIKeyInput) (*domain.APIKey, error) {
 	k, err := s.repo.GetByID(ctx, keyID)
 	if err != nil {
 		return nil, err
@@ -154,6 +202,9 @@ func (s *APIKeyService) Update(ctx context.Context, teamID, keyID uuid.UUID, inp
 	}
 	if k.RevokedAt != nil {
 		return nil, fmt.Errorf("cannot modify revoked key")
+	}
+	if k.CreatedBy != actorID && !isDisableOnly(input) {
+		return nil, errAPIKeyNotCreator
 	}
 
 	// Validate scopes if provided
@@ -172,6 +223,16 @@ func (s *APIKeyService) Update(ctx context.Context, teamID, keyID uuid.UUID, inp
 		}
 	}
 
+	if k.CreatedBy == actorID && !isDisableOnly(input) {
+		final := k.Scopes
+		if len(input.Scopes) > 0 {
+			final = input.Scopes
+		}
+		if err := s.requireScopesHeld(ctx, actorID, orgID, teamID, final); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := s.repo.Update(ctx, keyID, input); err != nil {
 		return nil, err
 	}
@@ -180,7 +241,11 @@ func (s *APIKeyService) Update(ctx context.Context, teamID, keyID uuid.UUID, inp
 	return s.repo.GetByID(ctx, keyID)
 }
 
-func (s *APIKeyService) Rotate(ctx context.Context, teamID, keyID uuid.UUID) (*domain.APIKey, error) {
+// Rotate issues a new secret for a key and returns it once. Only the key's
+// creator may rotate it, since the response carries a working credential
+// that authenticates as the creator, and the key's scopes must still be held
+// by the creator (and by the calling key, for a request made with one).
+func (s *APIKeyService) Rotate(ctx context.Context, orgID, teamID, keyID, actorID uuid.UUID) (*domain.APIKey, error) {
 	k, err := s.repo.GetByID(ctx, keyID)
 	if err != nil {
 		return nil, err
@@ -193,6 +258,12 @@ func (s *APIKeyService) Rotate(ctx context.Context, teamID, keyID uuid.UUID) (*d
 	}
 	if !k.IsActive {
 		return nil, fmt.Errorf("cannot rotate inactive key")
+	}
+	if k.CreatedBy != actorID {
+		return nil, errAPIKeyNotCreator
+	}
+	if err := s.requireScopesHeld(ctx, actorID, orgID, teamID, k.Scopes); err != nil {
+		return nil, err
 	}
 
 	raw := make([]byte, 32)
@@ -217,13 +288,19 @@ func (s *APIKeyService) Rotate(ctx context.Context, teamID, keyID uuid.UUID) (*d
 	return updated, nil
 }
 
-func (s *APIKeyService) Revoke(ctx context.Context, teamID, keyID, userID uuid.UUID) error {
+// Revoke revokes a key. The creator may always revoke their own key,
+// whatever their role; anyone else needs canManage (team.apikeys.manage,
+// resolved by the caller).
+func (s *APIKeyService) Revoke(ctx context.Context, teamID, keyID, userID uuid.UUID, canManage bool) error {
 	k, err := s.repo.GetByID(ctx, keyID)
 	if err != nil {
 		return err
 	}
 	if k.TeamID != teamID {
 		return fmt.Errorf("API key not found")
+	}
+	if k.CreatedBy != userID && !canManage {
+		return errAPIKeyNotAllowed
 	}
 	return s.repo.SoftRevoke(ctx, keyID, userID)
 }

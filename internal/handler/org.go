@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -295,7 +296,8 @@ func (h *OrgHandler) DirectAddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.svc.DirectAddMember(r.Context(), orgID, userID, input.Role); err != nil {
+	uc := auth.GetUser(r.Context())
+	if err := h.svc.DirectAddMember(r.Context(), orgID, uc.UserID, uc.IsSystemAdmin, userID, input.Role); err != nil {
 		if err.Error() == "user is already a member of this organization" {
 			writeError(w, http.StatusConflict, err.Error())
 			return
@@ -560,6 +562,46 @@ func (h *OrgHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 	inviteEmail := invite.Email
 	auditRecordEnhanced(r, orgID, "invite.revoked", "invite", inviteID, inviteEmail, map[string]any{"invite_id": inviteID.String(), "invite_email": inviteEmail})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ResendInvite re-issues a pending invite with a fresh token and expiry and
+// mails it again, keeping its roles, team assignments and allowed_auth. It is
+// held to the same checks as creating the invite: org.members.invite, the
+// right to grant its org role, and (in the service) the right to grant each
+// of its team roles.
+func (h *OrgHandler) ResendInvite(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
+	if checkOrgPermission(w, r, orgID, "org.members.invite") {
+		return
+	}
+	inviteID, err := uuid.Parse(chi.URLParam(r, "inviteId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid invite ID")
+		return
+	}
+	pending, err := h.svc.GetPendingInvite(r.Context(), orgID, inviteID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if checkCanGrantOrgRole(w, r, orgID, pending.OrgRole) {
+		return
+	}
+	invite, err := h.svc.ResendInvite(r.Context(), orgID, inviteID, uc.UserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	auditRecordEnhanced(r, orgID, "invite.resent", "invite", inviteID, invite.Email, map[string]any{
+		"invite_id": inviteID.String(), "invite_email": invite.Email, "role": invite.OrgRole,
+		"team_assignments": invite.TeamAssignments, "expires_at": invite.ExpiresAt.Format(time.RFC3339),
+	})
+	writeJSON(w, http.StatusOK, invite)
 }
 
 func (h *OrgHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {

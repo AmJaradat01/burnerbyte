@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 )
 
@@ -331,5 +332,112 @@ func TestShutdownAbandonedDeliveryIsNotAFailure(t *testing.T) {
 	}
 	if len(st.logs) != 1 {
 		t.Fatalf("logged %d attempts, want the 1 that ran", len(st.logs))
+	}
+}
+
+// multiStore serves n webhooks and counts finished deliveries.
+func multiStore(urls ...string) *fakeStore {
+	st := &fakeStore{active: true, done: make(chan struct{}, 1024)}
+	for _, u := range urls {
+		st.hooks = append(st.hooks, hook(u))
+	}
+	return st
+}
+
+// At most `workers` deliveries are in flight, a full queue drops new ones
+// (logged and counted) instead of starting more goroutines, and everything
+// queued is still delivered.
+func TestPoolBoundsConcurrencyAndDropsWhenFull(t *testing.T) {
+	release := make(chan struct{})
+	var inFlight, peak, hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := inFlight.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		<-release
+		inFlight.Add(-1)
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const workers, queue, events = 2, 3, 10
+	urls := make([]string, events)
+	for i := range urls {
+		urls[i] = srv.URL
+	}
+	st := multiStore(urls...)
+	group := bgtask.New()
+	d := testDispatcher(st, 5*time.Second, 1, []time.Duration{time.Millisecond},
+		WithWorkers(workers), WithQueueSize(queue), withTaskGroup(group))
+
+	// One event fans out to 10 webhooks. Wait until both workers are busy on
+	// the blocked endpoint before checking the counts.
+	d.Dispatch(context.Background(), uuid.New(), "email.received", nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for inFlight.Load() < workers && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := group.Running(); got > workers {
+		t.Fatalf("%d workers running, cap is %d", got, workers)
+	}
+	// Up to `queue` jobs wait and the rest are dropped. Whether the workers
+	// took their first job off the queue before Dispatch finished queueing
+	// depends on scheduling, so 0 to `workers` extra jobs may have fitted.
+	dropped := d.Dropped()
+	if dropped < events-workers-queue || dropped > events-queue {
+		t.Fatalf("dropped %d, want between %d and %d", dropped, events-workers-queue, events-queue)
+	}
+
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := group.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown did not wait for the queued deliveries: %v", err)
+	}
+	if got := peak.Load(); got > workers {
+		t.Fatalf("peak concurrency %d, cap %d", got, workers)
+	}
+	if delivered := int64(hits.Load()); delivered+dropped != events {
+		t.Fatalf("delivered %d + dropped %d != %d", delivered, dropped, events)
+	}
+	if group.Running() != 0 {
+		t.Fatal("workers left running with an empty queue")
+	}
+}
+
+// Shutdown waits for deliveries still in the queue, not only running ones.
+func TestShutdownDrainsQueue(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	st := multiStore(srv.URL, srv.URL, srv.URL, srv.URL, srv.URL)
+	group := bgtask.New()
+	d := testDispatcher(st, 5*time.Second, 1, []time.Duration{time.Millisecond},
+		WithWorkers(1), WithQueueSize(10), withTaskGroup(group))
+	d.Dispatch(context.Background(), uuid.New(), "email.received", nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := group.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := hits.Load(); got != 5 {
+		t.Fatalf("delivered %d of 5 before shutdown returned", got)
+	}
+}
+
+func TestPoolDefaults(t *testing.T) {
+	d := testDispatcher(nil, time.Second, 1, nil, WithWorkers(0), WithQueueSize(-1))
+	if d.maxWorkers != DefaultWorkers || cap(d.queue) != DefaultQueueSize {
+		t.Fatalf("workers=%d queue=%d", d.maxWorkers, cap(d.queue))
 	}
 }

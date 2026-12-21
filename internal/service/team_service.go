@@ -923,6 +923,16 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 	}
 	s.dropInboxKeys(ctx, addrs)
 
+	// Pending invites made in the source org must not put anyone into the
+	// team now that it lives in another org: strip the team from them, or
+	// revoke the ones that only assigned this team. AcceptInvite also skips a
+	// team outside the invite's org, so a failure here cannot leak access.
+	if s.orgSvc != nil {
+		if err := s.orgSvc.CascadeTeamInviteRevocation(ctx, teamID); err != nil {
+			slog.Error("failed to revoke pending invites of a transferred team", "team_id", teamID, "error", err)
+		}
+	}
+
 	updatedTeam, err := s.teamRepo.GetByID(ctx, teamID)
 	if err != nil {
 		return nil, err

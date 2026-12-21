@@ -60,12 +60,18 @@ func newAPIKeyTeamFixture() *apiKeyTeamFixture {
 				return &mockRow{values: []any{
 					f.assignmentID, f.inboxTeam, uuid.New(), "full", []byte(`{}`), (*uuid.UUID)(nil), now, now, "b.com",
 				}}
+			case strings.Contains(sql, "SELECT org_id FROM teams"):
+				return &mockRow{values: []any{uuid.New()}}
 			case strings.Contains(sql, "FROM team_memberships"):
 				return &mockRow{values: []any{uuid.New(), f.owner, f.inboxTeam, "member", now}}
 			}
 			return &mockRow{err: pgx.ErrNoRows}
 		},
 		queryHandler: func(sql string, args ...any) (pgx.Rows, error) {
+			if strings.Contains(sql, "SELECT DISTINCT da.team_id") {
+				// InboxRepo.ListInboxTeamsForUser: the owner's one team.
+				return &mockRows{rows: [][]any{{f.inboxTeam, uuid.New()}}}, nil
+			}
 			f.listSQL = append(f.listSQL, sql)
 			return &mockRows{}, nil
 		},
@@ -75,7 +81,8 @@ func newAPIKeyTeamFixture() *apiKeyTeamFixture {
 
 func keyCtx(owner, team uuid.UUID) context.Context {
 	return context.WithValue(context.Background(), auth.UserContextKey, &auth.UserContext{
-		UserID: owner, AuthMethod: auth.AuthMethodAPIKey, APIKeyScopes: []string{"team.inboxes.view"}, APIKeyTeamID: team,
+		UserID: owner, AuthMethod: auth.AuthMethodAPIKey, APIKeyTeamID: team,
+		APIKeyScopes: []string{"team.inboxes.view", "team.inboxes.create", "team.inboxes.manage", "team.emails.view", "team.emails.manage"},
 	})
 }
 
@@ -86,7 +93,9 @@ func sessionCtx(owner uuid.UUID) context.Context {
 func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 	f := newAPIKeyTeamFixture()
 	inboxSvc := NewInboxService(nil, postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
+	inboxSvc.SetTeamPermissionChecker(allowAllPerms())
 	emailSvc := NewEmailService(postgres.NewEmailRepo(f.db), postgres.NewInboxRepo(f.db), nil, nil)
+	emailSvc.SetTeamPermissionChecker(allowAllPerms())
 
 	ownTeam := keyCtx(f.owner, f.inboxTeam)
 	otherTeam := keyCtx(f.owner, uuid.New())
@@ -100,7 +109,7 @@ func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 
 	checks := map[string]func(ctx context.Context) error{
 		"GetInbox":    func(ctx context.Context) error { _, err := inboxSvc.GetInbox(ctx, f.inboxID, f.owner); return err },
-		"DeleteInbox": func(ctx context.Context) error { return inboxSvc.DeleteInbox(ctx, f.inboxID, f.owner) },
+		"DeleteInbox": func(ctx context.Context) error { _, err := inboxSvc.DeleteInbox(ctx, f.inboxID, f.owner); return err },
 		"ExtendTTL": func(ctx context.Context) error {
 			_, err := inboxSvc.ExtendTTL(ctx, f.inboxID, f.owner, "1h")
 			return err
@@ -116,10 +125,13 @@ func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 		},
 		"MarkReadUnread": func(ctx context.Context) error { return emailSvc.MarkReadUnread(ctx, f.emailID, f.owner, true) },
 		"MarkAllRead": func(ctx context.Context) error {
-			_, err := emailSvc.MarkAllRead(ctx, f.inboxID, f.owner)
+			_, _, err := emailSvc.MarkAllRead(ctx, f.inboxID, f.owner)
 			return err
 		},
-		"DeleteEmail": func(ctx context.Context) error { return emailSvc.DeleteEmail(ctx, f.emailID, f.owner) },
+		"DeleteEmail": func(ctx context.Context) error {
+			_, _, err := emailSvc.DeleteEmail(ctx, f.emailID, f.owner)
+			return err
+		},
 	}
 	for name, call := range checks {
 		err := call(otherTeam)
@@ -134,6 +146,7 @@ func TestAPIKeyTeamBinding_FlatInboxAndEmailRoutes(t *testing.T) {
 func TestAPIKeyTeamBinding_CreateAndList(t *testing.T) {
 	f := newAPIKeyTeamFixture()
 	inboxSvc := NewInboxService(nil, postgres.NewInboxRepo(f.db), nil, postgres.NewDomainAssignmentRepo(f.db), nil, nil, postgres.NewTeamRepo(f.db), nil, nil)
+	inboxSvc.SetTeamPermissionChecker(allowAllPerms())
 
 	// Creating an inbox on an assignment of a team other than the key's is
 	// refused even though the creator is a member of that team.
@@ -142,24 +155,40 @@ func TestAPIKeyTeamBinding_CreateAndList(t *testing.T) {
 		t.Fatalf("cross-team inbox creation must be refused, got %v", err)
 	}
 
-	// Listing through a key restricts the query to the key's team.
-	keyTeam := uuid.New()
-	if _, _, err := inboxSvc.ListByUserWithStatus(keyCtx(f.owner, keyTeam), f.owner, "active", "", 1, 20); err != nil {
-		t.Fatal(err)
-	}
-	for _, sql := range f.listSQL {
-		if !strings.Contains(sql, "domain_assignments da WHERE da.team_id") {
-			t.Fatalf("key listing not team-restricted: %s", sql)
+	// Every listing is restricted to the teams the caller may view; a key
+	// bound to another team may view none of the owner's teams.
+	listTeams := func(ctx context.Context) []uuid.UUID {
+		t.Helper()
+		f.listSQL = nil
+		var got []uuid.UUID
+		f.db.queryHandler = func(sql string, args ...any) (pgx.Rows, error) {
+			if strings.Contains(sql, "SELECT DISTINCT da.team_id") {
+				return &mockRows{rows: [][]any{{f.inboxTeam, uuid.New()}}}, nil
+			}
+			if ids, ok := args[1].([]uuid.UUID); ok {
+				got = ids
+			}
+			f.listSQL = append(f.listSQL, sql)
+			return &mockRows{}, nil
 		}
-	}
-	f.listSQL = nil
-	if _, _, err := inboxSvc.ListByUserWithStatus(sessionCtx(f.owner), f.owner, "active", "", 1, 20); err != nil {
-		t.Fatal(err)
-	}
-	for _, sql := range f.listSQL {
-		if strings.Contains(sql, "da.team_id") {
-			t.Fatalf("session listing must not be team-restricted: %s", sql)
+		if _, _, err := inboxSvc.ListByUserWithStatus(ctx, f.owner, "active", "", 1, 20); err != nil {
+			t.Fatal(err)
 		}
+		for _, sql := range f.listSQL {
+			if !strings.Contains(sql, "da.team_id = ANY(") {
+				t.Fatalf("listing not team-restricted: %s", sql)
+			}
+		}
+		return got
+	}
+	if got := listTeams(keyCtx(f.owner, uuid.New())); len(got) != 0 {
+		t.Fatalf("key for another team must list no teams, got %v", got)
+	}
+	if got := listTeams(keyCtx(f.owner, f.inboxTeam)); len(got) != 1 || got[0] != f.inboxTeam {
+		t.Fatalf("key for the inbox team must list it, got %v", got)
+	}
+	if got := listTeams(sessionCtx(f.owner)); len(got) != 1 || got[0] != f.inboxTeam {
+		t.Fatalf("session must list its team, got %v", got)
 	}
 }
 

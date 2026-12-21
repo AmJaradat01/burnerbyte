@@ -17,9 +17,12 @@ import (
 )
 
 func newInboxSvcDB(pool *pgxpool.Pool, redis RedisInboxStore, cfg *config.Config) *InboxService {
-	return NewInboxService(pool, postgres.NewInboxRepo(pool), redis,
+	svc := NewInboxService(pool, postgres.NewInboxRepo(pool), redis,
 		postgres.NewDomainAssignmentRepo(pool), postgres.NewDomainRepo(pool), postgres.NewOrgRepo(pool),
 		postgres.NewTeamRepo(pool), nil, cfg)
+	checker, _ := dbChecker(pool)
+	svc.SetTeamPermissionChecker(checker)
+	return svc
 }
 
 type inboxFixture struct {
@@ -160,7 +163,10 @@ func TestIntegration_InboxAccess_RequiresCurrentTeamMembership(t *testing.T) {
 	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	emailSvc := NewEmailService(postgres.NewEmailRepo(pool), postgres.NewInboxRepo(pool), nil, nil)
+	checker, _ := dbChecker(pool)
+	emailSvc.SetTeamPermissionChecker(checker)
 	f := seedInboxFixture(t, pool)
+	ctx = asUser(f.user)
 	inboxID, _ := seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 
 	if _, err := svc.GetInbox(ctx, inboxID, f.user); err != nil {
@@ -178,7 +184,7 @@ func TestIntegration_InboxAccess_RequiresCurrentTeamMembership(t *testing.T) {
 	if _, err := svc.ExtendTTL(ctx, inboxID, f.user, "10m"); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("former member ExtendTTL: %v", err)
 	}
-	if err := svc.DeleteInbox(ctx, inboxID, f.user); !errors.Is(err, postgres.ErrNotFound) {
+	if _, err := svc.DeleteInbox(ctx, inboxID, f.user); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("former member DeleteInbox: %v", err)
 	}
 	if _, _, err := emailSvc.ListByInbox(ctx, inboxID, f.user, 1, 20); !errors.Is(err, postgres.ErrNotFound) {
@@ -193,6 +199,7 @@ func TestIntegration_ExtendTTL_ValidatesAndExtendsEmails(t *testing.T) {
 	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	f := seedInboxFixture(t, pool)
+	ctx = asUser(f.user)
 	inboxID, addr := seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 	emailID := uuid.New()
 	mustExec(t, pool, `INSERT INTO emails (id, inbox_id, from_address, to_address, expires_at) VALUES ($1,$2,'a@b.c',$3,$4)`,
@@ -222,6 +229,7 @@ func TestIntegration_InboxSearch_EscapesLikePatterns(t *testing.T) {
 	ctx := context.Background()
 	svc := newInboxSvcDB(pool, newFakeRedisInbox(), testCfg())
 	f := seedInboxFixture(t, pool)
+	ctx = asUser(f.user)
 	seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 	seedInbox(t, pool, f.assignment, f.domainID, f.user, f.domainName)
 

@@ -232,7 +232,8 @@ func main() {
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
 	roleAdapter := &roleRepoAdapter{repo: roleRepo}
@@ -268,7 +269,20 @@ func main() {
 
 	// RBAC & Audit
 	rbac.SetDefaultCache(permCache)
-	handler.InitRBAC(rbac.NewChecker(orgRepo, teamRepo, permCache))
+	rbacChecker := rbac.NewChecker(orgRepo, teamRepo, permCache)
+	handler.InitRBAC(rbacChecker)
+	// The flat /inboxes, /emails and attachment routes authorize in the
+	// service layer, once an inbox has been resolved to its team.
+	inboxSvc.SetTeamPermissionChecker(rbacChecker)
+	emailSvc.SetTeamPermissionChecker(rbacChecker)
+	apikeySvc.SetTeamPermissionChecker(rbacChecker)
+	// Invites hand out team roles on acceptance: hold them to the same rule
+	// as a direct team role grant.
+	orgSvc.SetTeamRoleGrantChecker(rbacChecker)
+	orgSvc.SetInviteMXCheck(func() string { return cfg.RuntimeDefaults().InviteMXCheck })
+	if attachmentSvc != nil {
+		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
+	}
 	auditRecorder := audit.NewRecorder(auditSvc)
 	handler.InitAudit(auditRecorder)
 	handler.InitWebhookDispatch(webhookDispatcher)
@@ -310,7 +324,7 @@ func main() {
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
-	wsHandler := handler.NewWSHandler(hub, inboxRepo, cfg.CORS.AllowedOrigins)
+	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins)
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
@@ -442,6 +456,7 @@ func main() {
 			r.Post("/orgs/{orgId}/invites/bulk", orgHandler.BulkInviteMembers)
 			r.Get("/orgs/{orgId}/invites", orgHandler.ListPendingInvites)
 			r.Delete("/orgs/{orgId}/invites/{inviteId}", orgHandler.RevokeInvite)
+			r.Post("/orgs/{orgId}/invites/{inviteId}/resend", orgHandler.ResendInvite)
 			r.Post("/invites/{token}/accept", orgHandler.AcceptInvite)
 
 			// Domains

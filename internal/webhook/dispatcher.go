@@ -20,6 +20,12 @@
 // would let an endpoint bounce a signed payload to another host or downgrade
 // https to http.
 //
+// Deliveries run on a bounded pool per process: at most `workers`
+// deliveries are in flight, and at most `queueSize` more wait for a worker.
+// An event arriving while the queue is full is dropped and logged rather than
+// starting another goroutine and socket; an SMTP flood into an inbox whose
+// team has slow endpoints can no longer pile them up without limit.
+//
 // A delivery makes 1 + maxRetries attempts with backoff between them. After
 // disableAfter consecutive deliveries that exhausted every attempt, the
 // webhook is deactivated with a recorded reason; re-activating it through
@@ -38,6 +44,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -74,6 +82,13 @@ type store interface {
 	RecordDeliveryFailure(ctx context.Context, id uuid.UUID, status int, disableAfter int, reason string) (bool, int, error)
 }
 
+// Defaults for the delivery pool (defaults.webhook_workers and
+// defaults.webhook_queue_size).
+const (
+	DefaultWorkers   = 16
+	DefaultQueueSize = 1000
+)
+
 type Dispatcher struct {
 	store        store
 	client       *http.Client
@@ -82,6 +97,24 @@ type Dispatcher struct {
 	backoffs     []time.Duration
 	disableAfter int
 	now          func() time.Time
+
+	// Delivery pool. Workers are background tasks (see internal/bgtask)
+	// started on demand up to maxWorkers; each drains the queue and returns
+	// once it is empty, so an idle dispatcher holds no goroutines and
+	// shutdown waits for queued deliveries as it does for running ones.
+	tasks      *bgtask.Group
+	maxWorkers int
+	queue      chan delivery
+	mu         sync.Mutex
+	workers    int
+	dropped    atomic.Int64
+}
+
+// delivery is one event for one webhook, waiting for a worker.
+type delivery struct {
+	wh    domain.Webhook
+	event string
+	body  []byte
 }
 
 // Option customises a Dispatcher.
@@ -91,6 +124,31 @@ type Option func(*Dispatcher)
 // webhook. 0 or less disables auto-deactivation.
 func WithDisableAfter(n int) Option {
 	return func(d *Dispatcher) { d.disableAfter = n }
+}
+
+// WithWorkers caps how many deliveries run at once in this process. 0 or
+// less uses DefaultWorkers.
+func WithWorkers(n int) Option {
+	return func(d *Dispatcher) {
+		if n > 0 {
+			d.maxWorkers = n
+		}
+	}
+}
+
+// WithQueueSize caps how many deliveries may wait for a worker. Beyond it new
+// deliveries are dropped and logged. 0 or less uses DefaultQueueSize.
+func WithQueueSize(n int) Option {
+	return func(d *Dispatcher) {
+		if n > 0 {
+			d.queue = make(chan delivery, n)
+		}
+	}
+}
+
+// withTaskGroup runs workers on g instead of bgtask.Default (tests).
+func withTaskGroup(g *bgtask.Group) Option {
+	return func(d *Dispatcher) { d.tasks = g }
 }
 
 // NewDispatcher builds a dispatcher. timeout bounds each attempt; maxRetries
@@ -135,9 +193,14 @@ func newDispatcher(s store, client *http.Client, timeout time.Duration, maxRetri
 		backoffs:     defaultBackoffs,
 		disableAfter: DefaultDisableAfter,
 		now:          time.Now,
+		tasks:        bgtask.Default,
+		maxWorkers:   DefaultWorkers,
 	}
 	for _, o := range opts {
 		o(d)
+	}
+	if d.queue == nil {
+		d.queue = make(chan delivery, DefaultQueueSize)
 	}
 	return d
 }
@@ -167,7 +230,66 @@ func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event strin
 	}
 
 	for _, wh := range webhooks {
-		bgtask.Go("webhook-delivery", func(ctx context.Context) { d.deliver(ctx, wh, event, body) })
+		d.enqueue(delivery{wh: wh, event: event, body: body})
+	}
+}
+
+// Dropped reports how many deliveries were dropped because the queue was full.
+func (d *Dispatcher) Dropped() int64 { return d.dropped.Load() }
+
+// enqueue queues a delivery without blocking the caller (an HTTP or SMTP
+// request) and makes sure a worker will pick it up. A full queue drops the
+// delivery: the alternative, blocking the request, would turn a slow endpoint
+// into slow mail acceptance.
+func (d *Dispatcher) enqueue(job delivery) {
+	select {
+	case d.queue <- job:
+	default:
+		n := d.dropped.Add(1)
+		slog.Warn("webhook delivery dropped: delivery queue is full",
+			"webhook_id", job.wh.ID, "team_id", job.wh.TeamID, "event", job.event,
+			"queue_size", cap(d.queue), "workers", d.maxWorkers, "dropped_total", n)
+		return
+	}
+	d.mu.Lock()
+	if d.workers >= d.maxWorkers {
+		// A running worker will reach the job: workers only exit after
+		// seeing the queue empty under this lock, which cannot happen before
+		// the job just queued is taken.
+		d.mu.Unlock()
+		return
+	}
+	d.workers++
+	d.mu.Unlock()
+	d.tasks.Go("webhook-delivery", d.work)
+}
+
+// safeDeliver contains a panic in one delivery, so the worker keeps its slot
+// accounted for and goes on with the queue.
+func (d *Dispatcher) safeDeliver(ctx context.Context, job delivery) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("webhook delivery panicked", "webhook_id", job.wh.ID, "event", job.event, "panic", r)
+		}
+	}()
+	d.deliver(ctx, job.wh, job.event, job.body)
+}
+
+// work delivers queued jobs until the queue is empty, then exits.
+func (d *Dispatcher) work(ctx context.Context) {
+	for {
+		select {
+		case job := <-d.queue:
+			d.safeDeliver(ctx, job)
+		default:
+			d.mu.Lock()
+			if len(d.queue) == 0 {
+				d.workers--
+				d.mu.Unlock()
+				return
+			}
+			d.mu.Unlock()
+		}
 	}
 }
 

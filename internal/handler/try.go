@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/middleware"
@@ -53,6 +55,19 @@ func NewTryHandler(inboxSvc *service.InboxService, emailSvc *service.EmailServic
 	return h
 }
 
+// demoCtx carries the demo user as the caller. The inbox and email services
+// authorize the caller in the context against its team role, so the public
+// demo runs with exactly the permissions the demo user's team role grants.
+func (h *TryHandler) demoCtx(r *http.Request) context.Context {
+	return context.WithValue(r.Context(), auth.UserContextKey, &auth.UserContext{
+		UserID:     h.userID,
+		AuthMethod: tryAuthMethod,
+	})
+}
+
+// tryAuthMethod marks the synthetic caller of the public demo endpoints.
+const tryAuthMethod = "demo"
+
 func (h *TryHandler) enabled() bool {
 	return h.configured && h.cfg.DemoEnabled()
 }
@@ -76,7 +91,7 @@ func (h *TryHandler) CreateInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ttlStr := h.ttl.String()
-	inbox, err := h.inboxSvc.CreateInboxByAssignment(r.Context(), h.assignmentID, h.userID, domain.CreateInboxInput{TTL: &ttlStr})
+	inbox, err := h.inboxSvc.CreateInboxByAssignment(h.demoCtx(r), h.assignmentID, h.userID, domain.CreateInboxInput{TTL: &ttlStr})
 	if err != nil {
 		slog.Error("demo inbox creation failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "could not create a demo inbox right now")
@@ -102,7 +117,7 @@ func (h *TryHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid inbox id")
 		return
 	}
-	emails, total, err := h.emailSvc.ListByInbox(r.Context(), inboxID, h.userID, 1, 50)
+	emails, total, err := h.emailSvc.ListByInbox(h.demoCtx(r), inboxID, h.userID, 1, 50)
 	if err != nil {
 		// Unknown / non-demo / expired inbox — don't distinguish.
 		writeError(w, http.StatusNotFound, "demo inbox not found")

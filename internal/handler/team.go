@@ -39,6 +39,12 @@ func (h *TeamHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// Assigning domains is what POST .../teams/{teamId}/domains does, and that
+	// requires org.domains.manage. Creating a team must not be a way around
+	// it for a role that may only create teams.
+	if len(input.Domains) > 0 && checkOrgPermission(w, r, orgID, "org.domains.manage") {
+		return
+	}
 	result, err := h.svc.CreateTeam(r.Context(), orgID, input, uc.UserID)
 	if err != nil {
 		writeServiceError(w, err)

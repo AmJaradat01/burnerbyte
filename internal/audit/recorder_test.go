@@ -234,9 +234,29 @@ func TestRedactMetadata_EmailReceivedDropsSubject(t *testing.T) {
 		t.Fatalf("map[string]string not redacted: %v", strMap)
 	}
 
-	// Other actions keep their metadata untouched.
+	// Actions that do not describe mail keep their metadata untouched.
 	other := map[string]any{"subject": "kept"}
-	if got := redactMetadata("email.deleted", other).(map[string]any); got["subject"] != "kept" {
-		t.Fatal("non-redacted action lost its subject")
+	if got := redactMetadata("webhook.created", other).(map[string]any); got["subject"] != "kept" {
+		t.Fatal("non-mail action lost its metadata")
+	}
+}
+
+// Every mail action drops message content, not only email.received: the
+// email.deleted row used to keep the subject of the mail it deleted.
+func TestRedactMetadata_AllMailActionsDropContent(t *testing.T) {
+	for _, action := range []string{"email.received", "email.deleted", "email.all_read"} {
+		in := map[string]any{
+			"subject": "s", "body": "b", "body_text": "t", "body_html": "h", "preview": "p", "snippet": "n",
+			"from_address": "a@b.c", "inbox_address": "x@y.z",
+		}
+		got := redactMetadata(action, in).(map[string]any)
+		for _, k := range mailContentKeys {
+			if _, has := got[k]; has {
+				t.Errorf("%s: %s persisted", action, k)
+			}
+		}
+		if got["from_address"] != "a@b.c" || got["inbox_address"] != "x@y.z" {
+			t.Errorf("%s: envelope addresses lost: %v", action, got)
+		}
 	}
 }

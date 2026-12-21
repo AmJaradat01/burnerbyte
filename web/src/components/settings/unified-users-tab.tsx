@@ -1333,7 +1333,9 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
   const resend = async () => {
     setResending(true);
     try {
-      await api.post(`/orgs/${orgId}/invites`, { email: inv.email, org_role: inv.org_role });
+      // The resend endpoint keeps the invite's team assignments and allowed
+      // auth methods; re-creating it from email + role dropped them.
+      await api.post<Invite>(`/orgs/${orgId}/invites/${inv.id}/resend`);
       qc.invalidateQueries({ queryKey: ["org-invites", orgId] });
       toast.success(`Invite resent to ${inv.email}`);
     } catch (err) {
