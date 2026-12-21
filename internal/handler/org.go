@@ -605,7 +605,7 @@ func (h *OrgHandler) ListPendingInvites(w http.ResponseWriter, r *http.Request) 
 	if invites == nil {
 		invites = []domain.Invite{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": invites})
+	writeJSON(w, http.StatusOK, fullListResponse(invites))
 }
 
 func (h *OrgHandler) SearchMembers(w http.ResponseWriter, r *http.Request) {
@@ -640,17 +640,22 @@ func (h *OrgHandler) SearchMembers(w http.ResponseWriter, r *http.Request) {
 
 // ── Pagination helpers ──
 
+// parsePagination reads page and per_page from the query string. A missing or
+// unparsable value falls back to the default; an oversized per_page is clamped
+// to domain.MaxPerPage rather than reset to the default, so a client asking for
+// more than one page can hold still gets the largest page allowed, and the
+// total/total_pages in the response tell it to keep paging.
 func parsePagination(r *http.Request) (page, perPage int) {
 	page = 1
-	perPage = 20
+	perPage = domain.DefaultPerPage
 	if v := r.URL.Query().Get("page"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil && p > 0 {
 			page = p
 		}
 	}
 	if v := r.URL.Query().Get("per_page"); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 100 {
-			perPage = p
+		if p, err := strconv.Atoi(v); err == nil {
+			perPage = domain.ClampPerPage(p)
 		}
 	}
 	return
@@ -660,6 +665,9 @@ func paginatedResponse(data any, total, page, perPage int) map[string]any {
 	// Ensure nil slices serialize as [] not null
 	if data == nil || reflect.ValueOf(data).IsNil() {
 		data = []any{}
+	}
+	if perPage < 1 {
+		perPage = domain.DefaultPerPage
 	}
 	totalPages := total / perPage
 	if total%perPage > 0 {
@@ -672,4 +680,21 @@ func paginatedResponse(data any, total, page, perPage int) map[string]any {
 		"per_page":    perPage,
 		"total_pages": totalPages,
 	}
+}
+
+// fullListResponse wraps a list that is returned whole (not paged) in the
+// same envelope as paginatedResponse, so every list endpoint carries total and
+// total_pages and a client can treat them all alike.
+func fullListResponse(data any) map[string]any {
+	n := 0
+	if data != nil {
+		if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && !v.IsNil() {
+			n = v.Len()
+		}
+	}
+	perPage := n
+	if perPage < 1 {
+		perPage = domain.DefaultPerPage
+	}
+	return paginatedResponse(data, n, 1, perPage)
 }

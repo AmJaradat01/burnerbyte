@@ -57,9 +57,7 @@ func (s *WebhookService) List(ctx context.Context, teamID uuid.UUID, page, perPa
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	webhooks, total, err := s.webhookRepo.ListByTeam(ctx, teamID, page, perPage)
 	if err != nil {
 		return nil, 0, err
@@ -139,9 +137,7 @@ func (s *WebhookService) ListDeliveryLogs(ctx context.Context, teamID, webhookID
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.webhookRepo.ListDeliveryLogs(ctx, webhookID, page, perPage)
 }
 

@@ -378,9 +378,7 @@ func (s *TeamService) ListByOrg(ctx context.Context, orgID uuid.UUID, opts postg
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 	// Default to non-archived when not specified
 	if opts.IsArchived == nil {
 		f := false
@@ -393,9 +391,7 @@ func (s *TeamService) ListByUserMembership(ctx context.Context, orgID, userID uu
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 	if opts.IsArchived == nil {
 		f := false
 		opts.IsArchived = &f

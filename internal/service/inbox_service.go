@@ -310,9 +310,7 @@ func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID 
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.inboxRepo.ListByTeamWithStatus(ctx, teamID, userID, status, page, perPage)
 }
 
@@ -436,9 +434,7 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	// An API key only sees the inboxes on its own team's domains.
 	if teamID, isKey := auth.APIKeyTeam(ctx); isKey {
 		return s.inboxRepo.ListByUserInTeamWithStatus(ctx, userID, teamID, status, search, page, perPage)

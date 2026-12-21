@@ -109,9 +109,7 @@ func (r *TeamRepo) ListByOrg(ctx context.Context, orgID uuid.UUID, opts ListTeam
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 
 	// Build WHERE clause
 	where := "WHERE t.org_id = $1"
@@ -173,9 +171,7 @@ func (r *TeamRepo) ListByUserMembership(ctx context.Context, orgID, userID uuid.
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 
 	// Build WHERE clause with membership join
 	where := "WHERE t.org_id = $1 AND tm.user_id = $2"
@@ -297,9 +293,7 @@ func (r *TeamRepo) ListMembersFiltered(ctx context.Context, teamID uuid.UUID, op
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 
 	where := "WHERE tm.team_id = $1"
 	args := []any{teamID}

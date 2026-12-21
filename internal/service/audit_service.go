@@ -26,9 +26,7 @@ func (s *AuditService) List(ctx context.Context, orgID uuid.UUID, filter domain.
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.repo.List(ctx, orgID, filter, page, perPage)
 }
 
@@ -42,8 +40,6 @@ func (s *AuditService) ListPlatform(ctx context.Context, filter domain.AuditFilt
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.repo.ListPlatform(ctx, filter, page, perPage)
 }

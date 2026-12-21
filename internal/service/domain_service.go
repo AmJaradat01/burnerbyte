@@ -250,9 +250,7 @@ func (s *DomainService) ListByOrg(ctx context.Context, orgID uuid.UUID, filter d
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 
 	domains, total, err := s.domainRepo.ListByOrgFiltered(ctx, orgID, filter, page, perPage)
 	if err != nil {

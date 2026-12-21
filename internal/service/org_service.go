@@ -167,9 +167,7 @@ func (s *OrgService) ListUserOrgs(ctx context.Context, userID uuid.UUID, page, p
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.orgRepo.ListByUser(ctx, userID, page, perPage)
 }
 
@@ -371,9 +369,7 @@ func (s *OrgService) ListMembers(ctx context.Context, orgID uuid.UUID, page, per
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.orgRepo.ListMembers(ctx, orgID, page, perPage)
 }
 

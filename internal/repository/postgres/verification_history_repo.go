@@ -36,9 +36,7 @@ func (r *VerificationHistoryRepo) ListByDomain(ctx context.Context, domainID uui
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	offset := (page - 1) * perPage
 
 	rows, err := r.db.Query(ctx,

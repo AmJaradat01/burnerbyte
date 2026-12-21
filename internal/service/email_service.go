@@ -77,9 +77,7 @@ func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUI
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.emailRepo.ListByInbox(ctx, inboxID, page, perPage)
 }
 
@@ -90,9 +88,7 @@ func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, qu
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.emailRepo.Search(ctx, inboxID, query, page, perPage)
 }
 
