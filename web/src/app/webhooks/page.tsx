@@ -6,7 +6,10 @@ import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
 import { timeAgo } from "@/lib/time";
 import { useOrgStore } from "@/stores/org-store";
-import { useAuthStore } from "@/stores/auth-store";
+import { usePermissions } from "@/hooks/use-permissions";
+import { pickTeam, teamsWith } from "@/lib/permissions";
+import { clampPage } from "@/lib/pagination";
+import { TeamSwitcher } from "@/components/layout/team-switcher";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,7 +28,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight,
   Clock, Code2, Copy, Inbox, Link2, Mail, Pencil,
-  Plus, Trash2, Webhook as WebhookIcon, XCircle,
+  Plus, Power, ShieldCheck, Trash2, Webhook as WebhookIcon, XCircle,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Webhook, PaginatedResponse } from "@/types";
@@ -75,30 +78,48 @@ function isValidWebhookUrl(url: string): boolean {
 }
 
 export default function WebhooksPage() {
-  const { currentOrg, currentTeam, hasPermission } = useOrgStore();
-  const { user } = useAuthStore();
+  const { currentOrg, currentTeam, teams } = useOrgStore();
+  const perms = usePermissions();
   const qc = useQueryClient();
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ teamId: string | null; page: number }>({ teamId: null, page: 1 });
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
+  // Team leads reach this page through their team role; org admins through
+  // the org-level fallback. Only teams the user may view are offered.
+  const allowedTeams = teamsWith(perms.ctx, teams, "team.webhooks.view");
+  const team = pickTeam(allowedTeams, currentTeam);
+  const canManage = perms.canTeam(team?.id, "team.webhooks.manage");
+  // Paging restarts when the team changes.
+  const page = pageState.teamId === (team?.id ?? null) ? pageState.page : 1;
+  const setPage = (p: number) => setPageState({ teamId: team?.id ?? null, page: p });
+
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["webhooks", currentTeam?.id, page],
-    queryFn: () => api.get<PaginatedResponse<Webhook>>(`/orgs/${currentOrg!.id}/teams/${currentTeam!.id}/webhooks`, { page: String(page), per_page: "20" }),
-    enabled: !!currentOrg && !!currentTeam,
+    queryKey: ["webhooks", team?.id, page],
+    queryFn: () => api.get<PaginatedResponse<Webhook>>(`/orgs/${currentOrg!.id}/teams/${team!.id}/webhooks`, { page: String(page), per_page: "20" }),
+    enabled: !!currentOrg && !!team,
   });
+
+  // A delete can empty the last page: step back to the new last page.
+  const lastPage = data?.total_pages;
+  if (data && lastPage !== undefined && page > 1 && clampPage(page, lastPage) !== page) {
+    setPage(clampPage(page, lastPage));
+  }
 
   const toggle = useMutation({
     mutationFn: ({ id, active }: { id: string; active: boolean }) =>
-      api.patch(`/orgs/${currentOrg!.id}/teams/${currentTeam!.id}/webhooks/${id}`, { active }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["webhooks"] }),
+      api.patch(`/orgs/${currentOrg!.id}/teams/${team!.id}/webhooks/${id}`, { active }),
+    onSuccess: (_res, { active }) => {
+      qc.invalidateQueries({ queryKey: ["webhooks"] });
+      toast.success(active ? "Webhook enabled" : "Webhook disabled");
+    },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api.del(`/orgs/${currentOrg!.id}/teams/${currentTeam!.id}/webhooks/${id}`),
+    mutationFn: (id: string) => api.del(`/orgs/${currentOrg!.id}/teams/${team!.id}/webhooks/${id}`),
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: ["webhooks"] });
-      const key = ["webhooks", currentTeam?.id, page];
+      const key = ["webhooks", team?.id, page];
       const prev = qc.getQueryData(key);
       qc.setQueryData(key, (old: PaginatedResponse<Webhook> | undefined) =>
         old ? { ...old, data: old.data.filter((w) => w.id !== id) } : old
@@ -113,14 +134,14 @@ export default function WebhooksPage() {
     onSuccess: () => toast.success("Webhook deleted"),
   });
 
-  if (!currentTeam) return <NoTeamState resource="Webhooks" />;
-
-  const isAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
-  if (!isAdmin) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (!currentOrg || teams.length === 0) return <NoTeamState resource="Webhooks" />;
+  if (!perms.loaded) return <WebhookListSkeleton />;
+  if (!team) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
 
   const total = data?.total ?? data?.data?.length ?? 0;
   const activeCount = (data?.data ?? []).filter((w) => w.active).length;
-  const failingCount = (data?.data ?? []).filter((w) => w.failure_count > 0).length;
+  const failingCount = (data?.data ?? []).filter((w) => w.active && w.failure_count > 0).length;
+  const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason).length;
 
   return (
     <div className="space-y-6">
@@ -134,19 +155,24 @@ export default function WebhooksPage() {
             <h1 className="text-headline">Webhooks</h1>
             <p className="text-sm text-muted-foreground tabular-nums">
               {total > 0
-                ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""} · ${currentTeam.name}`
-                : `HTTP callbacks for events in ${currentTeam.name}.`}
+                ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""}${autoDisabledCount > 0 ? `, ${autoDisabledCount} auto-disabled` : ""} · ${team.name}`
+                : `HTTP callbacks for events in ${team.name}.`}
             </p>
           </div>
         </div>
-        <CreateWebhookDialog orgId={currentOrg!.id} teamId={currentTeam.id} />
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          <TeamSwitcher teams={allowedTeams} value={team} />
+          {canManage && <CreateWebhookDialog orgId={currentOrg.id} teamId={team.id} />}
+        </div>
       </header>
+
+      <SignatureHelp />
 
       {isError ? <ErrorState message="Failed to load webhooks" onRetry={() => refetch()} /> :
       isLoading ? <WebhookListSkeleton /> : (
       <>
         {(!data?.data || data.data.length === 0) ? (
-          <EmptyState icon={WebhookIcon} title="No webhooks" description="Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." />
+          <EmptyState icon={WebhookIcon} title="No webhooks" description={canManage ? "Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." : "This team has no webhooks yet. A team lead or org admin can add one."} />
         ) : (
           <div className="space-y-3">
             {/* Desktop: table */}
@@ -170,8 +196,9 @@ export default function WebhooksPage() {
                       onToggleExpand={() => setExpandedId(expandedId === w.id ? null : w.id)}
                       onToggleActive={(active) => toggle.mutate({ id: w.id, active })}
                       onDelete={() => remove.mutate(w.id)}
-                      orgId={currentOrg!.id}
-                      teamId={currentTeam.id}
+                      orgId={currentOrg.id}
+                      teamId={team.id}
+                      canManage={canManage}
                     />
                   ))}
                 </TableBody>
@@ -188,8 +215,9 @@ export default function WebhooksPage() {
                   onToggleExpand={() => setExpandedId(expandedId === w.id ? null : w.id)}
                   onToggleActive={(active) => toggle.mutate({ id: w.id, active })}
                   onDelete={() => remove.mutate(w.id)}
-                  orgId={currentOrg!.id}
-                  teamId={currentTeam.id}
+                  orgId={currentOrg.id}
+                  teamId={team.id}
+                  canManage={canManage}
                 />
               ))}
             </div>
@@ -206,6 +234,13 @@ export default function WebhooksPage() {
 /* ── Status badge ── */
 
 function WebhookStatusBadge({ webhook: w }: { webhook: Webhook }) {
+  if (!w.active && w.disabled_reason) {
+    return (
+      <Badge variant="destructive" className="gap-1 text-[10px]" title={w.disabled_reason}>
+        <Power className="h-2.5 w-2.5" /> Auto-disabled
+      </Badge>
+    );
+  }
   if (!w.active) return <Badge variant="secondary" className="text-[10px]">Disabled</Badge>;
   if (w.failure_count > 0) {
     return (
@@ -224,6 +259,110 @@ function WebhookStatusBadge({ webhook: w }: { webhook: Webhook }) {
   return <Badge variant="outline" className="text-[10px]">No deliveries</Badge>;
 }
 
+/* ── Active toggle ── */
+
+/**
+ * Turning a webhook on is confirmed when the dispatcher switched it off: the
+ * endpoint was failing, and re-enabling resets its failure budget.
+ */
+function ActiveToggle({ webhook: w, onToggleActive }: { webhook: Webhook; onToggleActive: (v: boolean) => void }) {
+  if (!w.active && w.disabled_reason) {
+    return (
+      <ReEnableButton webhook={w} onConfirm={() => onToggleActive(true)} compact />
+    );
+  }
+  return <Switch checked={w.active} onCheckedChange={onToggleActive} aria-label={w.active ? "Disable" : "Enable"} size="sm" />;
+}
+
+function ReEnableButton({ webhook: w, onConfirm, compact = false }: { webhook: Webhook; onConfirm: () => void; compact?: boolean }) {
+  return (
+    <ConfirmDialog
+      trigger={
+        <Button variant="outline" size="sm" className={cn("gap-1", compact ? "h-7 px-2 text-xs" : "h-8")}>
+          <Power className="h-3.5 w-3.5" /> Re-enable
+        </Button>
+      }
+      title="Re-enable webhook?"
+      description={`${w.url} was disabled automatically after repeated failed deliveries. Re-enabling resets its failure count and starts delivering events again; make sure the endpoint is fixed first.`}
+      onConfirm={onConfirm}
+      variant="default"
+    />
+  );
+}
+
+/** Why the dispatcher disabled this webhook, with a way to turn it back on. */
+function AutoDisabledNotice({ webhook: w, canManage, onReEnable }: { webhook: Webhook; canManage: boolean; onReEnable: () => void }) {
+  if (w.active || !w.disabled_reason) return null;
+  return (
+    <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-sm flex items-start gap-2" role="status">
+      <Power className="h-4 w-4 mt-0.5 shrink-0 text-destructive" aria-hidden="true" />
+      <div className="flex-1 min-w-0 space-y-0.5">
+        <p className="font-medium text-destructive">
+          Disabled automatically{w.disabled_at ? ` ${timeAgo(w.disabled_at)}` : ""}
+        </p>
+        <p className="text-xs text-muted-foreground break-words">{w.disabled_reason}</p>
+        {typeof w.consecutive_failures === "number" && w.consecutive_failures > 0 && (
+          <p className="text-xs text-muted-foreground tabular-nums">{w.consecutive_failures} consecutive failed deliveries</p>
+        )}
+      </div>
+      {canManage && <ReEnableButton webhook={w} onConfirm={onReEnable} />}
+    </div>
+  );
+}
+
+/* ── Signature verification help ── */
+
+const VERIFY_SNIPPET = `import hmac, hashlib, time
+
+def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> bool:
+    if abs(time.time() - int(ts)) > tolerance or not header.startswith("v1="):
+        return False
+    want = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, header[3:])`;
+
+function SignatureHelp() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-xl border">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="w-full flex items-center gap-2 px-4 py-3 text-sm font-medium text-left hover:bg-muted/40 transition-colors duration-150 rounded-xl"
+      >
+        <ShieldCheck className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        Verifying deliveries
+        <span className="text-xs font-normal text-muted-foreground hidden sm:inline">· X-BurnerByte-Signature-V1 with X-BurnerByte-Timestamp</span>
+        {open ? <ChevronDown className="h-4 w-4 ml-auto" /> : <ChevronRight className="h-4 w-4 ml-auto" />}
+      </button>
+      {open && (
+        <div className="px-4 pb-4 space-y-3 text-sm animate-in fade-in duration-150">
+          <p className="text-muted-foreground">Each delivery is a JSON <span className="font-mono">POST</span> with these headers:</p>
+          <dl className="grid gap-1.5 text-xs">
+            {[
+              ["X-BurnerByte-Event", "Event name, e.g. email.received"],
+              ["X-BurnerByte-Delivery-ID", "Same on every retry of one delivery; use it to de-duplicate"],
+              ["X-BurnerByte-Timestamp", "Unix seconds at which this attempt was signed"],
+              ["X-BurnerByte-Signature-V1", "v1= followed by hex HMAC-SHA256 of timestamp + \".\" + raw body, keyed with the webhook secret"],
+              ["X-BurnerByte-Signature", "Legacy: HMAC of the body only. It does not cover the timestamp, so it cannot stop replays; migrate to V1"],
+            ].map(([h, d]) => (
+              <div key={h} className="flex flex-col sm:flex-row sm:gap-3">
+                <dt className="font-mono shrink-0 sm:w-56">{h}</dt>
+                <dd className="text-muted-foreground">{d}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="text-muted-foreground">
+            To verify, recompute <span className="font-mono">HMAC-SHA256(secret, timestamp + &quot;.&quot; + raw_body)</span>, compare it in constant time with the hex after <span className="font-mono">v1=</span>, and reject requests whose timestamp is more than a few minutes from your clock. Use the raw request bytes, not re-serialised JSON.
+          </p>
+          <pre className="rounded-md bg-muted p-3 text-[11px] font-mono overflow-x-auto">{VERIFY_SNIPPET}</pre>
+          <p className="text-xs text-muted-foreground">Any 2xx counts as success; redirects are not followed. After repeated failed deliveries a webhook is disabled automatically and the reason is shown here.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ── Desktop table row ── */
 
 interface WebhookStats {
@@ -235,8 +374,8 @@ interface WebhookStats {
   last_delivery_at?: string;
 }
 
-function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive, onDelete, orgId, teamId }: {
-  webhook: Webhook; expanded: boolean; onToggleExpand: () => void; onToggleActive: (v: boolean) => void; onDelete: () => void; orgId: string; teamId: string;
+function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive, onDelete, orgId, teamId, canManage }: {
+  webhook: Webhook; expanded: boolean; onToggleExpand: () => void; onToggleActive: (v: boolean) => void; onDelete: () => void; orgId: string; teamId: string; canManage: boolean;
 }) {
   const { data: stats } = useQuery({
     queryKey: ["webhook-stats", w.id],
@@ -299,8 +438,8 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
 
         {/* Actions */}
         <TableCell>
-          <div className="flex items-center justify-end gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-            <Switch checked={w.active} onCheckedChange={onToggleActive} aria-label={w.active ? "Disable" : "Enable"} size="sm" />
+          <div className="flex items-center justify-end gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+            {canManage && <ActiveToggle webhook={w} onToggleActive={onToggleActive} />}
             <button
               onClick={onToggleExpand}
               className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-muted transition-colors duration-150"
@@ -309,13 +448,15 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
             >
               {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
-            <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />
-            <ConfirmDialog
-              trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
-              title="Delete webhook?"
-              description={`${w.url} will stop receiving events.`}
-              onConfirm={onDelete}
-            />
+            {canManage && <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />}
+            {canManage && (
+              <ConfirmDialog
+                trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
+                title="Delete webhook?"
+                description={`${w.url} will stop receiving events.`}
+                onConfirm={onDelete}
+              />
+            )}
           </div>
         </TableCell>
       </TableRow>
@@ -324,6 +465,7 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
         <TableRow>
           <TableCell colSpan={5} className="p-0 border-t-0">
             <div className="px-4 py-3 bg-muted/20 animate-in fade-in slide-in-from-top-1 duration-150 space-y-3">
+              <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
               {/* Stats summary */}
               {stats && stats.total_deliveries > 0 && (
                 <div className="flex items-center gap-4 text-xs text-muted-foreground pb-2 border-b">
@@ -348,8 +490,8 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
 
 /* ── Mobile stacked row ── */
 
-function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive, onDelete, orgId, teamId }: {
-  webhook: Webhook; expanded: boolean; onToggleExpand: () => void; onToggleActive: (v: boolean) => void; onDelete: () => void; orgId: string; teamId: string;
+function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive, onDelete, orgId, teamId, canManage }: {
+  webhook: Webhook; expanded: boolean; onToggleExpand: () => void; onToggleActive: (v: boolean) => void; onDelete: () => void; orgId: string; teamId: string; canManage: boolean;
 }) {
   return (
     <div className={cn("px-4 py-3 space-y-2", !w.active && "opacity-60")}>
@@ -385,8 +527,10 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
       </div>
 
       {/* Actions */}
+      <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
+
       <div className="flex items-center gap-1.5 pt-1 border-t">
-        <Switch checked={w.active} onCheckedChange={onToggleActive} aria-label={w.active ? "Disable" : "Enable"} size="sm" />
+        {canManage && <ActiveToggle webhook={w} onToggleActive={onToggleActive} />}
         <button
           onClick={onToggleExpand}
           className="h-7 px-2 flex items-center gap-1 rounded-md text-xs text-muted-foreground hover:text-foreground hover:bg-muted transition-colors duration-150"
@@ -395,15 +539,17 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
           {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           Logs
         </button>
-        <div className="ml-auto flex items-center gap-1">
-          <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />
-          <ConfirmDialog
-            trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
-            title="Delete webhook?"
-            description={`${w.url} will stop receiving events.`}
-            onConfirm={onDelete}
-          />
-        </div>
+        {canManage && (
+          <div className="ml-auto flex items-center gap-1">
+            <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />
+            <ConfirmDialog
+              trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
+              title="Delete webhook?"
+              description={`${w.url} will stop receiving events.`}
+              onConfirm={onDelete}
+            />
+          </div>
+        )}
       </div>
 
       {/* Expanded delivery logs */}
@@ -566,7 +712,7 @@ function UrlInput({ url, onChange }: { url: string; onChange: (v: string) => voi
           URL must use https:// (required for signature verification)
         </p>
       )}
-      <p className="text-[11px] text-muted-foreground">Payloads are signed with HMAC-SHA256. Localhost and private IPs are blocked.</p>
+      <p className="text-[11px] text-muted-foreground">Payloads are signed with HMAC-SHA256 over the timestamp and body (X-BurnerByte-Signature-V1). Localhost and private IPs are blocked.</p>
     </div>
   );
 }
@@ -650,7 +796,7 @@ function CreateWebhookDialog({ orgId, teamId }: { orgId: string; teamId: string 
               {secret}
               <Copy className="inline-block ml-2 h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity duration-150" />
             </button>
-            <p className="text-xs text-muted-foreground">Use this secret to verify webhook signatures via the <span className="font-mono">X-BurnerByte-Signature</span> header.</p>
+            <p className="text-xs text-muted-foreground">Use this secret to verify the <span className="font-mono">X-BurnerByte-Signature-V1</span> header: HMAC-SHA256 of <span className="font-mono">X-BurnerByte-Timestamp + &quot;.&quot; + body</span>. Reject stale timestamps to block replays.</p>
             <Button onClick={close} className="w-full">Done</Button>
           </div>
         ) : (
@@ -721,7 +867,7 @@ function EditWebhookDialog({ orgId, teamId, webhook }: { orgId: string; teamId: 
              webhook.last_status && webhook.last_status >= 200 && webhook.last_status < 300 ? <CheckCircle2 className="h-4 w-4" /> :
              <Link2 className="h-4 w-4" />}
             <span className="font-medium">
-              {!webhook.active ? "Disabled" :
+              {!webhook.active ? (webhook.disabled_reason ? `Auto-disabled: ${webhook.disabled_reason}` : "Disabled") :
                webhook.failure_count > 0 ? `Failing (${webhook.failure_count} consecutive)` :
                webhook.last_status && webhook.last_status >= 200 && webhook.last_status < 300 ? "Healthy" :
                "No deliveries yet"}
