@@ -1227,29 +1227,6 @@ func (s *AuthService) DeleteUser(ctx context.Context, userID uuid.UUID) error {
 	return s.userRepo.Delete(ctx, userID)
 }
 
-func (s *AuthService) AdminUpdateUser(ctx context.Context, userID uuid.UUID, displayName *string, isSystemAdmin, emailVerified *bool, maxSessions *int) (*domain.User, error) {
-	user, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	if displayName != nil {
-		user.DisplayName = *displayName
-	}
-	if isSystemAdmin != nil {
-		user.IsSystemAdmin = *isSystemAdmin
-	}
-	if emailVerified != nil {
-		user.EmailVerified = *emailVerified
-	}
-	if maxSessions != nil {
-		user.MaxSessions = maxSessions
-	}
-	if err := s.userRepo.Update(ctx, user); err != nil {
-		return nil, err
-	}
-	return user, nil
-}
-
 // resolveSessionLimit returns the effective max sessions for a user.
 // Uses the per-user override if set, otherwise falls back to the platform default.
 func (s *AuthService) resolveSessionLimit(user *domain.User) int {

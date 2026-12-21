@@ -393,7 +393,12 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// absent field. With *string both decoded to nil and the lock could
 		// never be cleared.
 		AuthMethodLock json.RawMessage `json:"auth_method_lock,omitempty"`
-		MaxSessions    *int            `json:"max_sessions,omitempty"`
+		// The same for the optional overrides below: absent leaves the value
+		// alone, null clears it (back to the platform default).
+		MaxSessions json.RawMessage `json:"max_sessions,omitempty"`
+		Timezone    json.RawMessage `json:"timezone,omitempty"`
+		DateFormat  json.RawMessage `json:"date_format,omitempty"`
+		TimeFormat  json.RawMessage `json:"time_format,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -404,15 +409,33 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "cannot remove your own system admin status")
 		return
 	}
-	if input.DisplayName != nil {
-		if err := auth.ValidateDisplayName(*input.DisplayName); err != nil {
+	update := service.AdminUserUpdate{
+		DisplayName:   input.DisplayName,
+		IsSystemAdmin: input.IsSystemAdmin,
+		EmailVerified: input.EmailVerified,
+	}
+	if update.MaxSessions, err = parseNullableInt(input.MaxSessions, "max_sessions"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, f := range []struct {
+		raw  json.RawMessage
+		name string
+		dst  *service.Nullable[string]
+	}{
+		{input.Timezone, "timezone", &update.Timezone},
+		{input.DateFormat, "date_format", &update.DateFormat},
+		{input.TimeFormat, "time_format", &update.TimeFormat},
+	} {
+		if *f.dst, err = parseNullableString(f.raw, f.name); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
-	// Validate max_sessions when provided
-	if input.MaxSessions != nil && (*input.MaxSessions < 1 || *input.MaxSessions > 100) {
-		writeError(w, http.StatusBadRequest, "max_sessions must be between 1 and 100")
+	// Validate everything before the auth-method lock is applied, so a bad
+	// field cannot leave the lock changed behind a 400.
+	if err := update.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	lockSet, lock, err := parseAuthMethodLock(input.AuthMethodLock)
@@ -438,7 +461,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, input.DisplayName, input.IsSystemAdmin, input.EmailVerified, input.MaxSessions)
+	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, update)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update user")
 		return
@@ -448,13 +471,57 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if lockSet {
 		lockMeta = authMethodLockLabel(lock)
 	}
-	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": lockMeta, "max_sessions": input.MaxSessions}
+	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": lockMeta}
 	if beforeUser != nil {
-		meta["before"] = map[string]any{"display_name": beforeUser.DisplayName, "is_system_admin": beforeUser.IsSystemAdmin, "email_verified": beforeUser.EmailVerified, "max_sessions": beforeUser.MaxSessions}
-		meta["after"] = map[string]any{"display_name": user.DisplayName, "is_system_admin": user.IsSystemAdmin, "email_verified": user.EmailVerified, "max_sessions": user.MaxSessions}
+		meta["before"] = adminUserAuditView(beforeUser)
+		meta["after"] = adminUserAuditView(user)
 	}
 	auditRecordEnhanced(r, uuid.Nil, "admin.user_updated", "user", userID, user.Email, meta)
 	writeJSON(w, http.StatusOK, user)
+}
+
+// adminUserAuditView is the before/after snapshot recorded for an admin user
+// edit.
+func adminUserAuditView(u *domain.User) map[string]any {
+	return map[string]any{
+		"display_name": u.DisplayName, "is_system_admin": u.IsSystemAdmin, "email_verified": u.EmailVerified,
+		"max_sessions": u.MaxSessions, "timezone": u.Timezone, "date_format": u.DateFormat, "time_format": u.TimeFormat,
+	}
+}
+
+// parseNullableInt decodes an optional integer PATCH field: absent means no
+// change, null clears the value.
+func parseNullableInt(raw json.RawMessage, field string) (service.Nullable[int], error) {
+	if len(raw) == 0 {
+		return service.Nullable[int]{}, nil
+	}
+	if string(raw) == "null" {
+		return service.Nullable[int]{Set: true}, nil
+	}
+	var v int
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return service.Nullable[int]{}, fmt.Errorf("%s must be an integer or null", field)
+	}
+	return service.Nullable[int]{Set: true, Value: &v}, nil
+}
+
+// parseNullableString decodes an optional string PATCH field: absent means no
+// change, null or "" clears the value.
+func parseNullableString(raw json.RawMessage, field string) (service.Nullable[string], error) {
+	if len(raw) == 0 {
+		return service.Nullable[string]{}, nil
+	}
+	if string(raw) == "null" {
+		return service.Nullable[string]{Set: true}, nil
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return service.Nullable[string]{}, fmt.Errorf("%s must be a string or null", field)
+	}
+	if v = strings.TrimSpace(v); v == "" {
+		return service.Nullable[string]{Set: true}, nil
+	}
+	return service.Nullable[string]{Set: true, Value: &v}, nil
 }
 
 // parseAuthMethodLock decodes the auth_method_lock field of an admin user
