@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/google/uuid"
 )
 
 // The General tab used to echo the whole settings object back. Once a system
@@ -111,11 +112,13 @@ func TestIntegration_UpdateOrg_NameAndLogo(t *testing.T) {
 	if _, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{LogoURL: strp("http://cdn.example.com/a.png")}); err == nil {
 		t.Fatal("http logo accepted")
 	}
-	got, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{Name: strp("  Acme Corp "), LogoURL: strp("https://cdn.example.com/a.png")})
+	// Org names are unique, so the name must not collide with earlier runs.
+	name := "Acme Corp " + uuid.NewString()[:8]
+	got, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{Name: strp("  " + name + " "), LogoURL: strp("https://cdn.example.com/a.png")})
 	if err != nil {
 		t.Fatalf("valid update: %v", err)
 	}
-	if got.Name != "Acme Corp" || got.LogoURL == nil || *got.LogoURL != "https://cdn.example.com/a.png" {
+	if got.Name != name || got.LogoURL == nil || *got.LogoURL != "https://cdn.example.com/a.png" {
 		t.Fatalf("unexpected org: %+v", got)
 	}
 	// An empty logo removes it.
