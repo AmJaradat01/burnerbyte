@@ -37,7 +37,8 @@
     "analytics": "Analytics",
     "settings": "Settings",
     "system": "System",
-    "admin": "Admin"
+    "admin": "Admin",
+    "organizations": "Organizations"
   },
   "home": {
     "goodMorning": "Good morning",

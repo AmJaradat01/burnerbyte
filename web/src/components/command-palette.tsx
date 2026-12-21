@@ -5,25 +5,19 @@ import { useRouter } from "next/navigation";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/auth-store";
+import { useManageNav } from "@/hooks/use-manage-nav";
+import { MANAGE_NAV } from "@/components/layout/nav-items";
+import type { NavHref } from "@/lib/permissions";
 import {
   Home,
-  LayoutDashboard,
   Inbox,
-  Globe,
-  Users,
-  Webhook,
-  KeyRound,
-  ClipboardList,
-  BarChart3,
-  Settings,
   User,
   Monitor,
-  ShieldCheck,
   Plus,
   LogOut,
 } from "lucide-react";
 
-interface CommandItem {
+export interface CommandItem {
   label: string;
   icon: ElementType;
   group: "Navigation" | "Actions";
@@ -31,24 +25,27 @@ interface CommandItem {
   action?: string;
 }
 
-const navigationItems: CommandItem[] = [
-  { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard, group: "Navigation" },
+/** Pages every signed-in user can open. */
+const personalItems: CommandItem[] = [
+  { label: "Home", path: "/", icon: Home, group: "Navigation" },
   { label: "Inboxes", path: "/inboxes", icon: Inbox, group: "Navigation" },
-  { label: "Domains", path: "/domains", icon: Globe, group: "Navigation" },
-  { label: "Teams", path: "/teams", icon: Users, group: "Navigation" },
-  { label: "Webhooks", path: "/webhooks", icon: Webhook, group: "Navigation" },
-  { label: "API Keys", path: "/api-keys", icon: KeyRound, group: "Navigation" },
-  { label: "Audit Log", path: "/audit", icon: ClipboardList, group: "Navigation" },
-  { label: "Analytics", path: "/analytics", icon: BarChart3, group: "Navigation" },
-  { label: "Settings", path: "/settings", icon: Settings, group: "Navigation" },
   { label: "Profile", path: "/profile", icon: User, group: "Navigation" },
   { label: "Profile Sessions", path: "/profile/sessions", icon: Monitor, group: "Navigation" },
-  { label: "Home", path: "/", icon: Home, group: "Navigation" },
 ];
 
-const adminNavigationItems: CommandItem[] = [
-  { label: "Admin", path: "/admin", icon: ShieldCheck, group: "Navigation" },
-];
+/**
+ * The palette lists exactly the management pages the navigation shows, so it
+ * never offers a page the user would only be turned away from.
+ */
+export function buildPaletteItems(manageHrefs: readonly NavHref[]): CommandItem[] {
+  const manage: CommandItem[] = manageHrefs.map((href) => ({
+    label: MANAGE_NAV[href].label,
+    path: href,
+    icon: MANAGE_NAV[href].icon,
+    group: "Navigation",
+  }));
+  return [...manage, ...personalItems, ...actionItems];
+}
 
 const actionItems: CommandItem[] = [
   { label: "Create Inbox", path: "/inboxes", icon: Plus, group: "Actions", action: "create-inbox" },
@@ -75,7 +72,7 @@ export function CommandPalette() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recents, setRecents] = useState<string[]>(readRecents);
   const router = useRouter();
-  const user = useAuthStore((s) => s.user);
+  const manageHrefs = useManageNav();
   const logout = useAuthStore((s) => s.logout);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -90,11 +87,7 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  const allNavItems = user?.is_system_admin
-    ? [...navigationItems, ...adminNavigationItems]
-    : navigationItems;
-
-  const allItems = [...allNavItems, ...actionItems];
+  const allItems = buildPaletteItems(manageHrefs);
 
   const filtered = allItems.filter((item) =>
     item.label.toLowerCase().includes(query.toLowerCase())

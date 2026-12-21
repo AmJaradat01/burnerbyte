@@ -107,4 +107,28 @@ describe("AppShell routing", () => {
     expect(screen.getByTestId("sidebar")).toBeInTheDocument();
     expect(nav.replace).not.toHaveBeenCalled();
   });
+
+  it("gives an org member with permitted pages the sidebar, not just Home and Docs", async () => {
+    setPath("/teams");
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });
+    useOrgStore.setState({
+      currentOrg: { id: "o1" } as never,
+      currentRole: "member",
+      permissions: ["org.view", "org.analytics.view"],
+      teamPermissions: {},
+      roleLoaded: true,
+    });
+    renderWithClient(<AppShell><p>teams page</p></AppShell>);
+    expect(await screen.findByText("teams page")).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar")).toBeInTheDocument();
+  });
+
+  it("keeps the top navigation for a user with no management page", async () => {
+    setPath("/profile");
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });
+    useOrgStore.setState({ currentOrg: { id: "o1" } as never, currentRole: "custom", permissions: [], teamPermissions: {}, roleLoaded: true });
+    renderWithClient(<AppShell><p>profile</p></AppShell>);
+    expect(await screen.findByText("profile")).toBeInTheDocument();
+    expect(screen.getByTestId("top-nav")).toBeInTheDocument();
+  });
 });

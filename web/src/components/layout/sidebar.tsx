@@ -13,6 +13,9 @@ import { useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { docsUrl } from "@/lib/docs-url";
+import { useManageNav } from "@/hooks/use-manage-nav";
+import { MANAGE_NAV } from "./nav-items";
+import { OrgSwitcher } from "./org-switcher";
 import {
   ChevronsLeft,
   ChevronsRight,
@@ -20,14 +23,6 @@ import {
   LogOut,
   Home,
   BookOpen,
-  LayoutDashboard,
-  Globe,
-  Users,
-  Webhook,
-  KeyRound,
-  ClipboardList,
-  BarChart3,
-  Settings,
   type LucideIcon,
 } from "lucide-react";
 
@@ -90,7 +85,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
-  const { currentOrg, orgs } = useOrgStore();
+  const currentOrg = useOrgStore((s) => s.currentOrg);
+  const manageHrefs = useManageNav();
   const t = useTranslations("nav");
   const tc = useTranslations("common");
 
@@ -110,22 +106,13 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
     { href: docsUrl(), label: t("docs"), icon: BookOpen, external: true },
   ];
 
-  const manageItems = [
-    { href: "/dashboard", label: t("dashboard"), icon: LayoutDashboard },
-    { href: "/domains", label: t("domains"), icon: Globe },
-    { href: "/teams", label: t("teams"), icon: Users },
-    { href: "/webhooks", label: t("webhooks"), icon: Webhook },
-    { href: "/api-keys", label: t("apiKeys"), icon: KeyRound },
-    { href: "/audit", label: t("auditLog"), icon: ClipboardList },
-    { href: "/analytics", label: t("analytics"), icon: BarChart3 },
-    { href: "/settings", label: t("settings"), icon: Settings },
-  ];
-
-  // With an org, all manage items show. With none, a system admin still reaches
-  // the platform-level surfaces (settings → System/SSO/Roles, platform audit);
-  // everyone else has the section hidden (they are sent to onboarding).
-  const platformManageItems = manageItems.filter((i) => i.href === "/settings" || i.href === "/audit");
-  const visibleManageItems = orgs.length > 0 ? manageItems : (user?.is_system_admin ? platformManageItems : []);
+  // Built from the user's actual permissions (org role, team roles and the
+  // system-admin bypass), so every item shown is a page they can use.
+  const visibleManageItems = manageHrefs.map((href) => ({
+    href,
+    label: t(MANAGE_NAV[href].key),
+    icon: MANAGE_NAV[href].icon,
+  }));
 
   const version = versionData?.version;
   // Strip leading 'v' if present to avoid double-v display
@@ -179,19 +166,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
       {currentOrg && !collapsed && (
         <div className="mx-3 mt-3 mb-1 shrink-0">
           <div className="rounded-lg border border-sidebar-primary/15 bg-sidebar-primary/[0.04] px-3 py-2.5 transition-colors duration-150 hover:bg-sidebar-primary/[0.07]">
-            <div className="flex items-center gap-2.5">
-              {currentOrg.logo_url ? (
-                <Image src={currentOrg.logo_url} alt="" width={30} height={30} className="h-[30px] w-[30px] rounded-md object-cover ring-1 ring-border" unoptimized />
-              ) : (
-                <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-md bg-sidebar-primary/10 text-xs font-bold text-sidebar-primary">
-                  {currentOrg.name.charAt(0).toUpperCase()}
-                </div>
-              )}
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold leading-tight">{currentOrg.name}</p>
-                <p className="truncate text-[11px] text-muted-foreground leading-tight">{currentOrg.slug}</p>
-              </div>
-            </div>
+            <OrgSwitcher />
           </div>
         </div>
       )}
