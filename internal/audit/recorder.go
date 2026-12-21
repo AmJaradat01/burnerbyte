@@ -193,9 +193,21 @@ func GetCategory(action string) string {
 // an action. Audit logs outlive the data they describe (they are retained
 // long after an inbox and its mail are gone) and are visible to org admins,
 // so message content such as an email's subject stays out of them.
+//
+// Every action that describes a single message is listed, not only the one
+// that happened to carry a subject first: a handler that later adds the
+// subject (or the body, or its preview) to the metadata of another mail
+// action is still stripped here before the row is written.
 var redactedMetadataKeys = map[string][]string{
-	"email.received": {"subject"},
+	"email.received": mailContentKeys,
+	"email.deleted":  mailContentKeys,
+	"email.all_read": mailContentKeys,
 }
+
+// mailContentKeys are the metadata keys that would carry message content.
+// Envelope addresses stay: they identify the inbox and sender, which is what
+// an audit trail of mail activity needs.
+var mailContentKeys = []string{"subject", "body", "body_text", "body_html", "preview", "snippet"}
 
 // redactMetadata returns metadata without the keys redacted for action. The
 // caller's map is never modified; a copy is made only when a key is dropped.
