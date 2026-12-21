@@ -1,13 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
 import { useOrgStore } from "@/stores/org-store";
+import { usePermissions } from "@/hooks/use-permissions";
+import { OrgTargetSelect } from "@/components/admin/org-target-select";
+import { Pagination } from "@/components/pagination";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { copyToClipboard } from "@/lib/clipboard";
+import { accessLabel } from "@/lib/assignments";
 import { timeAgo } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,8 +26,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
 import { toast } from "sonner";
-import { ArrowLeft, Check, CheckCircle2, Circle, Clock, Copy, FileText, Globe, Inbox, RefreshCw } from "lucide-react";
-import type { Domain, DomainAssignment, Team } from "@/types";
+import { AlertTriangle, ArrowLeft, ArrowRightLeft, Check, CheckCircle2, Circle, Clock, Copy, FileText, Globe, History, Inbox, Loader2, RefreshCw, XCircle } from "lucide-react";
+import type { Domain, DomainVerificationRecord, PaginatedResponse } from "@/types";
 
 /* ── Copy helper ── */
 
@@ -50,9 +57,9 @@ function CopyableValue({ value, ariaLabel }: { value: string; ariaLabel?: string
 
 /* ── DNS record card ── */
 
-function DnsRecordCard({ title, icon: Icon, description, verified, records }: {
+function DnsRecordCard({ title, icon: Icon, description, verified, records, canManage }: {
   title: string; icon: typeof Globe; description: string; verified: boolean;
-  records: { label: string; value: string }[];
+  records: { label: string; value: string }[]; canManage: boolean;
 }) {
   return (
     <Card className={cn(verified ? "" : "border-dashed border-warning/30")}>
@@ -87,7 +94,11 @@ function DnsRecordCard({ title, icon: Icon, description, verified, records }: {
         {/* Step instruction for pending records */}
         {!verified && (
           <div className="rounded-lg bg-warning/5 border border-warning/15 px-3 py-2 text-xs text-warning space-y-1">
-            <p>Add the following record to your DNS provider, then click &quot;Verify DNS Records&quot; below.</p>
+            <p>
+              {canManage
+                ? <>Add the following record to your DNS provider, then click &quot;Verify DNS Records&quot; below.</>
+                : <>This record still needs to be added at the DNS provider by an organization admin.</>}
+            </p>
             <p className="text-warning/70">Some providers use <span className="font-mono">@</span> for the Host field when adding records to the root domain.</p>
           </div>
         )}
@@ -112,16 +123,18 @@ function DnsRecordCard({ title, icon: Icon, description, verified, records }: {
 export default function DomainDetailPage() {
   const { domainId } = useParams<{ domainId: string }>();
   const org = useOrgStore((s) => s.currentOrg);
-  const teams = useOrgStore((s) => s.teams);
+  const { can, isSystemAdmin, loaded } = usePermissions();
+  const canView = can("org.domains.view");
+  const canManage = can("org.domains.manage");
   const qc = useQueryClient();
 
   const { data: domain, isLoading, isError, refetch } = useQuery({
     queryKey: ["domain", org?.id, domainId],
     queryFn: () => api.get<Domain>(`/orgs/${org!.id}/domains/${domainId}`),
-    enabled: !!org,
+    enabled: !!org && canView,
   });
 
-  const needsPoll = domain && (!domain.mx_verified || !domain.txt_verified);
+  const needsPoll = canView && domain && (!domain.mx_verified || !domain.txt_verified);
   useEffect(() => {
     if (!needsPoll) return;
     const iv = setInterval(() => qc.invalidateQueries({ queryKey: ["domain", org?.id, domainId] }), 30000);
@@ -130,28 +143,20 @@ export default function DomainDetailPage() {
 
   const verify = useMutation({
     mutationFn: () => api.post(`/orgs/${org!.id}/domains/${domainId}/verify`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domain", org?.id, domainId] }); toast.success("Verification triggered"); },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["domain", org?.id, domainId] });
+      qc.invalidateQueries({ queryKey: ["domain-history", org?.id, domainId] });
+      qc.invalidateQueries({ queryKey: ["domains"] });
+      toast.success("Verification triggered");
+    },
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const teamAssignments = useQuery({
-    queryKey: ["domain-teams", org?.id, domainId],
-    queryFn: async () => {
-      const results: { team: Team; assignment: DomainAssignment }[] = [];
-      await Promise.all(teams.map(async (team) => {
-        try {
-          const res = await api.get<{ data: DomainAssignment[] }>(`/orgs/${org!.id}/teams/${team.id}/domains`, { per_page: "200" });
-          const match = res.data?.find((a) => a.domain_id === domainId);
-          if (match) results.push({ team, assignment: match });
-        } catch { /* team may not be accessible */ }
-      }));
-      return results;
-    },
-    enabled: !!org && teams.length > 0,
-  });
-
   if (!org) return <NoOrgState />;
+  if (loaded && !canView) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
   if (isError) return <ErrorState message="Failed to load domain" onRetry={() => refetch()} />;
+
+  const assignments = domain?.assignments ?? [];
 
   const allVerified = domain?.mx_verified && domain?.txt_verified;
 
@@ -201,7 +206,7 @@ export default function DomainDetailPage() {
                 )}
               </p>
             </div>
-            {!allVerified && (
+            {canManage && !allVerified && (
               <Button
                 variant="outline"
                 size="sm"
@@ -254,6 +259,7 @@ export default function DomainDetailPage() {
                   { label: "Priority", value: "10" },
                   { label: "Value", value: domain.mx_target || "mail.burnerbyte.com" },
                 ]}
+                canManage={canManage}
               />
               <DnsRecordCard
                 title="TXT Record"
@@ -265,16 +271,19 @@ export default function DomainDetailPage() {
                   { label: "Host", value: domain.domain_name },
                   { label: "Value", value: domain.verification_record || "" },
                 ]}
+                canManage={canManage}
               />
             </div>
 
             {/* Actions: only show verify button when NOT fully verified */}
-            {!allVerified && (
+            {!allVerified && (canManage || needsPoll) && (
               <div className="flex items-center gap-3 flex-wrap">
+                {canManage && (
                 <Button size="sm" onClick={() => verify.mutate()} disabled={verify.isPending} className="gap-1.5">
                   <RefreshCw className={cn("h-3.5 w-3.5", verify.isPending && "animate-spin")} aria-hidden="true" />
                   {verify.isPending ? "Checking…" : "Verify DNS Records"}
                 </Button>
+                )}
                 {needsPoll && (
                   <span className="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
                     <span className="h-1.5 w-1.5 rounded-full bg-warning" aria-hidden="true" />
@@ -291,13 +300,15 @@ export default function DomainDetailPage() {
                   <CheckCircle2 className="h-3.5 w-3.5 text-success" />
                   Last verified {timeAgo(domain.dns_last_checked_at)}
                 </span>
-                <button
-                  onClick={() => verify.mutate()}
-                  disabled={verify.isPending}
-                  className="text-xs text-muted-foreground hover:text-foreground transition-colors duration-150 underline underline-offset-2"
-                >
-                  {verify.isPending ? "Re-checking…" : "Re-check"}
-                </button>
+                {canManage && (
+                  <button
+                    onClick={() => verify.mutate()}
+                    disabled={verify.isPending}
+                    className="text-xs text-muted-foreground hover:text-foreground transition-colors duration-150 underline underline-offset-2"
+                  >
+                    {verify.isPending ? "Re-checking…" : "Re-check"}
+                  </button>
+                )}
               </div>
             )}
           </section>
@@ -309,35 +320,26 @@ export default function DomainDetailPage() {
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-title">Assigned Teams</CardTitle>
                   <span className="text-xs text-muted-foreground tabular-nums">
-                    {teamAssignments.data?.length ?? 0}
+                    {assignments.length}
                   </span>
                 </div>
               </CardHeader>
               <CardContent>
-                {teamAssignments.isLoading ? (
+                {assignments.length > 0 ? (
                   <div className="space-y-2">
-                    {[1, 2].map((i) => <Skeleton key={i} className="h-12 w-full rounded-lg" />)}
-                  </div>
-                ) : teamAssignments.data && teamAssignments.data.length > 0 ? (
-                  <div className="space-y-2">
-                    {teamAssignments.data.map(({ team, assignment }) => (
+                    {assignments.map((a) => (
                       <Link
-                        key={team.id}
-                        href="/teams"
+                        key={a.team_id}
+                        href={`/teams?team=${a.team_id}`}
                         className="flex items-center justify-between rounded-lg border px-3 py-2.5 hover:bg-accent/50 transition-colors duration-150 group"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className="h-8 w-8 rounded-md bg-primary/10 flex items-center justify-center text-xs font-bold text-primary shrink-0" aria-hidden="true">
-                            {team.name.charAt(0).toUpperCase()}
+                            {a.team_name.charAt(0).toUpperCase()}
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">{team.name}</p>
-                            <p className="text-[11px] text-muted-foreground tabular-nums">
-                              {team.member_count} {team.member_count === 1 ? "member" : "members"}
-                            </p>
-                          </div>
+                          <p className="text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">{a.team_name}</p>
                         </div>
-                        <Badge variant="outline" className="text-[10px] shrink-0">{assignment.access_level}</Badge>
+                        <Badge variant="outline" className="text-[10px] shrink-0">{accessLabel(a.access_level)}</Badge>
                       </Link>
                     ))}
                   </div>
@@ -345,7 +347,7 @@ export default function DomainDetailPage() {
                   <EmptyState
                     icon={Globe}
                     title="No teams assigned"
-                    description="Assign this domain to a team to start creating inboxes."
+                    description="Assign this domain to a team from the team's Domains tab to start creating inboxes."
                     variant="compact"
                   />
                 )}
@@ -368,8 +370,23 @@ export default function DomainDetailPage() {
               </CardContent>
             </Card>
 
-            <DomainSettingsCard domain={domain} orgId={org!.id} />
+            {canManage ? (
+              <DomainSettingsCard domain={domain} orgId={org!.id} />
+            ) : (
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-title">Settings</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <DetailRow label="Attachments" value={attachmentsLabel(domain.settings?.attachments_enabled)} />
+                </CardContent>
+              </Card>
+            )}
           </section>
+
+          {canManage && <VerificationHistoryCard orgId={org.id} domainId={domain.id} />}
+
+          {isSystemAdmin && <TransferDomainCard orgId={org.id} domain={domain} />}
         </>
       )}
     </div>
@@ -434,6 +451,163 @@ function DomainSettingsCard({ domain: d, orgId }: { domain: Domain; orgId: strin
             {saving ? "Saving…" : "Save Settings"}
           </Button>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function attachmentsLabel(v: string | undefined) {
+  if (v === "enabled") return "Enabled";
+  if (v === "disabled") return "Disabled";
+  return "Inherit from org";
+}
+
+/* ── Verification history ── */
+
+const TRIGGER_LABELS: Record<string, string> = { manual: "Manual", background: "Scheduled", auto_create: "On creation" };
+
+function ResultIcon({ ok, label }: { ok: boolean; label: string }) {
+  return ok
+    ? <CheckCircle2 className="h-4 w-4 text-success" aria-label={`${label} passed`} />
+    : <XCircle className="h-4 w-4 text-muted-foreground" aria-label={`${label} failed`} />;
+}
+
+function VerificationHistoryCard({ orgId, domainId }: { orgId: string; domainId: string }) {
+  const [page, setPage] = useState(1);
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ["domain-history", orgId, domainId, page],
+    queryFn: () => api.get<PaginatedResponse<DomainVerificationRecord>>(
+      `/orgs/${orgId}/domains/${domainId}/verification-history`,
+      { page: String(page), per_page: "10" },
+    ),
+  });
+  const rows = data?.data ?? [];
+
+  return (
+    <section className="space-y-3" aria-labelledby="dns-history-heading">
+      <div className="flex items-center gap-2">
+        <History className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        <h2 id="dns-history-heading" className="text-title">Verification history</h2>
+        {data && <span className="text-xs text-muted-foreground tabular-nums">{data.total}</span>}
+      </div>
+      {isError ? (
+        <ErrorState message="Failed to load verification history" onRetry={() => refetch()} />
+      ) : isLoading ? (
+        <div className="space-y-2">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
+      ) : rows.length === 0 ? (
+        <EmptyState icon={History} title="No checks yet" description="DNS checks appear here once the domain has been verified." variant="compact" />
+      ) : (
+        <>
+          <div className="rounded-xl border overflow-hidden">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="text-xs">Checked</TableHead>
+                  <TableHead className="text-xs">Trigger</TableHead>
+                  <TableHead className="text-xs text-center">MX</TableHead>
+                  <TableHead className="text-xs text-center">TXT</TableHead>
+                  <TableHead className="text-xs text-center">SPF</TableHead>
+                  <TableHead className="text-xs">Details</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="text-xs whitespace-nowrap" title={new Date(r.checked_at).toLocaleString()}>{timeAgo(r.checked_at)}</TableCell>
+                    <TableCell className="text-xs"><Badge variant="outline" className="text-[10px]">{TRIGGER_LABELS[r.trigger_source] ?? r.trigger_source}</Badge></TableCell>
+                    <TableCell className="text-center"><span className="inline-flex"><ResultIcon ok={r.mx_result} label="MX" /></span></TableCell>
+                    <TableCell className="text-center"><span className="inline-flex"><ResultIcon ok={r.txt_result} label="TXT" /></span></TableCell>
+                    <TableCell className="text-center"><span className="inline-flex"><ResultIcon ok={r.spf_result} label="SPF" /></span></TableCell>
+                    <TableCell className="text-xs text-muted-foreground max-w-[280px] truncate" title={r.error_details}>{r.error_details || "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={setPage} />
+        </>
+      )}
+    </section>
+  );
+}
+
+/* ── Transfer (system admin) ── */
+
+interface DomainTransferResult {
+  domain: Domain;
+  removed_assignments_count: number;
+  deactivated_inboxes_count: number;
+}
+
+function TransferDomainCard({ orgId, domain }: { orgId: string; domain: Domain }) {
+  const router = useRouter();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState("");
+  const [confirmText, setConfirmText] = useState("");
+
+  const transfer = useMutation({
+    mutationFn: () => api.post<DomainTransferResult>(`/orgs/${orgId}/domains/${domain.id}/transfer`, { target_org_id: target }),
+    onSuccess: (res) => {
+      setOpen(false);
+      const a = res?.removed_assignments_count ?? 0;
+      const i = res?.deactivated_inboxes_count ?? 0;
+      toast.success(`${domain.domain_name} transferred`, {
+        description: `${a} team ${a === 1 ? "assignment" : "assignments"} removed; ${i} ${i === 1 ? "inbox" : "inboxes"} deactivated.`,
+      });
+      qc.invalidateQueries({ queryKey: ["domains"] });
+      qc.invalidateQueries({ queryKey: ["domains-all"] });
+      qc.removeQueries({ queryKey: ["domain", orgId, domain.id] });
+      router.push("/domains");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to transfer domain"),
+  });
+
+  return (
+    <Card className="border-destructive/30">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-title">Platform administration</CardTitle>
+      </CardHeader>
+      <CardContent className="flex items-start justify-between gap-4">
+        <div className="text-sm">
+          <p className="font-medium">Transfer domain</p>
+          <p className="text-xs text-muted-foreground">Move this domain to another organization. Team assignments are removed and active inboxes are deactivated.</p>
+        </div>
+        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setTarget(""); setConfirmText(""); } }}>
+          <DialogTrigger asChild>
+            <Button variant="outline" size="sm" className="gap-1.5 shrink-0"><ArrowRightLeft className="h-3.5 w-3.5" /> Transfer</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-destructive" /> Transfer {domain.domain_name}
+              </DialogTitle>
+              <DialogDescription>
+                The domain leaves this organization. Its {domain.team_count ?? 0} team {(domain.team_count ?? 0) === 1 ? "assignment is" : "assignments are"} removed
+                and its {domain.active_inboxes ?? 0} active {(domain.active_inboxes ?? 0) === 1 ? "inbox is" : "inboxes are"} deactivated.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label>Target organization</Label>
+                <OrgTargetSelect excludeId={orgId} value={target} onChange={setTarget} enabled={open} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="transfer-domain-confirm" className="text-sm">Type <span className="font-mono font-semibold">{domain.domain_name}</span> to confirm</Label>
+                <Input id="transfer-domain-confirm" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} placeholder={domain.domain_name} />
+              </div>
+              <Button
+                variant="destructive"
+                className="w-full gap-1.5"
+                disabled={!target || confirmText !== domain.domain_name || transfer.isPending}
+                onClick={() => transfer.mutate()}
+              >
+                {transfer.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRightLeft className="h-4 w-4" />}
+                Transfer domain
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       </CardContent>
     </Card>
   );

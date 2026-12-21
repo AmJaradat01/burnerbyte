@@ -48,6 +48,24 @@ export default function TeamsPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const q = useDebounce(search.trim(), 300);
+  const orgId = currentOrg?.id;
+
+  // Deep link: /teams?team=<id> opens that team (used from the domain page).
+  useEffect(() => {
+    if (!orgId) return;
+    const id = new URLSearchParams(window.location.search).get("team");
+    if (!id) return;
+    let cancelled = false;
+    api.get<Team>(`/orgs/${orgId}/teams/${id}`)
+      .then((t) => { if (!cancelled) setSelectedTeam(t); })
+      .catch(() => { if (!cancelled) toast.error("That team does not exist or you cannot view it"); });
+    return () => { cancelled = true; };
+  }, [orgId]);
+
+  const closeTeam = useCallback(() => {
+    setSelectedTeam(null);
+    if (window.location.search.includes("team=")) window.history.replaceState(null, "", "/teams");
+  }, []);
 
   const { data: teamsData, isLoading, isError, refetch } = useQuery({
     queryKey: ["teams", currentOrg?.id, view, page, q],
@@ -65,7 +83,7 @@ export default function TeamsPage() {
     mutationFn: (teamId: string) => api.post(`/orgs/${currentOrg!.id}/teams/${teamId}/leave`),
     onSuccess: () => {
       toast.success("You left the team");
-      setSelectedTeam(null);
+      closeTeam();
       qc.invalidateQueries({ queryKey: ["teams"] });
       const { fetchTeams, fetchRole } = useOrgStore.getState();
       fetchTeams(currentOrg!.id).catch(() => {});
@@ -99,7 +117,7 @@ export default function TeamsPage() {
     return (
       <div className="space-y-6">
         <header className="flex flex-wrap items-center gap-3">
-          <Button variant="ghost" size="sm" onClick={() => setSelectedTeam(null)} className="gap-1.5" aria-label="Back to teams">
+          <Button variant="ghost" size="sm" onClick={closeTeam} className="gap-1.5" aria-label="Back to teams">
             <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Teams
           </Button>
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-bold text-muted-foreground" aria-hidden="true">
@@ -171,7 +189,7 @@ export default function TeamsPage() {
                   canDelete={perms.can("org.teams.delete")}
                   canTransfer={perms.isSystemAdmin}
                   onChanged={setSelectedTeam}
-                  onGone={() => setSelectedTeam(null)}
+                  onGone={closeTeam}
                 />
               </TabsContent>
             )}
