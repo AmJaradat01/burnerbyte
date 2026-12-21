@@ -96,3 +96,31 @@ func TestIntegration_UpdateSettings_EmptyTTLClears(t *testing.T) {
 		t.Fatalf("cleared TTLs not persisted: %+v", reloaded)
 	}
 }
+
+func TestIntegration_UpdateOrg_NameAndLogo(t *testing.T) {
+	pool := svcTestPool(t)
+	ctx := context.Background()
+	svc := newOrgSvcDB(pool)
+	org := seedOrg2(t, pool)
+
+	for _, bad := range []string{"", "   "} {
+		if _, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{Name: strp(bad)}); err == nil {
+			t.Fatalf("empty name %q accepted", bad)
+		}
+	}
+	if _, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{LogoURL: strp("http://cdn.example.com/a.png")}); err == nil {
+		t.Fatal("http logo accepted")
+	}
+	got, err := svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{Name: strp("  Acme Corp "), LogoURL: strp("https://cdn.example.com/a.png")})
+	if err != nil {
+		t.Fatalf("valid update: %v", err)
+	}
+	if got.Name != "Acme Corp" || got.LogoURL == nil || *got.LogoURL != "https://cdn.example.com/a.png" {
+		t.Fatalf("unexpected org: %+v", got)
+	}
+	// An empty logo removes it.
+	got, err = svc.UpdateOrg(ctx, org, domain.UpdateOrgInput{LogoURL: strp("")})
+	if err != nil || got.LogoURL == nil || *got.LogoURL != "" {
+		t.Fatalf("clear logo: %v %+v", err, got)
+	}
+}

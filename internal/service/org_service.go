@@ -178,8 +178,15 @@ func (s *OrgService) UpdateOrg(ctx context.Context, orgID uuid.UUID, input domai
 	}
 
 	if input.Name != nil {
-		org.Name = *input.Name
-		org.Slug = generateSlug(*input.Name)
+		name := strings.TrimSpace(*input.Name)
+		if name == "" {
+			return nil, fmt.Errorf("name is required")
+		}
+		if len(name) > 200 {
+			return nil, fmt.Errorf("name must not exceed 200 characters")
+		}
+		org.Name = name
+		org.Slug = generateSlug(name)
 	}
 	if input.LogoURL != nil {
 		if *input.LogoURL != "" {
