@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **A team lead could take over another member's API key.** Update and rotate checked only that the key belonged to the team, so anyone holding `team.apikeys.manage` could widen the owner's key, clear its IP allowlist, rotate it and receive a key that acted as the owner, private inboxes included. Only a key's creator may now change or rotate it; other managers may revoke it or switch it off (`{"is_active": false}` alone). The creator can always revoke their own key, whatever their role.
+- **API keys are capped at their creator's permissions.** Creating, updating or rotating a key requires the actor to hold every scope in the team right now, and a request made with an API key can only hand out scopes that key holds (and needs `team.apikeys.manage` on the key to manage keys at all), so a narrow key can no longer mint or turn itself into a wide one. Every use re-checks the creator's current team role, so demoting a creator also narrows their keys. `apikey.created` records the key that minted a new one.
+- **Custom team roles now restrict signed-in users on the inbox and email routes.** `/inboxes`, `/emails`, attachment downloads (including the local `/files` endpoint) and the inbox WebSocket checked team permissions only for API keys, so a member whose custom role lacked `team.inboxes.create`, `team.inboxes.view`/`manage` or `team.emails.view`/`manage` could still create inboxes on the team's domains and read or delete mail. Every caller is now checked against their team role through the permission cache; the inbox list only covers teams whose role grants view. The seeded lead and member roles hold all of these, so nothing changes for them.
+- **Invites can no longer hand out team roles the inviter could not grant.** Team assignments on invites, bulk invites and resends (and the legacy `team_id`/`team_role`) go through the same rule as a direct grant: up to the inviter's own team rank, unless their org role holds `org.teams.manage`. A custom role holding only `org.members.invite` could invite a second address as lead of any team.
+- **Creating a team with domains needs `org.domains.manage`,** like assigning them afterwards; `org.teams.create` alone was enough.
+- **A pending invite no longer survives a team transfer.** Moving a team to another org strips it from pending invites, revoking those that only assigned it, and accepting an invite skips any team outside the invite's org.
+- **Direct add no longer enrols arbitrary accounts.** Outside system admins it only reaches users who already share an organization with the actor, and an unknown user id and a user who may not be added get the same answer, so ids cannot be probed. Invite anyone else by email.
+- **Mail content stays out of the audit log.** `email.deleted` stored the deleted message's subject in a platform-wide row; it is now recorded under the inbox's org, named by the inbox address, without the subject. Subject, body and preview keys are stripped from every mail audit action.
+- **Webhook deliveries run on a bounded pool.** Each delivery started its own goroutine for up to a minute or more, so an SMTP flood into an inbox with slow webhooks could pile them up without limit. At most `defaults.webhook_workers` (16) deliveries run per process and `defaults.webhook_queue_size` (1000) wait; beyond that a delivery is dropped and logged. Shutdown still waits for queued and running deliveries.
+
+### Fixed
+- **Invites no longer fail with "domain does not exist" behind restricted DNS.** A resolver error or timeout was reported as a missing domain. Only a definitive answer (no such domain, or no MX and no A/AAAA record) rejects an invite now; resolver failures accept it and log a warning. `defaults.invite_mx_check` sets the mode: `on` (default), `off`, or `strict` to also reject when DNS fails.
+- **Resending an invite keeps its team assignments and allowed sign-in methods.** The users tab re-created the invite from email and role, which deleted the original with everything else on it. `POST /orgs/{orgId}/invites/{inviteId}/resend` re-issues the same invite with a new link and expiry, under the same permission checks as creating it.
+
+### Added
+- `defaults.invite_mx_check`, `defaults.webhook_workers` and `defaults.webhook_queue_size` (`BB_DEFAULTS_INVITE_MX_CHECK`, `BB_DEFAULTS_WEBHOOK_WORKERS`, `BB_DEFAULTS_WEBHOOK_QUEUE_SIZE`).
+
 ## v1.25.1 (December 2026) — Clean shutdown, keyword/value database URLs and complete migration rollbacks
 
 ### Fixed
