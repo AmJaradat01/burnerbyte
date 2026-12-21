@@ -993,8 +993,9 @@ func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.U
 	return enforced
 }
 
-// Errors returned by DeleteAccount and ConfirmSSOReauth.
+// Errors returned by ConfirmIdentity, DeleteAccount and ConfirmSSOReauth.
 var (
+	ErrPasswordRequired     = errors.New("password is required")
 	ErrIncorrectPassword    = errors.New("incorrect password")
 	ErrDeleteEmailMismatch  = errors.New("type your account's email address to confirm")
 	ErrReauthRequired       = errors.New("sign in again to confirm it's you, then retry")
@@ -1004,31 +1005,56 @@ var (
 	ErrSSOIdentityNotLinked = errors.New("no identity from this provider is linked to your account")
 )
 
+// ConfirmIdentity checks that the caller of an irreversible action (deleting
+// the account or an organization) is the account holder, not just someone
+// holding their access token.
+//
+// Accounts with a password must give it, whether or not they also have an
+// SSO identity linked: ErrPasswordRequired when it is missing,
+// ErrIncorrectPassword when it does not match. Accounts without one must have
+// proven their identity on the session making the request (a sign-in, or a
+// re-authentication with their identity provider through ConfirmSSOReauth)
+// within security.reauth_max_age, else ErrReauthRequired.
+func (s *AuthService) ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return s.confirmIdentity(ctx, user, sessionID, password)
+}
+
+func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, sessionID uuid.UUID, password string) error {
+	if user.PasswordHash != nil {
+		if password == "" {
+			return ErrPasswordRequired
+		}
+		if !auth.CheckPassword(*user.PasswordHash, password) {
+			return ErrIncorrectPassword
+		}
+		return nil
+	}
+	if !s.recentlyAuthenticated(ctx, user.ID, sessionID) {
+		return ErrReauthRequired
+	}
+	return nil
+}
+
 // DeleteAccount permanently deletes the caller's account.
 //
-// Accounts with a password confirm with it. Accounts without one (SSO only)
-// cannot, so they confirm by typing their email address and must have proven
-// their identity recently on the session making the request: a sign-in, or a
-// re-authentication with their identity provider (ConfirmSSOReauth), within
-// security.reauth_max_age. A stolen access token alone, or a session left
-// open on a shared machine, is then not enough to destroy the account.
+// The caller confirms with ConfirmIdentity. Accounts without a password
+// additionally type their email address, so a stray click on a recently
+// signed-in session is not enough to destroy the account.
 func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.UUID, input domain.DeleteAccountInput) error {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
 
-	if user.PasswordHash != nil {
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			return ErrIncorrectPassword
-		}
-	} else {
-		if domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
-			return ErrDeleteEmailMismatch
-		}
-		if !s.recentlyAuthenticated(ctx, userID, sessionID) {
-			return ErrReauthRequired
-		}
+	if user.PasswordHash == nil && domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
+		return ErrDeleteEmailMismatch
+	}
+	if err := s.confirmIdentity(ctx, user, sessionID, input.Password); err != nil {
+		return err
 	}
 
 	slog.Info("account deleted", "user_id", userID, "email", user.Email)
@@ -1090,8 +1116,51 @@ func (s *AuthService) ConfirmSSOReauth(ctx context.Context, userID, sessionID uu
 	return nil
 }
 
-func (s *AuthService) ListSessions(ctx context.Context, userID uuid.UUID) ([]domain.Session, error) {
-	return s.sessionRepo.ListByUser(ctx, userID)
+// ListSessions lists the user's active sessions and marks the one the
+// request was made with (see MarkCurrentSession).
+func (s *AuthService) ListSessions(ctx context.Context, userID, currentSessionID, currentFamily uuid.UUID) ([]domain.Session, error) {
+	sessions, err := s.sessionRepo.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	MarkCurrentSession(sessions, currentSessionID, currentFamily)
+	return sessions, nil
+}
+
+// MarkCurrentSession sets Current on the session behind the caller's access
+// token: the one whose id is the token's sid or, when that row has since been
+// rotated out by a refresh (an access token stays valid for a while after its
+// session is replaced), the live row of the same token family. Nothing is
+// marked when neither is known (an API key, or a token without sid).
+func MarkCurrentSession(sessions []domain.Session, sessionID, family uuid.UUID) {
+	for i := range sessions {
+		sessions[i].Current = false
+	}
+	if sessionID != uuid.Nil {
+		for i := range sessions {
+			if sessions[i].ID == sessionID {
+				sessions[i].Current = true
+				return
+			}
+		}
+	}
+	if family != uuid.Nil {
+		for i := range sessions {
+			if sessions[i].TokenFamily == family {
+				sessions[i].Current = true
+				return
+			}
+		}
+	}
+}
+
+// IsCurrentSession reports whether sess is the one the caller's access token
+// belongs to (same id, or same token family).
+func IsCurrentSession(sess *domain.Session, sessionID, family uuid.UUID) bool {
+	if sess == nil {
+		return false
+	}
+	return (sessionID != uuid.Nil && sess.ID == sessionID) || (family != uuid.Nil && sess.TokenFamily == family)
 }
 
 // RevokeSession signs one of the user's sessions out. Only the access tokens

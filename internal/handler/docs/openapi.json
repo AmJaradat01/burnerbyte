@@ -325,6 +325,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "In GET /auth/sessions: true on the session the request was made with (the access token's `sid`, or the live session of its token family after a refresh). Revoking it signs this browser out."
           }
         }
       },
@@ -1716,7 +1720,7 @@
             "description": "Account deleted"
           },
           "400": {
-            "description": "Incorrect password, or confirm_email does not match the account"
+            "description": "Password missing or incorrect, or confirm_email does not match the account"
           },
           "403": {
             "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
@@ -2000,9 +2004,20 @@
         "summary": "List sessions",
         "responses": {
           "200": {
-            "description": "Sessions list"
+            "description": "Sessions list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Lists the caller's active sessions. The session the request was made with carries `current: true`."
       },
       "delete": {
         "tags": [
@@ -2034,10 +2049,17 @@
           }
         ],
         "responses": {
-          "200": {
+          "204": {
             "description": "Session revoked"
+          },
+          "400": {
+            "description": "Invalid session ID"
+          },
+          "403": {
+            "description": "API keys cannot revoke sessions"
           }
-        }
+        },
+        "description": "Signs one of the caller's sessions out (its whole token family). When it is the session the request was made with, the refresh cookie is cleared as well, so this browser is signed out."
       }
     },
     "/auth/sso-status": {
@@ -2650,9 +2672,51 @@
         "summary": "List notifications",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "user_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "inbox_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "is_read": {
+                        "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "The caller's 50 most recent notifications, newest first. `inbox_id` is the inbox the notification is about (null when none), so clients can open it."
       }
     },
     "/notifications/mark-all-read": {
@@ -2796,8 +2860,34 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Org deleted"
+          "204": {
+            "description": "Organization deleted"
+          },
+          "400": {
+            "description": "Invalid org ID or body, or password missing for an account with a password"
+          },
+          "403": {
+            "description": "API key, missing permission, incorrect password, or (code `reauth_required`) an account without a password that has not signed in recently; the body then carries `max_age_seconds`"
+          },
+          "500": {
+            "description": "Identity could not be verified or the organization could not be deleted"
+          }
+        },
+        "description": "Permanently deletes the organization (permission `org.delete`). The caller confirms it is them as for DELETE /auth/me: accounts with a password send it in `password` (400 when missing, 403 `incorrect password` when wrong); accounts without one must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age, otherwise the answer is 403 with code `reauth_required` and `max_age_seconds`. Not available to API keys.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Required for accounts with a password, including those that also have an SSO identity linked. Ignored for accounts without one."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -5073,7 +5163,7 @@
           "Auth"
         ],
         "summary": "Re-authenticate with a linked SSO provider",
-        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to /profile/delete with `?reauth=ok` or `?reauth_error=<message>`. Not available to API keys.",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>`. `return_to` is checked against an allowlist (/profile/delete, /settings) and kept with the server-side state, never read from the callback. Not available to API keys.",
         "parameters": [
           {
             "name": "provider",
@@ -5105,7 +5195,7 @@
             }
           },
           "400": {
-            "description": "No identity from this provider is linked, or the access token names no session"
+            "description": "No identity from this provider is linked, the access token names no session, or `return_to` is not an allowed page"
           },
           "401": {
             "description": "Not authenticated"
@@ -5118,6 +5208,27 @@
           },
           "429": {
             "description": "Rate limited"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "return_to": {
+                    "type": "string",
+                    "enum": [
+                      "/profile/delete",
+                      "/settings"
+                    ],
+                    "default": "/profile/delete",
+                    "description": "App page to return to after the provider."
+                  }
+                }
+              }
+            }
           }
         }
       }

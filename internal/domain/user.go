@@ -118,4 +118,8 @@ type Session struct {
 	// sign-in (password, SSO, or SSO re-authentication). Rotation carries it
 	// forward. Nil when unknown, which counts as "not recent".
 	AuthenticatedAt *time.Time `json:"-"`
+	// Current is set in GET /auth/sessions on the session the request was
+	// made with (the access token's sid, or its token family once a refresh
+	// has moved the sign-in to a newer row).
+	Current bool `json:"current"`
 }

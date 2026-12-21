@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,13 +18,30 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
-type OrgHandler struct {
-	svc      *service.OrgService
-	userRepo *postgres.UserRepo
+// IdentityConfirmer checks that the caller of an irreversible action is the
+// account holder (see service.AuthService.ConfirmIdentity).
+type IdentityConfirmer interface {
+	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error
 }
 
-func NewOrgHandler(svc *service.OrgService, userRepo *postgres.UserRepo) *OrgHandler {
-	return &OrgHandler{svc: svc, userRepo: userRepo}
+// orgDeleter is the part of the org service DeleteOrg uses.
+type orgDeleter interface {
+	GetOrg(ctx context.Context, id uuid.UUID) (*domain.Organization, error)
+	DeleteOrg(ctx context.Context, orgID uuid.UUID) error
+}
+
+type OrgHandler struct {
+	svc          *service.OrgService
+	deleter      orgDeleter
+	identity     IdentityConfirmer
+	reauthWindow time.Duration
+}
+
+// NewOrgHandler builds the org handler. identity confirms the caller before
+// an organization is deleted; reauthWindow is security.reauth_max_age, sent
+// back to clients that must re-authenticate first.
+func NewOrgHandler(svc *service.OrgService, identity IdentityConfirmer, reauthWindow time.Duration) *OrgHandler {
+	return &OrgHandler{svc: svc, deleter: svc, identity: identity, reauthWindow: reauthWindow}
 }
 
 func (h *OrgHandler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
@@ -131,11 +149,20 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid org ID")
 		return
 	}
+	// API keys never delete an organization (checkOrgPermission refuses them
+	// too; this does not depend on it).
+	if rejectAPIKey(w, r) {
+		return
+	}
 	if checkOrgPermission(w, r, orgID, "org.delete") {
 		return
 	}
 
-	// Require password confirmation for this destructive action
+	// Deleting an organization is irreversible, so the caller confirms it is
+	// really them, exactly as for deleting their own account: accounts with a
+	// password (SSO linked or not) give it; accounts without one must have
+	// signed in or re-authenticated with their identity provider on this
+	// session recently. A live access token alone is not enough.
 	var input struct {
 		Password string `json:"password"`
 	}
@@ -144,47 +171,29 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify the acting user's identity
 	uc := auth.GetUser(r.Context())
-	user, err := h.userRepo.GetByID(r.Context(), uc.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to verify identity")
+	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password); err != nil {
+		switch {
+		case errors.Is(err, service.ErrPasswordRequired):
+			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
+		case errors.Is(err, service.ErrIncorrectPassword):
+			writeError(w, http.StatusForbidden, "incorrect password")
+		case errors.Is(err, service.ErrReauthRequired):
+			writeReauthRequired(w, err, h.reauthWindow)
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to verify identity")
+		}
 		return
 	}
 
-	// Password-based users must provide their password; SSO users (whether
-	// pure SSO-only or a password account that has linked SSO) are verified by
-	// their active authenticated session — they already passed through their
-	// identity provider to obtain the current token. The org name confirmation
-	// on the frontend provides the human gate for SSO users.
-	isSSOUser := user.SSOProvider != nil && *user.SSOProvider != ""
-	if !isSSOUser {
-		// Pure password user: password is mandatory
-		if input.Password == "" {
-			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
-			return
-		}
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			writeError(w, http.StatusForbidden, "incorrect password")
-			return
-		}
-	} else if input.Password != "" && user.PasswordHash != nil {
-		// SSO user who also has a password and chose to provide it — verify it
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			writeError(w, http.StatusForbidden, "incorrect password")
-			return
-		}
-	}
-	// SSO user with empty password: allowed (session-authenticated)
-
 	// Fetch org before delete for audit
-	beforeOrg, _ := h.svc.GetOrg(r.Context(), orgID)
+	beforeOrg, _ := h.deleter.GetOrg(r.Context(), orgID)
 	orgName := ""
 	if beforeOrg != nil {
 		orgName = beforeOrg.Name
 	}
 
-	if err := h.svc.DeleteOrg(r.Context(), orgID); err != nil {
+	if err := h.deleter.DeleteOrg(r.Context(), orgID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete org")
 		return
 	}

@@ -218,6 +218,8 @@ export interface Session {
   last_used_at: string;
   expires_at: string;
   created_at: string;
+  /** Set by the server on the session this request was made with. */
+  current?: boolean;
 }
 
 export interface PaginatedResponse<T> {

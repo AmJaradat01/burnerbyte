@@ -24,6 +24,7 @@ import { Activity, AlertTriangle, Check, CheckCircle2, Clock, Copy, Database, Ha
 import Link from "next/link";
 import { UnifiedUsersTab } from "@/components/settings/unified-users-tab";
 import { RolesTab } from "@/components/settings/roles-tab";
+import { OrgDangerZone } from "@/components/settings/org-danger-zone";
 import { useRoles } from "@/hooks/use-roles";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
@@ -32,7 +33,6 @@ import type { Organization, OrgSettings, SystemStats } from "@/types";
 import { errorMessage } from "@/lib/errors";
 import { diffOrgIdentity, diffOrgSettings } from "@/lib/org-settings";
 import { buildSSOProviderPayload } from "@/lib/sso-provider-payload";
-import { useRouter } from "next/navigation";
 
 export default function SettingsPage() {
   const { currentOrg, fetchOrgs, hasPermission } = useOrgStore();
@@ -288,7 +288,7 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
             </CardContent>
           </Card>
 
-          <DangerZone org={org} onDeleted={onSaved} />
+          <OrgDangerZone org={org} onDeleted={onSaved} />
         </div>
       </div>
 
@@ -308,112 +308,6 @@ function GeneralTab({ org, onSaved }: { org: Organization; onSaved: () => void |
         </div>
       )}
     </div>
-  );
-}
-
-function DangerZone({ org, onDeleted }: { org: Organization; onDeleted: () => void | Promise<void> }) {
-  const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [confirm, setConfirm] = useState("");
-  const [password, setPassword] = useState("");
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState("");
-  const user = useAuthStore((s) => s.user);
-  const isSSO = !!user?.sso_provider;
-
-  const reset = () => { setConfirm(""); setPassword(""); setError(""); };
-
-  const handleDelete = async () => {
-    if (confirm !== org.name) { setError("Organization name does not match."); return; }
-    if (!isSSO && !password) { setError("Password is required."); return; }
-    setError("");
-    setDeleting(true);
-    try {
-      await api.del(`/orgs/${org.id}`, { password: isSSO ? "" : password });
-      toast.success("Organization deleted");
-      setOpen(false);
-      // Refreshing the org list drops the deleted org from the store; the
-      // bootstrap then selects another org (or onboarding when none is left).
-      try {
-        await onDeleted();
-      } catch (refreshErr) {
-        // The org is gone either way; a failed list refresh only means the
-        // switcher catches up on the next load.
-        console.warn("org list refresh after delete failed", refreshErr);
-      }
-      router.push("/");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to delete organization";
-      setError(msg);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  return (
-    <Card className="border-destructive/40">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base text-destructive">
-          <div className="h-7 w-7 rounded-md bg-destructive/10 flex items-center justify-center">
-            <AlertTriangle className="h-4 w-4 text-destructive" />
-          </div>
-          Danger Zone
-        </CardTitle>
-        <CardDescription>Permanently delete this organization and all its data.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3">
-          <p className="text-sm text-muted-foreground">This removes all teams, domains, inboxes, emails, and members. This action cannot be undone.</p>
-        </div>
-        <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) reset(); }}>
-          <DialogTrigger asChild>
-            <Button variant="destructive" className="gap-1.5">
-              <Trash2 className="h-4 w-4" /> Delete Organization
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2 text-destructive">
-                <AlertTriangle className="h-5 w-5" /> Delete &quot;{org.name}&quot;
-              </DialogTitle>
-            </DialogHeader>
-            <div className="space-y-4 pt-2">
-              <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3">
-                <p className="text-sm text-muted-foreground">
-                  This will <strong>permanently delete</strong> the organization <strong>{org.name}</strong> and all associated data including teams, domains, inboxes, emails, webhooks, API keys, and audit logs. This action cannot be undone.
-                </p>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="dz-confirm" className="text-sm">Type <span className="font-mono font-semibold">{org.name}</span> to confirm</Label>
-                <Input id="dz-confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={org.name} autoComplete="off" />
-              </div>
-              {!isSSO && (
-                <div className="space-y-2">
-                  <Label htmlFor="dz-password" className="text-sm">Enter your password</Label>
-                  <Input id="dz-password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your account password" autoComplete="current-password" />
-                </div>
-              )}
-              {isSSO && (
-                <p className="text-xs text-muted-foreground bg-muted rounded-md p-2">
-                  You&apos;re signed in via {user?.sso_provider}. No password required — confirm by typing the organization name above.
-                </p>
-              )}
-              {error && (
-                <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2">
-                  <p className="text-sm text-destructive">{error}</p>
-                </div>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="outline" onClick={() => { setOpen(false); reset(); }} disabled={deleting}>Cancel</Button>
-                <Button variant="destructive" onClick={handleDelete} disabled={confirm !== org.name || (!isSSO && !password) || deleting} className="gap-1.5">
-                  <Trash2 className="h-4 w-4" /> {deleting ? "Deleting…" : "Delete Organization"}
-                </Button>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-      </CardContent>
-    </Card>
   );
 }
 

@@ -606,14 +606,10 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.svc.DeleteAccount(r.Context(), uc.UserID, uc.SessionID, input); err != nil {
 		switch {
-		case errors.Is(err, service.ErrIncorrectPassword), errors.Is(err, service.ErrDeleteEmailMismatch):
+		case errors.Is(err, service.ErrPasswordRequired), errors.Is(err, service.ErrIncorrectPassword), errors.Is(err, service.ErrDeleteEmailMismatch):
 			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, service.ErrReauthRequired):
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":           err.Error(),
-				"code":            "reauth_required",
-				"max_age_seconds": int(h.cfg.Security.ReauthWindow() / time.Second),
-			})
+			writeReauthRequired(w, err, h.cfg.Security.ReauthWindow())
 		default:
 			writeServiceError(w, err)
 		}
@@ -626,10 +622,13 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	sessions, err := h.svc.ListSessions(r.Context(), uc.UserID)
+	sessions, err := h.svc.ListSessions(r.Context(), uc.UserID, uc.SessionID, uc.TokenFamily)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list sessions")
 		return
+	}
+	if sessions == nil {
+		sessions = []domain.Session{}
 	}
 	writeJSON(w, http.StatusOK, sessions)
 }
@@ -648,7 +647,9 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	// Fetch session details before revocation for audit
 	sessionIP := ""
 	sessionUA := ""
+	current := false
 	if sess, err := h.svc.GetSession(r.Context(), uc.UserID, sessionID); err == nil && sess != nil {
+		current = service.IsCurrentSession(sess, uc.SessionID, uc.TokenFamily)
 		if sess.IPAddress != nil {
 			sessionIP = *sess.IPAddress
 		}
@@ -662,7 +663,13 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditRecordEnhanced(r, uuid.Nil, "session.revoked", "session", sessionID, uc.Email, map[string]any{"session_id": sessionID.String(), "session_ip": sessionIP, "session_user_agent": sessionUA})
+	auditRecordEnhanced(r, uuid.Nil, "session.revoked", "session", sessionID, uc.Email, map[string]any{"session_id": sessionID.String(), "session_ip": sessionIP, "session_user_agent": sessionUA, "current": current})
+	if current {
+		// Revoking the session this request came from signs this browser
+		// out: its refresh cookie is dead, so drop it rather than leave the
+		// client to find out on its next refresh.
+		clearRefreshCookie(w, r, h.cfg)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -790,17 +797,53 @@ func (h *AuthHandler) SSOReauthStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "SSO provider not configured")
 		return
 	}
+	// The page to come back to is optional and limited to the app's own
+	// pages that ask for a re-authentication; it is kept with the state
+	// record, so the callback never takes a destination from the client.
+	var input struct {
+		ReturnTo string `json:"return_to"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	returnTo, valid := reauthReturnPath(input.ReturnTo)
+	if !valid {
+		writeError(w, http.StatusBadRequest, "return_to must be one of: "+strings.Join(reauthReturnPaths, ", "))
+		return
+	}
 	if !h.svc.HasSSOIdentity(r.Context(), uc.UserID, providerName) {
 		writeError(w, http.StatusBadRequest, "no "+providerName+" account is linked to your profile")
 		return
 	}
 	redirectURL, ok := h.startSSO(w, r, providerName, auth.SSOStateData{
 		Intent: auth.SSOIntentReauth, UserID: uc.UserID.String(), SessionID: uc.SessionID.String(),
+		ReturnTo: returnTo,
 	})
 	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"redirect_url": redirectURL})
+}
+
+// reauthReturnPaths are the app pages an SSO re-authentication may send the
+// browser back to. The first is the default.
+var reauthReturnPaths = []string{"/profile/delete", "/settings"}
+
+// reauthReturnPath resolves a requested return_to: empty means the default,
+// anything outside reauthReturnPaths is refused (ok == false).
+func reauthReturnPath(requested string) (string, bool) {
+	if requested == "" {
+		return reauthReturnPaths[0], true
+	}
+	for _, p := range reauthReturnPaths {
+		if requested == p {
+			return p, true
+		}
+	}
+	return "", false
 }
 
 // startSSO generates a state value, records its intent (with the PKCE
@@ -1024,9 +1067,14 @@ func (h *AuthHandler) SSOCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // finishSSOReauth completes an SSO re-authentication started by
-// SSOReauthStart and sends the browser back to the account-deletion page.
+// SSOReauthStart and sends the browser back to the page that asked for it
+// (the return_to recorded with the state, re-checked against the allowlist).
 func (h *AuthHandler) finishSSOReauth(w http.ResponseWriter, r *http.Request, frontendURL, providerName string, stateData *auth.SSOStateData, result *domain.SSOCallbackResult) {
-	back := frontendURL + "/profile/delete"
+	returnTo, valid := reauthReturnPath(stateData.ReturnTo)
+	if !valid {
+		returnTo = reauthReturnPaths[0]
+	}
+	back := frontendURL + returnTo
 	userID, err1 := uuid.Parse(stateData.UserID)
 	sessionID, err2 := uuid.Parse(stateData.SessionID)
 	if err1 != nil || err2 != nil {
@@ -1219,4 +1267,16 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 		code = "internal_error"
 	}
 	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+// writeReauthRequired answers an irreversible action whose caller has no
+// password and has not signed in recently on this session: 403 with code
+// "reauth_required" and the window (in seconds) within which a sign-in or an
+// SSO re-authentication counts as recent.
+func writeReauthRequired(w http.ResponseWriter, err error, window time.Duration) {
+	writeJSON(w, http.StatusForbidden, map[string]any{
+		"error":           err.Error(),
+		"code":            "reauth_required",
+		"max_age_seconds": int(window / time.Second),
+	})
 }

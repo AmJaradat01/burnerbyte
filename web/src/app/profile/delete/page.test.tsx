@@ -66,7 +66,7 @@ describe("delete account", () => {
     const reauth = await screen.findByRole("button", { name: /sign in again with okta/i });
     expect(logout).not.toHaveBeenCalled();
     fireEvent.click(reauth);
-    await waitFor(() => expect(mocked.post).toHaveBeenCalledWith("/auth/sso/okta/reauth"));
+    await waitFor(() => expect(mocked.post).toHaveBeenCalledWith("/auth/sso/okta/reauth", { return_to: "/profile/delete" }));
     expect(assign).toHaveBeenCalledWith("https://idp.example.com/authorize?x=1");
   });
 

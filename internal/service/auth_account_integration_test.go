@@ -147,6 +147,9 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "nope", ConfirmEmail: email}); !errors.Is(err, ErrIncorrectPassword) {
 			t.Fatalf("want ErrIncorrectPassword, got %v", err)
 		}
+		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{ConfirmEmail: email}); !errors.Is(err, ErrPasswordRequired) {
+			t.Fatalf("want ErrPasswordRequired, got %v", err)
+		}
 		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "Str0ng-Passw0rd!"}); err != nil {
 			t.Fatalf("delete with password: %v", err)
 		}
@@ -232,4 +235,57 @@ func TestRegisterIntegration_ExistingAddressLooksPending(t *testing.T) {
 	if !errors.Is(err, ErrRegistrationPendingVerification) {
 		t.Fatalf("want ErrRegistrationPendingVerification, got %v", err)
 	}
+}
+
+func TestConfirmIdentityIntegration(t *testing.T) {
+	pool := svcTestPool(t)
+	svc := newAccountSvcDB(t, pool, false)
+	ctx := context.Background()
+
+	t.Run("password account: right, wrong and missing password", func(t *testing.T) {
+		email := "ci-" + uuid.NewString()[:8] + "@example.com"
+		u, _, err := svc.Register(ctx, domain.CreateUserInput{Email: email, Password: "Str0ng-Passw0rd!", DisplayName: "Pw"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "Str0ng-Passw0rd!"); err != nil {
+			t.Fatalf("right password: %v", err)
+		}
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "nope"); !errors.Is(err, ErrIncorrectPassword) {
+			t.Fatalf("wrong password: want ErrIncorrectPassword, got %v", err)
+		}
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, ""); !errors.Is(err, ErrPasswordRequired) {
+			t.Fatalf("missing password: want ErrPasswordRequired, got %v", err)
+		}
+	})
+
+	t.Run("password account with SSO linked still needs its password", func(t *testing.T) {
+		email := "cil-" + uuid.NewString()[:8] + "@example.com"
+		u, _, err := svc.Register(ctx, domain.CreateUserInput{Email: email, Password: "Str0ng-Passw0rd!", DisplayName: "Pw"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, pool, `UPDATE users SET sso_provider = 'okta' WHERE id = $1`, u.ID)
+		sid := uuid.New()
+		mustExec(t, pool, `INSERT INTO sessions (id, user_id, refresh_token_hash, token_family, expires_at, authenticated_at)
+			VALUES ($1,$2,$3,$4,NOW() + interval '1 day',NOW())`, sid, u.ID, uuid.NewString(), uuid.New())
+		if err := svc.ConfirmIdentity(ctx, u.ID, sid, ""); !errors.Is(err, ErrPasswordRequired) {
+			t.Fatalf("want ErrPasswordRequired despite a recent sign-in, got %v", err)
+		}
+	})
+
+	t.Run("passwordless account needs a recent sign-in on this session", func(t *testing.T) {
+		uid, sid, _ := seedSSOOnlyUser(t, pool, ago(time.Minute))
+		if err := svc.ConfirmIdentity(ctx, uid, sid, ""); err != nil {
+			t.Fatalf("recent sign-in: %v", err)
+		}
+		// A password typed by a passwordless account changes nothing.
+		if err := svc.ConfirmIdentity(ctx, uid, uuid.New(), "anything"); !errors.Is(err, ErrReauthRequired) {
+			t.Fatalf("other session: want ErrReauthRequired, got %v", err)
+		}
+		stale, staleSID, _ := seedSSOOnlyUser(t, pool, ago(time.Hour))
+		if err := svc.ConfirmIdentity(ctx, stale, staleSID, ""); !errors.Is(err, ErrReauthRequired) {
+			t.Fatalf("stale sign-in: want ErrReauthRequired, got %v", err)
+		}
+	})
 }

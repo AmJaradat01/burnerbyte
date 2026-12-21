@@ -78,6 +78,42 @@ type CounterPersister interface {
 	IncrementTeamEmail(ctx context.Context, teamID uuid.UUID, sizeBytes int64) error
 }
 
+// notificationFor builds the stored notification for an inbox event: its
+// title, its message and the inbox it is about (nil when the event names
+// none), so a saved notification can link to the inbox like a live one.
+func notificationFor(evt InboxEvent) (title, body string, inboxID *uuid.UUID) {
+	m, _ := evt.Message.Data.(map[string]interface{})
+	switch evt.Message.Type {
+	case "email.received":
+		title = "New email received"
+		from, _ := m["from_address"].(string)
+		subj, _ := m["subject"].(string)
+		if subj == "" {
+			subj = "(no subject)"
+		}
+		if from != "" {
+			body = "From: " + from + " — " + subj
+		} else {
+			body = subj
+		}
+	case "inbox.expired":
+		title = "Inbox Expired"
+		if s, ok := m["full_address"].(string); ok {
+			body = s
+		} else {
+			body = "An inbox has expired"
+		}
+	default:
+		title = evt.Message.Type
+		body, _ = m["full_address"].(string)
+	}
+	if evt.InboxID != uuid.Nil {
+		id := evt.InboxID
+		inboxID = &id
+	}
+	return title, body, inboxID
+}
+
 // Subscribe — used by API server to receive events and forward to hubs.
 func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *NotifHub, notifRepo NotificationPersister, counterRepo CounterPersister) {
 	go func() {
@@ -102,35 +138,7 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 					notifHub.Notify(evt.UserID, evt.Message)
 				}
 				if notifRepo != nil {
-					var title, body string
-					m, _ := evt.Message.Data.(map[string]interface{})
-					switch evt.Message.Type {
-					case "email.received":
-						title = "New email received"
-						from, _ := m["from_address"].(string)
-						subj, _ := m["subject"].(string)
-						if subj == "" {
-							subj = "(no subject)"
-						}
-						if from != "" {
-							body = "From: " + from + " — " + subj
-						} else {
-							body = subj
-						}
-					case "inbox.expired":
-						title = "Inbox Expired"
-						if s, ok := m["full_address"].(string); ok {
-							body = s
-						} else {
-							body = "An inbox has expired"
-						}
-					default:
-						title = evt.Message.Type
-						if s, ok := m["full_address"].(string); ok {
-							body = s
-						}
-					}
-					inboxID := &evt.InboxID
+					title, body, inboxID := notificationFor(evt)
 					if err := notifRepo.Create(ctx, evt.UserID, evt.Message.Type, title, body, inboxID); err != nil {
 						slog.Error("failed to persist notification", "error", err)
 					}

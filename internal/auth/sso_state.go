@@ -38,6 +38,10 @@ type SSOStateData struct {
 	// SessionID is the caller's session for Intent == "reauth": a successful
 	// re-authentication refreshes that session's sign-in time.
 	SessionID string `json:"session_id,omitempty"`
+	// ReturnTo is the app path the browser is sent back to after a
+	// re-authentication (Intent == "reauth"). It is checked against an
+	// allowlist when the flow starts and only ever read from this record.
+	ReturnTo string `json:"return_to,omitempty"`
 	// CodeVerifier (PKCE) and Nonce (OIDC) are the per-sign-in secrets the
 	// callback checks the provider's response against. They never leave the
 	// server except as the S256 challenge and the nonce in the request.
