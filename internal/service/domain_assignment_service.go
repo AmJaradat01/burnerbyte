@@ -165,9 +165,7 @@ func (s *DomainAssignmentService) ListByTeam(ctx context.Context, teamID uuid.UU
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.assignmentRepo.ListByTeam(ctx, teamID, page, perPage)
 }
 

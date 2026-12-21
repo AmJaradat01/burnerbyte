@@ -87,23 +87,16 @@ func (h *EmailHandler) MarkAllRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid inbox ID")
 		return
 	}
-	count, err := h.svc.MarkAllRead(r.Context(), inboxID, uc.UserID)
+	count, inbox, err := h.svc.MarkAllRead(r.Context(), inboxID, uc.UserID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
-	inboxAddress := ""
-	if h.inboxSvc != nil {
-		if inbox, err := h.inboxSvc.GetInbox(r.Context(), inboxID, uc.UserID); err == nil && inbox != nil {
-			inboxAddress = inbox.FullAddress
-		}
-	}
-
-	auditRecordEnhanced(r, uuid.Nil, "email.all_read", "inbox", inboxID, "", map[string]any{
+	auditRecordEnhanced(r, inbox.OrgID, "email.all_read", "inbox", inboxID, inbox.FullAddress, map[string]any{
 		"inbox_id":      inboxID.String(),
 		"count":         count,
-		"inbox_address": inboxAddress,
+		"inbox_address": inbox.FullAddress,
 	})
 	writeJSON(w, http.StatusOK, map[string]int64{"marked": count})
 }
@@ -145,25 +138,18 @@ func (h *EmailHandler) DeleteEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch email before delete for audit
-	email, err := h.svc.GetEmail(r.Context(), id, uc.UserID)
+	email, inbox, err := h.svc.DeleteEmail(r.Context(), id, uc.UserID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 
-	if err := h.svc.DeleteEmail(r.Context(), id, uc.UserID); err != nil {
-		writeServiceError(w, err)
-		return
-	}
-
-	subject := ""
-	if email.Subject != nil {
-		subject = *email.Subject
-	}
-	auditRecordEnhanced(r, uuid.Nil, "email.deleted", "email", id, subject, map[string]any{
-		"subject":       subject,
-		"inbox_address": email.ToAddress,
+	// Recorded under the inbox's org, named by the inbox address like
+	// email.received, and without the subject: audit rows outlive the mail
+	// they describe, so message content stays out of them.
+	auditRecordEnhanced(r, inbox.OrgID, "email.deleted", "email", id, inbox.FullAddress, map[string]any{
+		"inbox_id":      inbox.ID.String(),
+		"inbox_address": inbox.FullAddress,
 		"from_address":  email.FromAddress,
 	})
 	w.WriteHeader(http.StatusNoContent)

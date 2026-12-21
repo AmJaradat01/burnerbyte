@@ -152,6 +152,30 @@ type JWTConfig struct {
 	Secret     string        `mapstructure:"secret"`
 	AccessTTL  time.Duration `mapstructure:"access_ttl"`
 	RefreshTTL time.Duration `mapstructure:"refresh_ttl"`
+	// RefreshReuseGrace is how long after a refresh token is rotated a repeat
+	// of that same token, from the same client, is still answered (from the
+	// session that replaced it) instead of being treated as theft. Browsers
+	// legitimately send one refresh cookie twice when two tabs load at once
+	// or a session is restored. 0 disables the grace window; values above
+	// MaxRefreshReuseGrace are capped. See RefreshGrace.
+	RefreshReuseGrace time.Duration `mapstructure:"refresh_reuse_grace"`
+}
+
+// MaxRefreshReuseGrace bounds jwt.refresh_reuse_grace. The window exists for
+// requests that were already in flight when the token rotated; anything much
+// longer only widens the time a copied token stays useful.
+const MaxRefreshReuseGrace = time.Minute
+
+// RefreshGrace returns the effective refresh-token reuse grace window:
+// never negative and never above MaxRefreshReuseGrace.
+func (j JWTConfig) RefreshGrace() time.Duration {
+	switch {
+	case j.RefreshReuseGrace <= 0:
+		return 0
+	case j.RefreshReuseGrace > MaxRefreshReuseGrace:
+		return MaxRefreshReuseGrace
+	}
+	return j.RefreshReuseGrace
 }
 
 // CookieConfig controls the httpOnly refresh-token cookie issued to browser
@@ -259,11 +283,15 @@ type RateLimitConfig struct {
 	// Per-endpoint-class budgets for the public auth routes, each counted in
 	// its own bucket so one class can't exhaust another (refreshing on every
 	// page load used to eat the login budget).
-	Register       int      `mapstructure:"register"` // per IP per hour
-	Session        int      `mapstructure:"session"`  // refresh + logout, per IP per minute
-	SSO            int      `mapstructure:"sso"`      // SSO redirect/callback/exchange/link, per IP per minute
-	Token          int      `mapstructure:"token"`    // email verification + password reset, per IP per minute
-	TrustedProxies []string `mapstructure:"trusted_proxies"`
+	Register int `mapstructure:"register"` // per IP per hour
+	Session  int `mapstructure:"session"`  // refresh + logout, per IP per minute
+	SSO      int `mapstructure:"sso"`      // SSO redirect/callback/exchange/link, per IP per minute
+	Token    int `mapstructure:"token"`    // email verification + password reset, per IP per minute
+	// VerificationResend limits "resend verification email" requests, per IP
+	// per hour. Each address is also limited to one mail per few minutes
+	// regardless of how many IPs ask.
+	VerificationResend int      `mapstructure:"verification_resend"`
+	TrustedProxies     []string `mapstructure:"trusted_proxies"`
 }
 
 type LockoutConfig struct {
@@ -301,12 +329,23 @@ type DefaultsConfig struct {
 	EnforceSSO          bool          `mapstructure:"enforce_sso"`
 	PasswordResetTTL    time.Duration `mapstructure:"password_reset_ttl"`
 	InviteExpiryTTL     time.Duration `mapstructure:"invite_expiry_ttl"`
-	PresignedURLTTL     time.Duration `mapstructure:"presigned_url_ttl"`
-	WebhookTimeout      time.Duration `mapstructure:"webhook_timeout"`
-	WebhookMaxRetries   int           `mapstructure:"webhook_max_retries"`
+	// InviteMXCheck controls the DNS check on an invitee's email domain:
+	// "on" (default) rejects a domain that definitively has no MX and no
+	// A/AAAA record, and accepts with a logged warning when the resolver
+	// fails or times out; "strict" also rejects on resolver failure; "off"
+	// skips the lookup.
+	InviteMXCheck     string        `mapstructure:"invite_mx_check"`
+	PresignedURLTTL   time.Duration `mapstructure:"presigned_url_ttl"`
+	WebhookTimeout    time.Duration `mapstructure:"webhook_timeout"`
+	WebhookMaxRetries int           `mapstructure:"webhook_max_retries"`
 	// WebhookDisableAfter deactivates a webhook after this many consecutive
 	// deliveries that exhausted every retry (0 = never auto-disable).
-	WebhookDisableAfter  int           `mapstructure:"webhook_disable_after"`
+	WebhookDisableAfter int `mapstructure:"webhook_disable_after"`
+	// WebhookWorkers caps concurrent webhook deliveries per process, and
+	// WebhookQueueSize how many more may wait; beyond that new deliveries
+	// are dropped and logged.
+	WebhookWorkers       int           `mapstructure:"webhook_workers"`
+	WebhookQueueSize     int           `mapstructure:"webhook_queue_size"`
 	AnalyticsCacheTTL    time.Duration `mapstructure:"analytics_cache_ttl"`
 	AnalyticsDefaultDays int           `mapstructure:"analytics_default_days"`
 	Timezone             string        `mapstructure:"timezone"`
@@ -351,6 +390,19 @@ type SecurityConfig struct {
 	// through, deliberately: locking the only administrator out of their own
 	// deployment is a worse failure than the one being prevented.
 	EnforceSSOForSystemAdmins bool `mapstructure:"enforce_sso_for_system_admins"`
+	// ReauthMaxAge is how recently an account without a password must have
+	// signed in (or re-authenticated with its identity provider) to perform
+	// an irreversible action such as deleting the account. Password accounts
+	// confirm such actions with the password instead.
+	ReauthMaxAge time.Duration `mapstructure:"reauth_max_age"`
+}
+
+// ReauthWindow returns security.reauth_max_age, defaulting to 10 minutes.
+func (s SecurityConfig) ReauthWindow() time.Duration {
+	if s.ReauthMaxAge <= 0 {
+		return 10 * time.Minute
+	}
+	return s.ReauthMaxAge
 }
 
 type MetricsConfig struct {
@@ -452,6 +504,7 @@ func Load() (*Config, error) {
 	// every authenticated request is rejected the moment the token is minted.
 	v.SetDefault("jwt.access_ttl", "15m")
 	v.SetDefault("jwt.refresh_ttl", "168h")
+	v.SetDefault("jwt.refresh_reuse_grace", "20s")
 	v.SetDefault("auth_cookie.same_site", "lax")
 
 	// SMTP ingest (cmd/smtpd)
@@ -548,6 +601,7 @@ func Load() (*Config, error) {
 	v.SetDefault("rate_limit.session", 60)
 	v.SetDefault("rate_limit.sso", 30)
 	v.SetDefault("rate_limit.token", 10)
+	v.SetDefault("rate_limit.verification_resend", 5)
 	// CIDRs whose X-Forwarded-For is trusted for client-IP resolution.
 	v.SetDefault("rate_limit.trusted_proxies", []string{})
 
@@ -581,6 +635,7 @@ func Load() (*Config, error) {
 	v.SetDefault("defaults.max_sessions_per_user", 5)
 	v.SetDefault("defaults.password_reset_ttl", "1h")
 	v.SetDefault("defaults.invite_expiry_ttl", "48h")
+	v.SetDefault("defaults.invite_mx_check", "on")
 	v.SetDefault("defaults.presigned_url_ttl", "15m")
 	v.SetDefault("defaults.webhook_timeout", "10s")
 	v.SetDefault("defaults.analytics_cache_ttl", "2h")
@@ -589,6 +644,8 @@ func Load() (*Config, error) {
 	// BB_DEFAULTS_* overrides take effect at all.
 	v.SetDefault("defaults.webhook_max_retries", 3)
 	v.SetDefault("defaults.webhook_disable_after", 20)
+	v.SetDefault("defaults.webhook_workers", 16)
+	v.SetDefault("defaults.webhook_queue_size", 1000)
 	v.SetDefault("defaults.analytics_default_days", 30)
 	v.SetDefault("defaults.timezone", "UTC")
 	v.SetDefault("defaults.date_format", "YYYY-MM-DD")
@@ -603,6 +660,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.allow_token_query_param", false)
 	v.SetDefault("security.require_email_verification", false)
 	v.SetDefault("security.enforce_sso_for_system_admins", false)
+	v.SetDefault("security.reauth_max_age", "10m")
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")

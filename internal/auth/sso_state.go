@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -36,7 +35,31 @@ type SSOStateData struct {
 	UserID string `json:"user_id,omitempty"`
 	// Origin is the validated frontend origin to redirect back to.
 	Origin string `json:"origin,omitempty"`
+	// SessionID is the caller's session for Intent == "reauth": a successful
+	// re-authentication refreshes that session's sign-in time.
+	SessionID string `json:"session_id,omitempty"`
+	// ReturnTo is the app path the browser is sent back to after a
+	// re-authentication (Intent == "reauth"). It is checked against an
+	// allowlist when the flow starts and only ever read from this record.
+	ReturnTo string `json:"return_to,omitempty"`
+	// CodeVerifier (PKCE) and Nonce (OIDC) are the per-sign-in secrets the
+	// callback checks the provider's response against. They never leave the
+	// server except as the S256 challenge and the nonce in the request.
+	CodeVerifier string `json:"code_verifier,omitempty"`
+	Nonce        string `json:"nonce,omitempty"`
 }
+
+// Flow returns the provider-facing part of the state record.
+func (d *SSOStateData) Flow() SSOFlow {
+	return SSOFlow{CodeVerifier: d.CodeVerifier, Nonce: d.Nonce, ForceReauth: d.Intent == SSOIntentReauth}
+}
+
+// SSO intents recorded with a state value.
+const (
+	SSOIntentLogin  = ""
+	SSOIntentLink   = "link"
+	SSOIntentReauth = "reauth"
+)
 
 // SSOStateStore holds SSO state metadata for the life of one redirect.
 type SSOStateStore struct {
@@ -53,12 +76,9 @@ func NewSSOStateStore(rdb *redis.Client, ttl time.Duration) *SSOStateStore {
 
 func (s *SSOStateStore) key(state string) string { return "sso_state:" + state }
 
-// Store records the intent for a freshly generated state value.
-func (s *SSOStateStore) Store(ctx context.Context, state, intent, origin string, userID *uuid.UUID) error {
-	d := SSOStateData{Intent: intent, Origin: origin}
-	if userID != nil {
-		d.UserID = userID.String()
-	}
+// Store records the intent (and the PKCE verifier and nonce) for a freshly
+// generated state value.
+func (s *SSOStateStore) Store(ctx context.Context, state string, d SSOStateData) error {
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return fmt.Errorf("marshal sso state: %w", err)

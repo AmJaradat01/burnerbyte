@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
+import { usePermissions } from "@/hooks/use-permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -390,6 +391,7 @@ function QuickCreateCard() {
   const router = useRouter();
   const t = useTranslations("home");
   const ti = useTranslations("createInbox");
+  const perms = usePermissions();
 
   const { data: assignments } = useQuery({
     queryKey: ["my-domains"],
@@ -483,15 +485,21 @@ function QuickCreateCard() {
   };
 
   const noDomains = assignments?.data?.length === 0;
+  const canManageDomains = perms.can("org.domains.manage");
 
   if (noDomains) {
     return (
       <div className="text-center py-12 space-y-3">
         <p className="text-sm font-medium text-muted-foreground">{t("noDomains")}</p>
-        <div className="flex justify-center gap-2">
-          <Link href="/domains"><Button variant="outline" size="sm">Add Domain</Button></Link>
-          <Link href="/onboarding"><Button size="sm">Run Setup Wizard</Button></Link>
-        </div>
+        <p className="text-xs text-muted-foreground">
+          {canManageDomains ? t("noDomainsManageHint") : t("noDomainsMemberHint")}
+        </p>
+        {canManageDomains && (
+          <div className="flex justify-center gap-2">
+            <Link href="/domains"><Button variant="outline" size="sm">Add Domain</Button></Link>
+            <Link href="/onboarding"><Button size="sm">Run Setup Wizard</Button></Link>
+          </div>
+        )}
       </div>
     );
   }

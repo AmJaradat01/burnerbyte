@@ -138,7 +138,8 @@ func main() {
 	publisher := realtime.NewPublisher(rdb)
 	router := smtp.NewRouter(domainRepo, inboxRepoRedis, inboxRepoPG)
 	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	auditRepo := postgres.NewAuditRepo(pool)
 	auditSvc := service.NewAuditService(auditRepo)
 	auditRec := audit.NewRecorder(auditSvc)

@@ -232,7 +232,8 @@ func main() {
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter))
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
 	roleAdapter := &roleRepoAdapter{repo: roleRepo}
@@ -268,7 +269,20 @@ func main() {
 
 	// RBAC & Audit
 	rbac.SetDefaultCache(permCache)
-	handler.InitRBAC(rbac.NewChecker(orgRepo, teamRepo, permCache))
+	rbacChecker := rbac.NewChecker(orgRepo, teamRepo, permCache)
+	handler.InitRBAC(rbacChecker)
+	// The flat /inboxes, /emails and attachment routes authorize in the
+	// service layer, once an inbox has been resolved to its team.
+	inboxSvc.SetTeamPermissionChecker(rbacChecker)
+	emailSvc.SetTeamPermissionChecker(rbacChecker)
+	apikeySvc.SetTeamPermissionChecker(rbacChecker)
+	// Invites hand out team roles on acceptance: hold them to the same rule
+	// as a direct team role grant.
+	orgSvc.SetTeamRoleGrantChecker(rbacChecker)
+	orgSvc.SetInviteMXCheck(func() string { return cfg.RuntimeDefaults().InviteMXCheck })
+	if attachmentSvc != nil {
+		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
+	}
 	auditRecorder := audit.NewRecorder(auditSvc)
 	handler.InitAudit(auditRecorder)
 	handler.InitWebhookDispatch(webhookDispatcher)
@@ -293,11 +307,16 @@ func main() {
 	// SSO logins read allowed_domains / auto_provision from the same merged
 	// (database + config file) view the manager authenticates against.
 	authSvc.SetSSOProviderResolver(ssoMgr)
+	// Lets a refresh repeated within jwt.refresh_reuse_grace (two tabs
+	// sending one cookie) receive the same successor token.
+	authSvc.SetRefreshGraceStore(auth.NewRefreshGraceStore(rdb))
 	// The SSO link intent is held server-side against the state value rather
 	// than in a client cookie; see internal/auth/sso_state.go.
 	ssoStateStore := auth.NewSSOStateStore(rdb, 10*time.Minute)
 	authHandler := handler.NewAuthHandler(authSvc, ssoMgr, cfg, ssoStateStore)
-	orgHandler := handler.NewOrgHandler(orgSvc, userRepo)
+	// /auth/sso-status answers enforce_sso for the signed-in caller.
+	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
+	orgHandler := handler.NewOrgHandler(orgSvc, authSvc, cfg.Security.ReauthWindow())
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)
@@ -310,7 +329,7 @@ func main() {
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
-	wsHandler := handler.NewWSHandler(hub, inboxRepo, cfg.CORS.AllowedOrigins)
+	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins)
 	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
 	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
 
@@ -352,7 +371,10 @@ func main() {
 		AllowedMethods:   cfg.CORS.AllowedMethods,
 		AllowedHeaders:   cfg.CORS.AllowedHeaders,
 		AllowCredentials: true,
-		MaxAge:           cfg.CORS.MaxAge,
+		// The audit export flags a capped result in X-Truncated; a browser
+		// on another origin can only read it when it is exposed.
+		ExposedHeaders: []string{"X-Truncated"},
+		MaxAge:         cfg.CORS.MaxAge,
 	}))
 
 	// Health & metrics
@@ -435,6 +457,7 @@ func main() {
 			r.Post("/orgs/{orgId}/members/add", orgHandler.DirectAddMember)
 			r.Get("/orgs/{orgId}/members", orgHandler.ListMembers)
 			r.Get("/orgs/{orgId}/members/me", orgHandler.GetMyMembership)
+			r.Get("/orgs/{orgId}/members/me/teams", teamHandler.ListMyTeamRoles)
 			r.Get("/orgs/{orgId}/members/search", orgHandler.SearchMembers)
 			r.Patch("/orgs/{orgId}/members/{userId}", orgHandler.ChangeRole)
 			r.Post("/orgs/{orgId}/members/{userId}/deactivate", orgHandler.DeactivateUser)
@@ -442,6 +465,7 @@ func main() {
 			r.Post("/orgs/{orgId}/invites/bulk", orgHandler.BulkInviteMembers)
 			r.Get("/orgs/{orgId}/invites", orgHandler.ListPendingInvites)
 			r.Delete("/orgs/{orgId}/invites/{inviteId}", orgHandler.RevokeInvite)
+			r.Post("/orgs/{orgId}/invites/{inviteId}/resend", orgHandler.ResendInvite)
 			r.Post("/invites/{token}/accept", orgHandler.AcceptInvite)
 
 			// Domains

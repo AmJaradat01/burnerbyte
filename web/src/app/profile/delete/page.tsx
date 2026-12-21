@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
+import { SSOReauthButtons } from "@/components/sso-reauth";
 import { useAuthStore } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ShieldCheck, Trash2 } from "lucide-react";
 
 export default function DeleteAccountPage() {
   const user = useAuthStore((s) => s.user);
@@ -18,6 +20,26 @@ export default function DeleteAccountPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [needsReauth, setNeedsReauth] = useState(false);
+  const [reauthenticated, setReauthenticated] = useState(false);
+
+  // Accounts without a password (created through SSO) confirm by typing their
+  // email and, unless they signed in moments ago, re-authenticating with their
+  // identity provider.
+  const hasPassword = userHasPassword(user);
+
+  // Back from the identity provider: /profile/delete?reauth=ok or ?reauth_error=…
+  useEffect(() => {
+    const result = consumeReauthResult();
+    if (!result) return;
+    if (result.ok) {
+      setReauthenticated(true); // eslint-disable-line react-hooks/set-state-in-effect -- one-time read of the return URL
+      toast.success("Identity confirmed", { description: "Type your email address below to delete your account." });
+    } else {
+      setNeedsReauth(true);
+      toast.error("Couldn't confirm your identity", { description: result.error, duration: 8000 });
+    }
+  }, []);
 
   if (!user) return (
     <div className="max-w-md space-y-6">
@@ -26,19 +48,25 @@ export default function DeleteAccountPage() {
     </div>
   );
 
-  const isSSO = !!user.sso_provider;
-  const canSubmit = confirm === "DELETE" && (isSSO || password.length > 0);
+  const emailMatches = confirm.trim().toLowerCase() === user.email.toLowerCase();
+  const canSubmit = hasPassword ? confirm === "DELETE" && password.length > 0 : emailMatches;
 
   const handleDelete = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canSubmit) return;
     setDeleting(true);
     try {
-      await api.del("/auth/me", { password: isSSO ? "" : password });
+      await api.del("/auth/me", hasPassword ? { password } : { password: "", confirm_email: confirm.trim() });
       toast.success("Account deleted");
       logout();
-    } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : "Deletion failed");
+    } catch (err: unknown) {
+      if (isReauthRequired(err)) {
+        setNeedsReauth(true);
+        setReauthenticated(false);
+        toast.error("Confirm it's you first", { description: "For your security, sign in with your identity provider again, then delete your account." });
+      } else {
+        toast.error(err instanceof Error ? err.message : "Deletion failed");
+      }
     } finally {
       setDeleting(false);
     }
@@ -69,29 +97,56 @@ export default function DeleteAccountPage() {
         </div>
       </div>
 
+      {!hasPassword && needsReauth && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm flex items-center gap-2"><ShieldCheck className="h-4 w-4" />Confirm it&apos;s you</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Your account has no password, so deleting it requires a recent sign-in. Sign in again with your identity
+              provider; you&apos;ll come back here to finish.
+            </p>
+            <SSOReauthButtons
+              returnTo="/profile/delete"
+              noProviderHint="No identity provider is linked to your account. Sign out and sign in again, then delete your account right away."
+            />
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Confirm account deletion</CardTitle>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleDelete} className="space-y-4">
-            {!isSSO && (
+            {hasPassword ? (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="password">Password</Label>
+                  <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password to confirm" aria-describedby="pw-help" autoComplete="current-password" />
+                  <p id="pw-help" className="text-xs text-muted-foreground">Required to verify your identity.</p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="confirm">Type <span className="font-mono font-semibold">DELETE</span> to confirm</Label>
+                  <Input id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="DELETE" autoComplete="off" aria-describedby="confirm-help" />
+                  <p id="confirm-help" className="sr-only">Type the word DELETE in uppercase to enable the delete button.</p>
+                </div>
+              </>
+            ) : (
               <div className="space-y-2">
-                <Label htmlFor="password">Password</Label>
-                <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Enter your password to confirm" aria-describedby="pw-help" />
-                <p id="pw-help" className="text-xs text-muted-foreground">Required to verify your identity.</p>
+                {reauthenticated && (
+                  <p className="text-sm text-success" role="status">Identity confirmed. You can delete your account now.</p>
+                )}
+                <Label htmlFor="confirm">Type your email address, <span className="font-mono font-semibold">{user.email}</span>, to confirm</Label>
+                <Input id="confirm" type="email" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder={user.email} autoComplete="off" aria-describedby="confirm-help" />
+                <p id="confirm-help" className="text-xs text-muted-foreground">
+                  You signed in with {user.sso_provider || "single sign-on"}, so there is no password to enter. If you haven&apos;t
+                  signed in recently you&apos;ll be asked to sign in with your identity provider again.
+                </p>
               </div>
             )}
-            {isSSO && (
-              <p className="text-sm text-muted-foreground bg-muted rounded-lg p-3">
-                You&apos;re signed in via {user.sso_provider}. No password required — type DELETE below to confirm.
-              </p>
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="confirm">Type <span className="font-mono font-semibold">DELETE</span> to confirm</Label>
-              <Input id="confirm" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="DELETE" autoComplete="off" aria-describedby="confirm-help" />
-              <p id="confirm-help" className="sr-only">Type the word DELETE in uppercase to enable the delete button.</p>
-            </div>
             <Button
               type="submit"
               variant="destructive"

@@ -53,6 +53,20 @@ func (r *EmailVerificationRepo) InvalidateForUser(ctx context.Context, userID uu
 	return err
 }
 
+// LatestIssuedAt returns when the newest verification token for the user was
+// created. ok is false when the user has none.
+func (r *EmailVerificationRepo) LatestIssuedAt(ctx context.Context, userID uuid.UUID) (t time.Time, ok bool, err error) {
+	var latest *time.Time
+	if err := r.db.QueryRow(ctx,
+		`SELECT MAX(created_at) FROM email_verification_tokens WHERE user_id = $1`, userID).Scan(&latest); err != nil {
+		return time.Time{}, false, err
+	}
+	if latest == nil {
+		return time.Time{}, false, nil
+	}
+	return *latest, true, nil
+}
+
 func (r *EmailVerificationRepo) DeleteExpired(ctx context.Context) (int64, error) {
 	tag, err := r.db.Exec(ctx, `DELETE FROM email_verification_tokens WHERE expires_at < NOW()`)
 	if err != nil {

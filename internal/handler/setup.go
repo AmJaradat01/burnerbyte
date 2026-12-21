@@ -32,6 +32,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/middleware"
 	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
 // Thin wrappers for testability
@@ -384,9 +385,6 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	// Store addresses in canonical form: users.email and invites.email are
 	// matched exactly at login and invite acceptance.
 	input.Admin.Email = domain.NormalizeEmail(input.Admin.Email)
-	for i := range input.Invites {
-		input.Invites[i].Email = domain.NormalizeEmail(input.Invites[i].Email)
-	}
 
 	// Validate required fields
 	if input.Admin.Email == "" || input.Admin.Password == "" || input.Admin.DisplayName == "" {
@@ -401,16 +399,49 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if input.Org.Name == "" {
-		writeError(w, http.StatusBadRequest, "organization name is required")
+	orgName, err := service.ValidateOrgName(input.Org.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	input.Org.Name = orgName
 	if input.SMTP.Host == "" || input.SMTP.Port == 0 || input.SMTP.FromAddr == "" {
 		writeError(w, http.StatusBadRequest, "SMTP host, port, and from address are required")
 		return
 	}
-	if input.Domain.DomainName == "" {
+	if strings.TrimSpace(input.Domain.DomainName) == "" {
 		writeError(w, http.StatusBadRequest, "at least one domain is required")
+		return
+	}
+	// The same rules as the normal endpoints. The wizard used to store the
+	// domain name and logo URLs exactly as sent.
+	domainName, err := service.NormalizeDomainName(input.Domain.DomainName)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	input.Domain.DomainName = domainName
+	if input.Org.LogoURL, err = setupLogoURL(input.Org.LogoURL); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Branding != nil {
+		if input.Branding.LogoURL, err = setupLogoURL(input.Branding.LogoURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	var teamName string
+	if input.Team != nil {
+		teamName = strings.TrimSpace(input.Team.Name)
+		if len(teamName) > 200 {
+			writeError(w, http.StatusBadRequest, "team name must not exceed 200 characters")
+			return
+		}
+	}
+	invites, err := validateSetupInvites(input.Admin.Email, input.Invites)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -470,7 +501,7 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Step 2: Create organization
-	slug := input.Org.Slug
+	slug := generateSlug(strings.TrimSpace(input.Org.Slug))
 	if slug == "" {
 		slug = generateSlug(input.Org.Name)
 	}
@@ -532,13 +563,13 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 
 	// Step 6: Create team (optional)
 	var teamEntry *domain.Team
-	if input.Team != nil && input.Team.Name != "" {
+	if teamName != "" {
 		teamRepoTx := h.teamRepo.WithTx(tx)
 		teamEntry = &domain.Team{
 			ID:    uuid.New(),
 			OrgID: org.ID,
-			Name:  input.Team.Name,
-			Slug:  generateSlug(input.Team.Name),
+			Name:  teamName,
+			Slug:  generateSlug(teamName),
 		}
 		if err := teamRepoTx.Create(r.Context(), teamEntry); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to create team")
@@ -553,6 +584,23 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := teamRepoTx.CreateMembership(r.Context(), teamMember); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to add admin to team")
+			return
+		}
+		// Assign the wizard's domain to the team, as the step promises, with
+		// the defaults of an assignment made from the Teams page: full access,
+		// no settings overrides, assigned by the admin. The domain is not
+		// verified yet; that is fine here because inbox creation refuses an
+		// unverified domain, so the assignment becomes usable exactly when the
+		// DNS records check out, with no further step.
+		assignment := &domain.DomainAssignment{
+			ID:          uuid.New(),
+			TeamID:      teamEntry.ID,
+			DomainID:    domainEntry.ID,
+			AccessLevel: "full",
+			AssignedBy:  &adminUser.ID,
+		}
+		if err := postgres.NewDomainAssignmentRepo(tx).Create(r.Context(), assignment); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to assign the domain to the team")
 			return
 		}
 	}
@@ -575,14 +623,7 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		Token string
 	}
 	var inviteRecords []inviteWithToken
-	for _, inv := range input.Invites {
-		if inv.Email == "" {
-			continue
-		}
-		if _, err := mail.ParseAddress(inv.Email); err != nil {
-			slog.Warn("setup: skipping invite with invalid email", "email", inv.Email)
-			continue
-		}
+	for _, inv := range invites {
 		b := make([]byte, 32)
 		rand.Read(b)
 		token := hex.EncodeToString(b)
@@ -595,15 +636,13 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 			InvitedBy: &adminUser.ID,
 			ExpiresAt: time.Now().Add(h.cfg.RuntimeDefaults().InviteExpiryTTL),
 		}
-		if invite.OrgRole == "" {
-			invite.OrgRole = "member"
-		}
 		if invite.ExpiresAt.Before(time.Now()) {
 			invite.ExpiresAt = time.Now().Add(h.cfg.RuntimeDefaults().InviteExpiryTTL)
 		}
 		if err := orgRepoTx.CreateInvite(r.Context(), invite); err != nil {
 			slog.Error("failed to create invite", "error", err, "email", inv.Email)
-			continue
+			writeError(w, http.StatusInternalServerError, "failed to create invite for "+inv.Email)
+			return
 		}
 		inviteRecords = append(inviteRecords, inviteWithToken{Email: inv.Email, Role: inv.Role, Token: token})
 	}
@@ -618,8 +657,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create session for admin
-	sessionID := uuid.New()
-	accessToken, err := h.tokens.GenerateSessionAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID)
+	sessionID, family := uuid.New(), uuid.New()
+	accessToken, err := h.tokens.GenerateFamilyAccessToken(adminUser.ID, adminUser.Email, adminUser.IsSystemAdmin, sessionID, family)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate token")
 		return
@@ -633,7 +672,8 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		ID:               sessionID,
 		UserID:           adminUser.ID,
 		RefreshTokenHash: refreshHash,
-		TokenFamily:      uuid.New(),
+		TokenFamily:      family,
+		AuthenticatedAt:  &now,
 		ExpiresAt:        time.Now().Add(h.tokens.RefreshTTL()),
 	}
 	if err := sessionRepoTx.Create(r.Context(), session); err != nil {
@@ -690,6 +730,66 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		"org":    org,
 		"tokens": respTokens,
 	})
+}
+
+// setupInvite is one validated invite from the wizard.
+type setupInvite struct {
+	Email string
+	Role  string
+}
+
+// validateSetupInvites applies the invite endpoints' rules to the wizard's
+// invites: canonical, well-formed addresses (NormalizeInviteEmail) and an
+// existing org role. Blank rows are skipped, as the form can leave one. An
+// invalid row fails the request instead of being dropped with a log line, so
+// the admin sees which invite was wrong; nothing has been written yet. The
+// admin's own address and duplicates are refused, as the normal endpoint
+// refuses inviting an existing member. The MX/DNS lookup the invite endpoint
+// performs is not repeated here.
+func validateSetupInvites(adminEmail string, in []struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}) ([]setupInvite, error) {
+	out := make([]setupInvite, 0, len(in))
+	seen := map[string]bool{}
+	for _, inv := range in {
+		if strings.TrimSpace(inv.Email) == "" {
+			continue
+		}
+		email, err := service.NormalizeInviteEmail(inv.Email)
+		if err != nil {
+			return nil, fmt.Errorf("invite %q: %v", inv.Email, err)
+		}
+		role, err := service.ValidateInviteOrgRole(inv.Role)
+		if err != nil {
+			return nil, fmt.Errorf("invite %q: %v", email, err)
+		}
+		if email == adminEmail {
+			return nil, fmt.Errorf("invite %q: this is the admin account being created", email)
+		}
+		if seen[email] {
+			return nil, fmt.Errorf("invite %q is listed more than once", email)
+		}
+		seen[email] = true
+		out = append(out, setupInvite{Email: email, Role: role})
+	}
+	return out, nil
+}
+
+// setupLogoURL trims an optional logo URL: empty means none, anything else
+// must pass the org branding rule.
+func setupLogoURL(v *string) (*string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*v)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if err := service.ValidateLogoURL(trimmed); err != nil {
+		return nil, err
+	}
+	return &trimmed, nil
 }
 
 func (h *SetupHandler) isSetupCompleted(ctx context.Context) (bool, error) {

@@ -6,20 +6,27 @@ import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
 import { timeAgo } from "@/lib/time";
 import { useOrgStore } from "@/stores/org-store";
-import { useAuthStore } from "@/stores/auth-store";
+import { usePermissions } from "@/hooks/use-permissions";
+import { useDebounce } from "@/hooks/use-debounce";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
 import { cn } from "@/lib/utils";
+import { clampPage } from "@/lib/pagination";
+import { BULK_DOMAIN_LIMIT, chunk, setMany } from "@/lib/selection";
+import {
+  mergeDeleteResults, mergeVerifyResults, summarizeDelete, summarizeVerify,
+  type BulkDeleteResult, type BulkFailItem, type BulkVerifyResult,
+} from "@/lib/domain-bulk";
 import {
   AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp,
   Circle, ExternalLink, Globe, Loader2, Plus, RefreshCw,
@@ -28,63 +35,97 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Domain, PaginatedResponse } from "@/types";
 
-type StatusFilter = "all" | "verified" | "pending";
-type SortOption = "name-asc" | "name-desc" | "newest" | "oldest" | "most-inboxes";
+/** Server-side status filters accepted by GET /orgs/{org}/domains. */
+type StatusFilter = "all" | "verified" | "partially_verified" | "pending_verification" | "failed";
+const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "verified", label: "Verified" },
+  { value: "partially_verified", label: "Partial" },
+  { value: "pending_verification", label: "Pending" },
+  { value: "failed", label: "Failed" },
+];
+
+const PER_PAGE = 20;
 
 export default function DomainsPage() {
-  const { currentOrg, hasPermission } = useOrgStore();
-  const { user } = useAuthStore();
+  const currentOrg = useOrgStore((s) => s.currentOrg);
+  const { can, loaded } = usePermissions();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
+  const debouncedSearch = useDebounce(search.trim(), 300);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [sort, setSort] = useState<SortOption>("newest");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  const canView = can("org.domains.view");
+  const canManage = can("org.domains.manage");
 
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["domains", currentOrg?.id, page],
-    queryFn: () => api.get<PaginatedResponse<Domain>>(`/orgs/${currentOrg!.id}/domains`, { page: String(page), per_page: "20" }),
-    enabled: !!currentOrg,
+    queryKey: ["domains", currentOrg?.id, page, debouncedSearch, statusFilter],
+    queryFn: () => {
+      const params: Record<string, string> = { page: String(page), per_page: String(PER_PAGE) };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (statusFilter !== "all") params.status = statusFilter;
+      return api.get<PaginatedResponse<Domain>>(`/orgs/${currentOrg!.id}/domains`, params);
+    },
+    enabled: !!currentOrg && canView,
   });
+
+  const afterChange = (removedCount = 0) => {
+    qc.invalidateQueries({ queryKey: ["domains"] });
+    qc.invalidateQueries({ queryKey: ["domains-all"] });
+    if (removedCount > 0 && data) {
+      const remaining = Math.max(0, data.total - removedCount);
+      setPage((p) => clampPage(p, Math.max(1, Math.ceil(remaining / PER_PAGE))));
+    }
+  };
 
   const verify = useMutation({
     mutationFn: (id: string) => api.post(`/orgs/${currentOrg!.id}/domains/${id}/verify`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); toast.success("DNS verification triggered"); },
+    onSuccess: () => { afterChange(); toast.success("DNS verification triggered"); },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
   });
 
   const remove = useMutation({
     mutationFn: (id: string) => api.del(`/orgs/${currentOrg!.id}/domains/${id}?force=true`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["domains"] }); toast.success("Domain removed"); },
+    onSuccess: (_, id) => {
+      setSelected((s) => setMany(s, [id], false));
+      afterChange(1);
+      toast.success("Domain removed");
+    },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
+  });
+
+  const bulkVerify = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const parts: BulkVerifyResult[] = [];
+      for (const part of chunk(ids, BULK_DOMAIN_LIMIT)) {
+        parts.push(await api.post<BulkVerifyResult>(`/orgs/${currentOrg!.id}/domains/bulk-verify`, { domain_ids: part }));
+      }
+      return mergeVerifyResults(parts);
+    },
+    onSuccess: (res) => {
+      afterChange();
+      setSelected(new Set());
+      const msg = summarizeVerify(res);
+      if (res.failed.length) toast.warning(msg, { description: describeFailures(res.failed, data?.data) });
+      else toast.success(msg);
+    },
+    onError: (err) => { afterChange(); toast.error(err instanceof Error ? err.message : "Bulk verify failed"); },
   });
 
   const domains = useMemo(() => data?.data ?? [], [data?.data]);
   const totalDomains = data?.total ?? 0;
-  const verifiedCount = domains.filter((d) => d.mx_verified && d.txt_verified).length;
-  const pendingCount = domains.length - verifiedCount;
-  const totalInboxes = domains.reduce((sum, d) => sum + (d.active_inboxes ?? 0), 0);
-
-  const filtered = useMemo(() => {
-    let result = domains;
-    if (search) result = result.filter((d) => d.domain_name.toLowerCase().includes(search.toLowerCase()));
-    if (statusFilter === "verified") result = result.filter((d) => d.mx_verified && d.txt_verified);
-    else if (statusFilter === "pending") result = result.filter((d) => !d.mx_verified || !d.txt_verified);
-    result = [...result].sort((a, b) => {
-      switch (sort) {
-        case "name-asc": return a.domain_name.localeCompare(b.domain_name);
-        case "name-desc": return b.domain_name.localeCompare(a.domain_name);
-        case "newest": return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-        case "oldest": return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-        case "most-inboxes": return (b.active_inboxes ?? 0) - (a.active_inboxes ?? 0);
-        default: return 0;
-      }
-    });
-    return result;
-  }, [domains, search, statusFilter, sort]);
+  const pageIds = domains.map((d) => d.id);
+  const allOnPage = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const selectedIds = [...selected];
+  const filtering = !!debouncedSearch || statusFilter !== "all";
 
   if (!currentOrg) return <NoOrgState />;
-  const isAdmin = hasPermission("org.domains.manage") || user?.is_system_admin;
-  if (!isAdmin) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (!loaded) return <DomainListSkeleton />;
+  if (!canView) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+
+  const resetPaging = () => { setPage(1); setSelected(new Set()); };
 
   return (
     <div className="space-y-6">
@@ -97,64 +138,71 @@ export default function DomainsPage() {
           <div className="min-w-0">
             <h1 className="text-headline">Domains</h1>
             <p className="text-sm text-muted-foreground tabular-nums">
-              {totalDomains > 0
-                ? `${totalDomains} ${totalDomains === 1 ? "domain" : "domains"} · ${verifiedCount} verified, ${pendingCount} pending · ${totalInboxes} active ${totalInboxes === 1 ? "inbox" : "inboxes"}`
-                : "Add a domain to start receiving email."}
+              {totalDomains > 0 || filtering
+                ? `${totalDomains} ${totalDomains === 1 ? "domain" : "domains"}${filtering ? " matching" : ""}`
+                : canManage ? "Add a domain to start receiving email." : "No domains have been added to this organization yet."}
             </p>
           </div>
         </div>
-        <AddDomainDialog orgId={currentOrg.id} />
+        {canManage && <AddDomainDialog orgId={currentOrg.id} />}
       </header>
 
       {/* Filters */}
-      {totalDomains > 0 && (
+      {(totalDomains > 0 || filtering) && (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative max-w-sm flex-1">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <Input
-              placeholder="Filter domains…"
+              placeholder="Search domains…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => { setSearch(e.target.value); resetPaging(); }}
               className="pl-9"
-              aria-label="Filter domains by name"
+              aria-label="Search domains by name"
             />
           </div>
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1" role="tablist" aria-label="Status filter">
-              {(["all", "verified", "pending"] as const).map((s) => {
-                const count = s === "all" ? domains.length : s === "verified" ? verifiedCount : pendingCount;
-                return (
-                  <button
-                    key={s}
-                    type="button"
-                    role="tab"
-                    aria-selected={statusFilter === s}
-                    onClick={() => setStatusFilter(s)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
-                      statusFilter === s
-                        ? "bg-primary/10 text-primary"
-                        : "text-muted-foreground hover:bg-muted/80"
-                    )}
-                  >
-                    {s === "all" ? "All" : s === "verified" ? "Verified" : "Pending"}
-                    <span className="tabular-nums opacity-60">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <Select value={sort} onValueChange={(v) => setSort(v as SortOption)}>
-              <SelectTrigger className="w-[150px] h-8 text-xs" aria-label="Sort domains">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="name-asc">Name A-Z</SelectItem>
-                <SelectItem value="name-desc">Name Z-A</SelectItem>
-                <SelectItem value="newest">Newest</SelectItem>
-                <SelectItem value="oldest">Oldest</SelectItem>
-                <SelectItem value="most-inboxes">Most Inboxes</SelectItem>
-              </SelectContent>
-            </Select>
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Status filter">
+            {STATUS_FILTERS.map((s) => (
+              <button
+                key={s.value}
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === s.value}
+                onClick={() => { setStatusFilter(s.value); resetPaging(); }}
+                className={cn(
+                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
+                  statusFilter === s.value ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted/80"
+                )}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Bulk action bar */}
+      {canManage && selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm" role="region" aria-label="Bulk actions">
+          <span className="font-medium tabular-nums">{selected.size} selected</span>
+          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelected(new Set())}>Clear</Button>
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant="outline" size="sm" className="h-7 gap-1.5 text-xs"
+              disabled={bulkVerify.isPending}
+              onClick={() => bulkVerify.mutate(selectedIds)}
+            >
+              {bulkVerify.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+              Verify DNS
+            </Button>
+            <BulkDeleteDialog
+              orgId={currentOrg.id}
+              ids={selectedIds}
+              domains={domains}
+              onDone={(deletedIds, deletedCount) => {
+                setSelected((s) => setMany(s, deletedIds, false));
+                afterChange(deletedCount);
+              }}
+            />
           </div>
         </div>
       )}
@@ -163,13 +211,13 @@ export default function DomainsPage() {
       {isError ? <ErrorState message="Failed to load domains" onRetry={() => refetch()} /> :
       isLoading ? <DomainListSkeleton /> : (
       <>
-        {filtered.length === 0 ? (
+        {domains.length === 0 ? (
           <EmptyState
             icon={Globe}
-            title={search ? "No matching domains" : "No domains yet"}
-            description={search ? "Try a different search term." : "Add a domain to start receiving email."}
+            title={filtering ? "No matching domains" : "No domains yet"}
+            description={filtering ? "Try a different search or status filter." : canManage ? "Add a domain to start receiving email." : "Ask an organization admin to add a domain."}
           >
-            {!search && (
+            {!filtering && canManage && (
               <div className="mt-5">
                 <AddDomainDialog orgId={currentOrg.id} />
               </div>
@@ -182,6 +230,17 @@ export default function DomainsPage() {
               <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
+                    {canManage && (
+                      <TableHead className="w-8">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 accent-primary align-middle"
+                          aria-label="Select all domains on this page"
+                          checked={allOnPage}
+                          onChange={(e) => setSelected((s) => setMany(s, pageIds, e.target.checked))}
+                        />
+                      </TableHead>
+                    )}
                     <TableHead className="text-xs font-medium">Domain</TableHead>
                     <TableHead className="text-xs font-medium">Status</TableHead>
                     <TableHead className="text-xs font-medium">DNS</TableHead>
@@ -191,10 +250,13 @@ export default function DomainsPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.map((d) => (
+                  {domains.map((d) => (
                     <DomainTableRow
                       key={d.id}
                       domain={d}
+                      canManage={canManage}
+                      selected={selected.has(d.id)}
+                      onSelectChange={(on) => setSelected((s) => setMany(s, [d.id], on))}
                       onVerify={() => verify.mutate(d.id)}
                       onDelete={() => remove.mutate(d.id)}
                       verifying={verify.isPending && verify.variables === d.id}
@@ -206,10 +268,13 @@ export default function DomainsPage() {
 
             {/* Mobile: stacked rows */}
             <div className="sm:hidden rounded-xl border divide-y">
-              {filtered.map((d) => (
+              {domains.map((d) => (
                 <DomainMobileRow
                   key={d.id}
                   domain={d}
+                  canManage={canManage}
+                  selected={selected.has(d.id)}
+                  onSelectChange={(on) => setSelected((s) => setMany(s, [d.id], on))}
                   onVerify={() => verify.mutate(d.id)}
                   onDelete={() => remove.mutate(d.id)}
                   verifying={verify.isPending && verify.variables === d.id}
@@ -217,7 +282,7 @@ export default function DomainsPage() {
               ))}
             </div>
 
-            <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={setPage} />
+            <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={(p) => { setPage(p); setSelected(new Set()); }} />
           </>
         )}
       </>
@@ -226,15 +291,143 @@ export default function DomainsPage() {
   );
 }
 
+function describeFailures(items: readonly BulkFailItem[], domains: readonly Domain[] | undefined): string {
+  const names = new Map((domains ?? []).map((d) => [d.id, d.domain_name]));
+  return items.slice(0, 5).map((f) => `${names.get(f.domain_id) ?? f.domain_id}: ${f.reason}`).join("; ")
+    + (items.length > 5 ? ` (+${items.length - 5} more)` : "");
+}
+
+/* ── Bulk delete dialog ── */
+
+function BulkDeleteDialog({ orgId, ids, domains, onDone }: {
+  orgId: string;
+  ids: string[];
+  domains: readonly Domain[];
+  onDone: (deletedIds: string[], deletedCount: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [force, setForce] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [result, setResult] = useState<ReturnType<typeof mergeDeleteResults> | null>(null);
+  const names = useMemo(() => new Map(domains.map((d) => [d.id, d.domain_name])), [domains]);
+  const phrase = `delete ${ids.length}`;
+
+  const del = useMutation({
+    mutationFn: async () => {
+      const parts: BulkDeleteResult[] = [];
+      for (const part of chunk(ids, BULK_DOMAIN_LIMIT)) {
+        parts.push(await api.post<BulkDeleteResult>(`/orgs/${orgId}/domains/bulk-delete`, { domain_ids: part, force }));
+      }
+      return mergeDeleteResults(parts);
+    },
+    onSuccess: (res) => {
+      const notDeleted = new Set([...res.skipped, ...res.failed].map((f) => f.domain_id));
+      onDone(ids.filter((id) => !notDeleted.has(id)), res.deleted_count);
+      const msg = summarizeDelete(res);
+      if (notDeleted.size) { toast.warning(msg); setResult(res); }
+      else { toast.success(msg); close(); }
+    },
+    onError: (err) => { onDone([], 0); toast.error(err instanceof Error ? err.message : "Bulk delete failed"); },
+  });
+
+  function close() {
+    setOpen(false);
+    setForce(false);
+    setConfirmText("");
+    setResult(null);
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : close())}>
+      <DialogTrigger asChild>
+        <Button variant="destructive" size="sm" className="h-7 gap-1.5 text-xs">
+          <Trash2 className="h-3 w-3" /> Delete
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <AlertTriangle className="h-5 w-5 text-destructive" />
+            Delete {ids.length} {ids.length === 1 ? "domain" : "domains"}
+          </DialogTitle>
+          <DialogDescription>
+            Deleting a domain permanently removes its inboxes, emails and attachments.
+          </DialogDescription>
+        </DialogHeader>
+
+        {result ? (
+          <div className="space-y-3 text-sm">
+            <p className="font-medium">{summarizeDelete(result)}</p>
+            <ul className="max-h-48 overflow-y-auto rounded-lg border divide-y">
+              {[...result.skipped.map((f) => ({ ...f, kind: "Skipped" })), ...result.failed.map((f) => ({ ...f, kind: "Failed" }))].map((f) => (
+                <li key={f.domain_id} className="px-3 py-2 flex items-start justify-between gap-3">
+                  <span className="font-mono text-xs">{names.get(f.domain_id) ?? f.domain_id}</span>
+                  <span className="text-xs text-muted-foreground text-right">{f.kind}: {f.reason}</span>
+                </li>
+              ))}
+            </ul>
+            {!force && result.skipped.length > 0 && (
+              <p className="text-xs text-muted-foreground">Domains with active inboxes are skipped unless you also delete their inboxes.</p>
+            )}
+            <DialogFooter><Button onClick={close}>Done</Button></DialogFooter>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-4 rounded-lg border p-3">
+              <div className="text-sm">
+                <Label htmlFor="bulk-delete-force" className="font-medium">Also delete active inboxes</Label>
+                <p className="text-xs text-muted-foreground">Without this, domains that still have active inboxes are skipped.</p>
+              </div>
+              <Switch id="bulk-delete-force" checked={force} onCheckedChange={setForce} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="bulk-delete-confirm" className="text-sm">Type <span className="font-mono font-semibold">{phrase}</span> to confirm</Label>
+              <Input id="bulk-delete-confirm" value={confirmText} onChange={(e) => setConfirmText(e.target.value)} placeholder={phrase} />
+            </div>
+            <Button
+              variant="destructive"
+              className="w-full gap-1.5"
+              disabled={confirmText.trim() !== phrase || del.isPending}
+              onClick={() => del.mutate()}
+            >
+              {del.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              Delete {ids.length} {ids.length === 1 ? "domain" : "domains"}
+            </Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /* ── Desktop table row ── */
 
-function DomainTableRow({ domain: d, onVerify, onDelete, verifying }: {
-  domain: Domain; onVerify: () => void; onDelete: () => void; verifying: boolean;
-}) {
+interface RowProps {
+  domain: Domain;
+  canManage: boolean;
+  selected: boolean;
+  onSelectChange: (on: boolean) => void;
+  onVerify: () => void;
+  onDelete: () => void;
+  verifying: boolean;
+}
+
+function DomainTableRow({ domain: d, canManage, selected, onSelectChange, onVerify, onDelete, verifying }: RowProps) {
   const fullyVerified = d.mx_verified && d.txt_verified;
 
   return (
-    <TableRow className="group">
+    <TableRow className="group" data-state={selected ? "selected" : undefined}>
+      {canManage && (
+        <TableCell className="w-8">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-primary align-middle"
+            aria-label={`Select ${d.domain_name}`}
+            checked={selected}
+            onChange={(e) => onSelectChange(e.target.checked)}
+          />
+        </TableCell>
+      )}
       {/* Domain name */}
       <TableCell>
         <Link href={`/domains/${d.id}`} className="inline-flex items-center gap-2 group/link">
@@ -252,15 +445,7 @@ function DomainTableRow({ domain: d, onVerify, onDelete, verifying }: {
 
       {/* Status */}
       <TableCell>
-        {fullyVerified ? (
-          <Badge variant="success" className="gap-1 text-[10px]">
-            <CheckCircle2 className="h-2.5 w-2.5" /> Verified
-          </Badge>
-        ) : (
-          <Badge variant="warning" className="gap-1 text-[10px]">
-            <Circle className="h-2.5 w-2.5" /> Pending
-          </Badge>
-        )}
+        <StatusBadge verified={fullyVerified} />
       </TableCell>
 
       {/* DNS chips */}
@@ -284,18 +469,18 @@ function DomainTableRow({ domain: d, onVerify, onDelete, verifying }: {
 
       {/* Actions */}
       <TableCell>
-        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-          {!fullyVerified && (
+        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+          {canManage && !fullyVerified && (
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onVerify} disabled={verifying} aria-label="Verify DNS">
               <RefreshCw className={cn("h-3.5 w-3.5", verifying && "animate-spin")} />
             </Button>
           )}
           <Link href={`/domains/${d.id}`}>
-            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" aria-label="Manage domain">
+            <Button variant="ghost" size="sm" className="h-7 w-7 p-0" aria-label={canManage ? "Manage domain" : "View domain"}>
               <ExternalLink className="h-3.5 w-3.5" />
             </Button>
           </Link>
-          <DeleteDomainDialog domain={d} onConfirm={onDelete} />
+          {canManage && <DeleteDomainDialog domain={d} onConfirm={onDelete} />}
         </div>
       </TableCell>
     </TableRow>
@@ -304,35 +489,36 @@ function DomainTableRow({ domain: d, onVerify, onDelete, verifying }: {
 
 /* ── Mobile stacked row ── */
 
-function DomainMobileRow({ domain: d, onVerify, onDelete, verifying }: {
-  domain: Domain; onVerify: () => void; onDelete: () => void; verifying: boolean;
-}) {
+function DomainMobileRow({ domain: d, canManage, selected, onSelectChange, onVerify, onDelete, verifying }: RowProps) {
   const fullyVerified = d.mx_verified && d.txt_verified;
 
   return (
     <div className="px-4 py-3 space-y-2">
       {/* Top: name + status */}
       <div className="flex items-center justify-between gap-2">
-        <Link href={`/domains/${d.id}`} className="flex items-center gap-2 min-w-0 group/link">
-          <span className={cn(
-            "h-7 w-7 rounded-md flex items-center justify-center shrink-0",
-            fullyVerified ? "bg-primary/10" : "bg-muted",
-          )}>
-            <Globe className={cn("h-3.5 w-3.5", fullyVerified ? "text-primary" : "text-muted-foreground")} />
-          </span>
-          <span className="font-mono text-sm font-medium truncate group-hover/link:text-primary transition-colors duration-150">
-            {d.domain_name}
-          </span>
-        </Link>
-        {fullyVerified ? (
-          <Badge variant="success" className="gap-1 text-[10px] shrink-0">
-            <CheckCircle2 className="h-2.5 w-2.5" /> Verified
-          </Badge>
-        ) : (
-          <Badge variant="warning" className="gap-1 text-[10px] shrink-0">
-            <Circle className="h-2.5 w-2.5" /> Pending
-          </Badge>
-        )}
+        <div className="flex items-center gap-2 min-w-0">
+          {canManage && (
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-primary shrink-0"
+              aria-label={`Select ${d.domain_name}`}
+              checked={selected}
+              onChange={(e) => onSelectChange(e.target.checked)}
+            />
+          )}
+          <Link href={`/domains/${d.id}`} className="flex items-center gap-2 min-w-0 group/link">
+            <span className={cn(
+              "h-7 w-7 rounded-md flex items-center justify-center shrink-0",
+              fullyVerified ? "bg-primary/10" : "bg-muted",
+            )}>
+              <Globe className={cn("h-3.5 w-3.5", fullyVerified ? "text-primary" : "text-muted-foreground")} />
+            </span>
+            <span className="font-mono text-sm font-medium truncate group-hover/link:text-primary transition-colors duration-150">
+              {d.domain_name}
+            </span>
+          </Link>
+        </div>
+        <StatusBadge verified={fullyVerified} className="shrink-0" />
       </div>
 
       {/* Middle: meta row */}
@@ -347,7 +533,7 @@ function DomainMobileRow({ domain: d, onVerify, onDelete, verifying }: {
 
       {/* Bottom: actions */}
       <div className="flex items-center gap-1.5 pt-1">
-        {!fullyVerified && (
+        {canManage && !fullyVerified && (
           <Button variant="outline" size="sm" className="h-7 gap-1 text-xs flex-1" onClick={onVerify} disabled={verifying}>
             <RefreshCw className={cn("h-3 w-3", verifying && "animate-spin")} />
             {verifying ? "Verifying" : "Verify DNS"}
@@ -355,12 +541,24 @@ function DomainMobileRow({ domain: d, onVerify, onDelete, verifying }: {
         )}
         <Link href={`/domains/${d.id}`} className="flex-1">
           <Button variant="outline" size="sm" className="w-full h-7 gap-1 text-xs">
-            <ExternalLink className="h-3 w-3" /> Manage
+            <ExternalLink className="h-3 w-3" /> {canManage ? "Manage" : "View"}
           </Button>
         </Link>
-        <DeleteDomainDialog domain={d} onConfirm={onDelete} />
+        {canManage && <DeleteDomainDialog domain={d} onConfirm={onDelete} />}
       </div>
     </div>
+  );
+}
+
+function StatusBadge({ verified, className }: { verified: boolean; className?: string }) {
+  return verified ? (
+    <Badge variant="success" className={cn("gap-1 text-[10px]", className)}>
+      <CheckCircle2 className="h-2.5 w-2.5" /> Verified
+    </Badge>
+  ) : (
+    <Badge variant="warning" className={cn("gap-1 text-[10px]", className)}>
+      <Circle className="h-2.5 w-2.5" /> Pending
+    </Badge>
   );
 }
 

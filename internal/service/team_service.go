@@ -378,9 +378,7 @@ func (s *TeamService) ListByOrg(ctx context.Context, orgID uuid.UUID, opts postg
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 	// Default to non-archived when not specified
 	if opts.IsArchived == nil {
 		f := false
@@ -393,14 +391,17 @@ func (s *TeamService) ListByUserMembership(ctx context.Context, orgID, userID uu
 	if opts.Page < 1 {
 		opts.Page = 1
 	}
-	if opts.PerPage < 1 || opts.PerPage > 100 {
-		opts.PerPage = 20
-	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
 	if opts.IsArchived == nil {
 		f := false
 		opts.IsArchived = &f
 	}
 	return s.teamRepo.ListByUserMembership(ctx, orgID, userID, opts)
+}
+
+// ListMyTeamRoles returns the team memberships userID holds in orgID.
+func (s *TeamService) ListMyTeamRoles(ctx context.Context, orgID, userID uuid.UUID) ([]domain.MyTeamRole, error) {
+	return s.teamRepo.ListUserTeamRoles(ctx, orgID, userID)
 }
 
 func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input domain.UpdateTeamInput) (*domain.Team, error) {
@@ -421,8 +422,12 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 	if input.Description != nil {
 		team.Description = input.Description
 	}
-	if input.Settings != nil {
-		if err := s.applyTeamSettings(ctx, orgID, &team.Settings, input.Settings); err != nil {
+	if input.Settings != nil || input.ClearMaxInboxesPerDomain {
+		in := input.Settings
+		if in == nil {
+			in = &domain.TeamSettings{}
+		}
+		if err := s.applyTeamSettings(ctx, orgID, &team.Settings, in, input.ClearMaxInboxesPerDomain); err != nil {
 			return nil, err
 		}
 	}
@@ -433,10 +438,11 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 }
 
 // applyTeamSettings validates and merges a settings patch. TTLs must parse,
-// be positive and stay within the org's (or platform's) max; an empty string
-// or "inherit" clears a TTL override. The merged default may not exceed the
-// merged max.
-func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cur *domain.TeamSettings, in *domain.TeamSettings) error {
+// be positive and stay within the org's (or platform's) max; an empty string,
+// "inherit" or JSON null (decoded to "" by UpdateTeamInput) clears a TTL
+// override. clearMaxInboxes removes the max_inboxes_per_domain override. The
+// merged default may not exceed the merged max.
+func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cur *domain.TeamSettings, in *domain.TeamSettings, clearMaxInboxes bool) error {
 	org, err := s.orgRepo.GetByID(ctx, orgID)
 	if err != nil {
 		return err
@@ -488,7 +494,9 @@ func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cu
 			return err
 		}
 	}
-	if in.MaxInboxesPerDomain != nil {
+	if clearMaxInboxes {
+		merged.MaxInboxesPerDomain = nil
+	} else if in.MaxInboxesPerDomain != nil {
 		if err := s.validateMaxInboxesPerDomain(*in.MaxInboxesPerDomain); err != nil {
 			return err
 		}
@@ -922,6 +930,16 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 		return nil, err
 	}
 	s.dropInboxKeys(ctx, addrs)
+
+	// Pending invites made in the source org must not put anyone into the
+	// team now that it lives in another org: strip the team from them, or
+	// revoke the ones that only assigned this team. AcceptInvite also skips a
+	// team outside the invite's org, so a failure here cannot leak access.
+	if s.orgSvc != nil {
+		if err := s.orgSvc.CascadeTeamInviteRevocation(ctx, teamID); err != nil {
+			slog.Error("failed to revoke pending invites of a transferred team", "team_id", teamID, "error", err)
+		}
+	}
 
 	updatedTeam, err := s.teamRepo.GetByID(ctx, teamID)
 	if err != nil {

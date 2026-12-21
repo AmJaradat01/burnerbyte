@@ -23,6 +23,7 @@ import {
   Globe, Inbox, Key, Mail, Search, Shield, User, Users, Webhook,
 } from "lucide-react";
 import type { AuditEntry, PaginatedResponse } from "@/types";
+import { AuditExportButton } from "@/components/audit/audit-export-button";
 
 /* ─── Constants ─── */
 
@@ -136,8 +137,12 @@ function isBeforeAfterMetadata(metadata: Record<string, unknown>): boolean {
 /* ─── Main Page ─── */
 
 export default function AuditPage() {
-  const { currentOrg, hasPermission } = useOrgStore();
+  const { currentOrg, hasPermission, roleLoaded } = useOrgStore();
   const { user } = useAuthStore();
+  const isSystemAdmin = !!user?.is_system_admin;
+  // Requests are gated on the permission the endpoint checks, so a member
+  // without org.audit.view no longer fires a request that can only 403.
+  const canViewOrgAudit = isSystemAdmin || hasPermission("org.audit.view");
   const [action, setAction] = useState("");
   const [actorEmail, setActorEmail] = useState("");
   const [resource, setResource] = useState("");
@@ -165,7 +170,7 @@ export default function AuditPage() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["audit", scope, currentOrg?.id, action, actorEmail, resource, resourceName, dateFrom, dateTo, page],
     queryFn: () => api.get<PaginatedResponse<AuditEntry>>(auditPath, params),
-    enabled: scope === "platform" || !!currentOrg,
+    enabled: scope === "platform" ? isSystemAdmin : !!currentOrg && canViewOrgAudit,
   });
 
   const clearFilters = () => { setAction(""); setActorEmail(""); setResource(""); setResourceName(""); setDateFrom(""); setDateTo(""); setPage(1); };
@@ -185,7 +190,7 @@ export default function AuditPage() {
   };
 
   const exportAll = async () => {
-    if (!currentOrg) return;
+    if (!currentOrg || !canViewOrgAudit) return;
     setExporting(true);
     try {
       const filterParams: Record<string, string> = {};
@@ -212,8 +217,9 @@ export default function AuditPage() {
 
   if (!currentOrg && !user?.is_system_admin) return <NoOrgState />;
 
-  const isAdmin = hasPermission("org.audit.view") || user?.is_system_admin;
-  if (!isAdmin) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  // Until the role is loaded an empty permission list means "unknown".
+  if (!isSystemAdmin && !roleLoaded) return null;
+  if (!canViewOrgAudit) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
 
   const uniqueActors = new Set(data?.data?.map((e) => e.actor_email)).size;
   const uniqueActions = new Set(data?.data?.map((e) => e.action)).size;
@@ -347,6 +353,7 @@ export default function AuditPage() {
           {hasFilters && (
             <Button variant="ghost" size="sm" onClick={clearFilters}>Clear</Button>
           )}
+          {scope === "org" && currentOrg && <div className="ml-auto"><AuditExportButton orgId={currentOrg.id} orgSlug={currentOrg.slug} filters={{ action, actor_email: actorEmail, resource_type: resource, resource_name: resourceName, date_from: dateFrom, date_to: dateTo }} /></div>}
         </div>
 
         {/* Quick Filter Chips */}

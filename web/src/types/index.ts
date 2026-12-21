@@ -3,6 +3,11 @@ export interface User {
   email: string;
   display_name: string;
   sso_provider?: string;
+  /** Whether the account has a password. Accounts created through SSO have
+   *  none: they confirm sensitive actions by re-authenticating with their
+   *  identity provider instead. sso_provider alone cannot tell, since a
+   *  password account may also have SSO linked. */
+  has_password?: boolean;
   is_system_admin: boolean;
   email_verified: boolean;
   timezone?: string;
@@ -50,7 +55,10 @@ export interface Team {
   org_id: string;
   name: string;
   slug: string;
-  settings?: { attachments_enabled?: string; max_inbox_ttl?: string };
+  description?: string;
+  is_archived?: boolean;
+  archived_at?: string;
+  settings?: { attachments_enabled?: string; max_inbox_ttl?: string; default_inbox_ttl?: string; max_inboxes_per_domain?: number };
   created_at: string;
   member_count: number;
   domain_count: number;
@@ -71,6 +79,20 @@ export interface Domain {
   active_inboxes: number;
   inboxes_created_count: number;
   team_count: number;
+  status?: string;
+  /** Teams the domain is assigned to; returned by GET /domains/{id} only. */
+  assignments?: { team_id: string; team_name: string; access_level: string }[];
+}
+
+export interface DomainVerificationRecord {
+  id: string;
+  domain_id: string;
+  checked_at: string;
+  mx_result: boolean;
+  txt_result: boolean;
+  spf_result: boolean;
+  trigger_source: string;
+  error_details?: string;
 }
 
 export interface DomainAssignment {
@@ -79,7 +101,7 @@ export interface DomainAssignment {
   domain_id: string;
   domain_name?: string;
   access_level: string;
-  settings: Record<string, unknown>;
+  settings: { attachments_enabled?: string; max_inbox_ttl?: string };
   default_ttl?: string;
   max_ttl?: string;
   created_at: string;
@@ -142,9 +164,15 @@ export interface Webhook {
   events: string[];
   active: boolean;
   failure_count: number;
+  /** Deliveries that exhausted their retries since the last success. */
+  consecutive_failures?: number;
+  /** Set when the dispatcher disabled the webhook automatically. */
+  disabled_reason?: string;
+  disabled_at?: string;
   last_status?: number;
   last_attempt_at?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface APIKey {
@@ -162,6 +190,8 @@ export interface APIKey {
   expires_at?: string;
   revoked_at?: string;
   created_at: string;
+  /** User id of the key's creator; only they may edit or rotate it. */
+  created_by: string;
   created_by_email?: string;
   created_by_name?: string;
   raw_key?: string;
@@ -188,6 +218,8 @@ export interface Session {
   last_used_at: string;
   expires_at: string;
   created_at: string;
+  /** Set by the server on the session this request was made with. */
+  current?: boolean;
 }
 
 export interface PaginatedResponse<T> {
@@ -196,6 +228,30 @@ export interface PaginatedResponse<T> {
   page: number;
   per_page: number;
   total_pages: number;
+}
+
+/** What deactivating a member did to their sign-in sessions. */
+export type SessionsStatus = "revoked" | "retained" | "failed";
+
+/** Response of POST /orgs/{orgId}/members/{userId}/deactivate. */
+export interface DeactivateMemberResponse {
+  message: string;
+  expired_inboxes: number;
+  sessions_revoked: boolean;
+  sessions_status: SessionsStatus;
+}
+
+/** Body of PATCH /admin/users/{userId}: omit a field to leave it alone;
+ *  null clears an override back to the platform default. */
+export interface AdminUserPatch {
+  display_name?: string;
+  is_system_admin?: boolean;
+  email_verified?: boolean;
+  auth_method_lock?: "sso" | "password" | null;
+  max_sessions?: number | null;
+  timezone?: string | null;
+  date_format?: string | null;
+  time_format?: string | null;
 }
 
 export interface Membership {
@@ -254,3 +310,6 @@ export interface Invite {
   expires_at: string;
   created_at: string;
 }
+
+/** A team membership of the signed-in user (GET /orgs/{id}/members/me/teams). */
+export type { MyTeamRole } from "@/lib/permissions";

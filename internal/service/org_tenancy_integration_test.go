@@ -163,8 +163,8 @@ func TestIntegration_DeactivateUser_ExpiresInboxesAndScopesSessionRevocation(t *
 	if !inboxActive(t, pool, inB) {
 		t.Fatal("org B inbox was expired")
 	}
-	if res.SessionsRevoked || sessions.has(user) {
-		t.Fatal("sessions revoked while user still belongs to org B")
+	if res.SessionsRevoked || res.SessionsStatus != SessionsRetained || sessions.has(user) {
+		t.Fatalf("sessions revoked while user still belongs to org B: %+v", res)
 	}
 	if n := count(t, pool, `SELECT COUNT(*) FROM team_memberships WHERE user_id=$1 AND team_id=$2`, user, teamA); n != 0 {
 		t.Fatal("team membership in org A kept")
@@ -174,8 +174,8 @@ func TestIntegration_DeactivateUser_ExpiresInboxesAndScopesSessionRevocation(t *
 	if err != nil {
 		t.Fatalf("deactivate in B: %v", err)
 	}
-	if !res.SessionsRevoked || !sessions.has(user) {
-		t.Fatal("sessions not revoked after last org membership removed")
+	if !res.SessionsRevoked || res.SessionsStatus != SessionsRevoked || !sessions.has(user) {
+		t.Fatalf("sessions not revoked after last org membership removed: %+v", res)
 	}
 	if _, err := svc.DeactivateUser(ctx, orgB, user); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("deactivate non-member: %v", err)

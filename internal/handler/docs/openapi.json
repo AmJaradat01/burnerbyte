@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API",
-    "version": "1.25.1",
+    "version": "1.26.0",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -54,6 +54,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "has_password": {
+            "type": "boolean",
+            "description": "Whether the account has a password. Accounts without one (SSO only) confirm sensitive actions with a recent sign-in instead."
           }
         }
       },
@@ -321,6 +325,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "In GET /auth/sessions: true on the session the request was made with (the access token's `sid`, or the live session of its token family after a refresh). Revoking it signs this browser out."
           }
         }
       },
@@ -395,7 +403,8 @@
           "total_pages": {
             "type": "integer"
           }
-        }
+        },
+        "description": "Envelope of every list endpoint. Lists returned whole (pending invites, the caller's domains) use it too, with page 1 and total_pages 1."
       },
       "SessionLimitError": {
         "type": "object",
@@ -538,9 +547,12 @@
       "perPage": {
         "name": "per_page",
         "in": "query",
+        "description": "Page size, 1-100. A larger value is clamped to 100 (not reset to the default); total and total_pages in the response tell the client to keep paging.",
         "schema": {
           "type": "integer",
-          "default": 20
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
         }
       }
     }
@@ -814,8 +826,117 @@
         ],
         "summary": "Create SSO provider",
         "responses": {
-          "200": {
-            "description": "OK"
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid field"
+          },
+          "409": {
+            "description": "A provider with this name already exists"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Immutable after creation."
+                  },
+                  "provider_type": {
+                    "type": "string",
+                    "enum": [
+                      "google",
+                      "github",
+                      "azure",
+                      "okta",
+                      "oidc"
+                    ]
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string",
+                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
+                  },
+                  "redirect_url": {
+                    "type": "string",
+                    "description": "https (http://localhost allowed for development)."
+                  },
+                  "issuer_url": {
+                    "type": "string",
+                    "description": "Required (https) for okta and oidc."
+                  },
+                  "tenant_id": {
+                    "type": "string",
+                    "description": "Required for azure."
+                  },
+                  "auto_provision": {
+                    "type": "boolean"
+                  },
+                  "default_org_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true,
+                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
+                  },
+                  "allowed_domains": {
+                    "type": "string"
+                  },
+                  "claim_mappings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "claim_name": {
+                          "type": "string"
+                        },
+                        "claim_value": {
+                          "type": "string"
+                        },
+                        "org_role": {
+                          "type": "string",
+                          "default": "member"
+                        },
+                        "team_id": {
+                          "type": "string",
+                          "description": "A team ID, or \"\" for none."
+                        },
+                        "team_role": {
+                          "type": "string",
+                          "description": "Defaults to member when team_id is set; ignored without a team."
+                        }
+                      },
+                      "required": [
+                        "claim_name"
+                      ]
+                    }
+                  },
+                  "custom_claims": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -890,6 +1011,112 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid field, or an attempt to rename the provider"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Immutable after creation."
+                  },
+                  "provider_type": {
+                    "type": "string",
+                    "enum": [
+                      "google",
+                      "github",
+                      "azure",
+                      "okta",
+                      "oidc"
+                    ]
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string",
+                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
+                  },
+                  "redirect_url": {
+                    "type": "string",
+                    "description": "https (http://localhost allowed for development)."
+                  },
+                  "issuer_url": {
+                    "type": "string",
+                    "description": "Required (https) for okta and oidc."
+                  },
+                  "tenant_id": {
+                    "type": "string",
+                    "description": "Required for azure."
+                  },
+                  "auto_provision": {
+                    "type": "boolean"
+                  },
+                  "default_org_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_role": {
+                    "type": "string",
+                    "default": "member"
+                  },
+                  "default_team_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "nullable": true,
+                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
+                  },
+                  "allowed_domains": {
+                    "type": "string"
+                  },
+                  "claim_mappings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "claim_name": {
+                          "type": "string"
+                        },
+                        "claim_value": {
+                          "type": "string"
+                        },
+                        "org_role": {
+                          "type": "string",
+                          "default": "member"
+                        },
+                        "team_id": {
+                          "type": "string",
+                          "description": "A team ID, or \"\" for none."
+                        },
+                        "team_role": {
+                          "type": "string",
+                          "description": "Defaults to member when team_id is set; ignored without a team."
+                        }
+                      },
+                      "required": [
+                        "claim_name"
+                      ]
+                    }
+                  },
+                  "custom_claims": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1131,8 +1358,38 @@
                   },
                   "max_sessions": {
                     "type": "integer",
+                    "nullable": true,
                     "minimum": 1,
-                    "maximum": 100
+                    "maximum": 100,
+                    "description": "Omit to leave unchanged; null clears the per-user override (platform default applies)."
+                  },
+                  "timezone": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "IANA zone, e.g. Europe/Berlin. Omit to leave unchanged; null or \"\" clears it (platform default)."
+                  },
+                  "date_format": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "YYYY-MM-DD",
+                      "MM/DD/YYYY",
+                      "DD/MM/YYYY",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged; null or \"\" clears it."
+                  },
+                  "time_format": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "24h",
+                      "12h",
+                      "",
+                      null
+                    ],
+                    "description": "Omit to leave unchanged; null or \"\" clears it."
                   }
                 }
               }
@@ -1292,7 +1549,8 @@
           "429": {
             "description": "Rate limited"
           }
-        }
+        },
+        "description": "In cookie mode a 409 session conflict also sets the httpOnly login-binding cookie; the pending token can then only be used from this browser."
       }
     },
     "/auth/login/pending-sessions": {
@@ -1301,7 +1559,7 @@
           "Auth"
         ],
         "summary": "Get pending login sessions",
-        "description": "Returns the active sessions for a pending login token without consuming it. Used by the SSO conflict flow to fetch session list for display.",
+        "description": "Returns the active sessions for a pending login token without consuming it. Used by the SSO conflict flow to fetch session list for display. A token issued to a browser can only be read with that browser's login-binding cookie.",
         "security": [],
         "parameters": [
           {
@@ -1340,7 +1598,7 @@
             "description": "Missing token parameter"
           },
           "401": {
-            "description": "Invalid or expired pending login token"
+            "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           }
         }
       }
@@ -1351,7 +1609,7 @@
           "Auth"
         ],
         "summary": "Resolve session conflict",
-        "description": "Complete a pending login by revoking the chosen session. Called after POST /auth/login returns 409.",
+        "description": "Complete a pending login by revoking the chosen session. Called after POST /auth/login returns 409, or after the SSO callback redirects with a session conflict. A pending token issued to a browser (cookie-mode login, SSO) is bound to it through the login-binding cookie and can only be resolved with that cookie; a pending token issued to a non-browser client can never be resolved into a cookie-mode session.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1377,7 +1635,7 @@
             "description": "Missing pending_token or revoke_session_id"
           },
           "401": {
-            "description": "Invalid or expired pending login token"
+            "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
             "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
@@ -1458,8 +1716,35 @@
         ],
         "summary": "Delete account",
         "responses": {
-          "200": {
+          "204": {
             "description": "Account deleted"
+          },
+          "400": {
+            "description": "Password missing or incorrect, or confirm_email does not match the account"
+          },
+          "403": {
+            "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
+          }
+        },
+        "description": "Permanently deletes the caller's account. Accounts with a password send it in `password`. Accounts without one (SSO only) send their email address in `confirm_email` and must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age (default 10 minutes); otherwise the answer is 403 with code `reauth_required`. Not available to API keys.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Required for accounts with a password."
+                  },
+                  "confirm_email": {
+                    "type": "string",
+                    "description": "Required for accounts without a password: the account's email address."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1581,7 +1866,7 @@
           "Auth"
         ],
         "summary": "Refresh tokens",
-        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body. Presenting a token that was already rotated, or racing two refreshes of the same token, is treated as theft: the whole token family is revoked and access tokens already issued from it stop working. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
+        "description": "Rotates the refresh token. The token is read from the request body or, when absent, from the httpOnly refresh cookie (cookie mode). In cookie mode the rotated token is returned via Set-Cookie and omitted from the JSON body.\n\nReuse detection: presenting a token that was already rotated is treated as theft: the whole token family (that one sign-in) is revoked and access tokens already issued from it stop working; the user's other sign-ins are unaffected.\n\nGrace window: a browser sends one refresh cookie from every tab, so two tabs loading at once present the same token twice. A rotated token presented again within jwt.refresh_reuse_grace (default 20s) by the same client (same IP address and user agent as the request that rotated it) is answered from the session that replaced it: an access token bound to that session and, when available, the same successor refresh token the first request received (in cookie mode, the same Set-Cookie). If the successor's refresh token is not available the response carries no refresh token (and no Set-Cookie): keep using the one from the concurrent response. No second token chain is ever created. With security.require_email_verification enabled, unverified accounts cannot refresh (401, code email_unverified).",
         "security": [],
         "requestBody": {
           "required": false,
@@ -1605,10 +1890,17 @@
         },
         "responses": {
           "200": {
-            "description": "Tokens refreshed"
+            "description": "Tokens refreshed. `refresh_token` may be absent in body mode for a request answered within the reuse grace window; keep the current one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPair"
+                }
+              }
+            }
           },
           "401": {
-            "description": "Missing, invalid, expired, or reused refresh token"
+            "description": "Missing, invalid, expired, or reused refresh token (reuse revokes the token family)"
           }
         }
       }
@@ -1652,14 +1944,15 @@
         },
         "responses": {
           "201": {
-            "description": "User created. When security.require_email_verification is enabled no session is issued: `tokens` is null, `verification_required` is true and `code` is `email_unverified`; the user must confirm the address and then sign in.",
+            "description": "Account created and signed in, or (`verification_required: true`, `code: email_unverified`, `user` and `tokens` null) check your inbox: either a new account awaiting verification or an address that already has an account; the two are indistinguishable.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
                     "user": {
-                      "type": "object"
+                      "type": "object",
+                      "nullable": true
                     },
                     "tokens": {
                       "type": "object",
@@ -1679,16 +1972,14 @@
               }
             }
           },
-          "409": {
-            "description": "Email exists"
-          },
           "403": {
             "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
           },
           "429": {
             "description": "Rate limited"
           }
-        }
+        },
+        "description": "Creates an account. When the address already has an account, or when security.require_email_verification is on, the answer is the same 201 with `verification_required: true`, `user: null` and `tokens: null` (the owner of an existing account is emailed that someone tried to register with their address), so registration does not reveal which addresses have accounts. With verification off, a new account is signed in at once and `user` and `tokens` are returned."
       }
     },
     "/auth/reset-password": {
@@ -1713,9 +2004,20 @@
         "summary": "List sessions",
         "responses": {
           "200": {
-            "description": "Sessions list"
+            "description": "Sessions list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Lists the caller's active sessions. The session the request was made with carries `current: true`."
       },
       "delete": {
         "tags": [
@@ -1747,10 +2049,17 @@
           }
         ],
         "responses": {
-          "200": {
+          "204": {
             "description": "Session revoked"
+          },
+          "400": {
+            "description": "Invalid session ID"
+          },
+          "403": {
+            "description": "API keys cannot revoke sessions"
           }
-        }
+        },
+        "description": "Signs one of the caller's sessions out (its whole token family). When it is the session the request was made with, the refresh cookie is cleared as well, so this browser is signed out."
       }
     },
     "/auth/sso-status": {
@@ -1761,10 +2070,75 @@
         "summary": "SSO status",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "allow_registration": {
+                      "type": "boolean"
+                    },
+                    "enforce_sso": {
+                      "type": "boolean",
+                      "description": "Whether an organization of the signed-in caller enforces SSO; false for anonymous callers."
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "provider_type": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    },
+                    "password_policy": {
+                      "type": "object",
+                      "properties": {
+                        "min_length": {
+                          "type": "integer"
+                        },
+                        "require_uppercase": {
+                          "type": "boolean"
+                        },
+                        "require_lowercase": {
+                          "type": "boolean"
+                        },
+                        "require_number": {
+                          "type": "boolean"
+                        },
+                        "require_special": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         },
-        "security": []
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Public SSO and password-policy information for the sign-in pages. Optionally authenticated: with a valid access token, `enforce_sso` reports whether an organization the caller belongs to enforces SSO (which is when the server refuses their password sign-in and password changes). Without one it is false."
       }
     },
     "/auth/sso/exchange": {
@@ -1773,7 +2147,7 @@
           "Auth"
         ],
         "summary": "SSO exchange",
-        "description": "Exchanges the one-time sso_code from the SSO callback redirect for tokens.",
+        "description": "Exchanges the one-time sso_code from the SSO callback redirect for tokens. The code is bound to the browser that completed the callback through an httpOnly login-binding cookie (`__Host-bb_login_binding` over HTTPS, `bb_login_binding` otherwise) and is only redeemable with it, so a code planted in another browser (login CSRF) is refused. Call with credentials.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -1802,7 +2176,7 @@
             "description": "Tokens issued"
           },
           "401": {
-            "description": "Invalid or expired code"
+            "description": "Invalid or expired code, or the code was issued to another browser"
           },
           "403": {
             "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
@@ -2267,7 +2641,14 @@
         "summary": "List my domains",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -2291,9 +2672,51 @@
         "summary": "List notifications",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "user_id": {
+                        "type": "string",
+                        "format": "uuid"
+                      },
+                      "type": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "inbox_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "nullable": true
+                      },
+                      "is_read": {
+                        "type": "boolean"
+                      },
+                      "created_at": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "The caller's 50 most recent notifications, newest first. `inbox_id` is the inbox the notification is about (null when none), so clients can open it."
       }
     },
     "/notifications/mark-all-read": {
@@ -2437,8 +2860,34 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Org deleted"
+          "204": {
+            "description": "Organization deleted"
+          },
+          "400": {
+            "description": "Invalid org ID or body, or password missing for an account with a password"
+          },
+          "403": {
+            "description": "API key, missing permission, incorrect password, or (code `reauth_required`) an account without a password that has not signed in recently; the body then carries `max_age_seconds`"
+          },
+          "500": {
+            "description": "Identity could not be verified or the organization could not be deleted"
+          }
+        },
+        "description": "Permanently deletes the organization (permission `org.delete`). The caller confirms it is them as for DELETE /auth/me: accounts with a password send it in `password` (400 when missing, 403 `incorrect password` when wrong); accounts without one must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age, otherwise the answer is 403 with code `reauth_required` and `max_age_seconds`. Not available to API keys.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "Required for accounts with a password, including those that also have an SSO identity linked. Ignored for accounts without one."
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2867,8 +3316,12 @@
         "responses": {
           "201": {
             "description": "Invite sent"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check."
       },
       "get": {
         "tags": [
@@ -2887,7 +3340,14 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found"
@@ -2917,8 +3377,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Same checks as a single invite; the shared team_assignments are checked once against the inviter's grant rights."
       }
     },
     "/orgs/{orgId}/invites/{inviteId}": {
@@ -3017,8 +3481,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Adds an existing account without an invite. A system admin may add any user; anyone else only a user who already shares an organization with them. An unknown user id and a user who may not be added get the same 404, so ids cannot be probed; invite such users by email."
       }
     },
     "/orgs/{orgId}/members/me": {
@@ -3039,6 +3507,61 @@
           },
           "404": {
             "description": "Not a member of this organization"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/members/me/teams": {
+      "get": {
+        "tags": [
+          "Members"
+        ],
+        "summary": "List own team memberships",
+        "description": "Returns the caller's own team memberships in the organization (archived teams included) with the team role held in each. Resolve a role to its permissions with GET /roles. Any org member may call it; API keys are refused.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's team memberships",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "team_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "team_name": {
+                            "type": "string"
+                          },
+                          "team_slug": {
+                            "type": "string"
+                          },
+                          "role": {
+                            "type": "string"
+                          },
+                          "is_archived": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member of this organization, or called with an API key"
           }
         }
       }
@@ -3116,12 +3639,47 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "User deactivated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "expired_inboxes": {
+                      "type": "integer",
+                      "description": "Inboxes on this organization's domains that were expired."
+                    },
+                    "sessions_revoked": {
+                      "type": "boolean"
+                    },
+                    "sessions_status": {
+                      "type": "string",
+                      "enum": [
+                        "revoked",
+                        "retained",
+                        "failed"
+                      ],
+                      "description": "revoked: signed out everywhere. retained: the user still belongs to another organization, so their sessions stay (access to this organization is already gone). failed: revocation was attempted and failed."
+                    }
+                  },
+                  "required": [
+                    "message",
+                    "expired_inboxes",
+                    "sessions_revoked",
+                    "sessions_status"
+                  ]
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found"
           }
-        }
+        },
+        "description": "Removes the user from the organization and all its teams and expires their inboxes on the org's domains. Sessions are handled here: they are revoked only when the user belongs to no other organization. Clients must not follow this with DELETE /admin/users/{userId}/sessions. Requires org.members.remove."
       }
     },
     "/orgs/{orgId}/settings": {
@@ -3154,6 +3712,65 @@
         "responses": {
           "200": {
             "description": "Settings updated"
+          },
+          "403": {
+            "description": "Quota change by a non-system-admin"
+          }
+        },
+        "description": "Quota fields (max_domains, max_teams, max_inboxes_per_domain, max_attachment_size_mb) can be changed only by a system administrator; sending a quota unchanged is accepted from anyone with org.settings.manage.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "A merge: only the fields present change.",
+                "properties": {
+                  "attachments_enabled": {
+                    "type": "boolean"
+                  },
+                  "enforce_sso": {
+                    "type": "boolean"
+                  },
+                  "default_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration. \"\" or \"inherit\" clears the override."
+                  },
+                  "max_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
+                  },
+                  "renewal_policy": {
+                    "type": "string",
+                    "enum": [
+                      "original",
+                      "default",
+                      "fixed"
+                    ]
+                  },
+                  "renewal_ttl": {
+                    "type": "string",
+                    "description": "Required while renewal_policy is fixed. \"\" clears it."
+                  },
+                  "max_domains": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_teams": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_inboxes_per_domain": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_attachment_size_mb": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -3170,6 +3787,65 @@
         "responses": {
           "200": {
             "description": "Settings updated"
+          },
+          "403": {
+            "description": "Quota change by a non-system-admin"
+          }
+        },
+        "description": "Quota fields (max_domains, max_teams, max_inboxes_per_domain, max_attachment_size_mb) can be changed only by a system administrator; sending a quota unchanged is accepted from anyone with org.settings.manage.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "A merge: only the fields present change.",
+                "properties": {
+                  "attachments_enabled": {
+                    "type": "boolean"
+                  },
+                  "enforce_sso": {
+                    "type": "boolean"
+                  },
+                  "default_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration. \"\" or \"inherit\" clears the override."
+                  },
+                  "max_inbox_ttl": {
+                    "type": "string",
+                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
+                  },
+                  "renewal_policy": {
+                    "type": "string",
+                    "enum": [
+                      "original",
+                      "default",
+                      "fixed"
+                    ]
+                  },
+                  "renewal_ttl": {
+                    "type": "string",
+                    "description": "Required while renewal_policy is fixed. \"\" clears it."
+                  },
+                  "max_domains": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_teams": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_inboxes_per_domain": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "max_attachment_size_mb": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -3188,8 +3864,12 @@
         "responses": {
           "201": {
             "description": "Team created"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires org.teams.create. Assigning domains in the same request (domains) also requires org.domains.manage."
       },
       "get": {
         "tags": [
@@ -3251,7 +3931,8 @@
           "200": {
             "description": "Team updated"
           }
-        }
+        },
+        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain."
       },
       "delete": {
         "tags": [
@@ -3365,8 +4046,12 @@
         "responses": {
           "201": {
             "description": "Key created"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Requires team.apikeys.manage. Every requested scope must be held by the caller in this team right now; when the request is made with an API key, that key must hold team.apikeys.manage and every requested scope as well."
       },
       "get": {
         "tags": [
@@ -3448,8 +4133,15 @@
         "responses": {
           "200": {
             "description": "Key revoked"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
           }
-        }
+        },
+        "description": "Members with team.apikeys.manage may revoke any key of the team. The key's creator may always revoke their own key, whatever their current role. A request made with an API key needs that key to hold team.apikeys.manage."
       },
       "get": {
         "tags": [
@@ -3528,8 +4220,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Only the key's creator may change a key, and the resulting scopes must all be held by the creator (and by the calling key, for a request made with one). Other members with team.apikeys.manage may only disable a key by sending {\"is_active\": false} alone."
       }
     },
     "/orgs/{orgId}/teams/{teamId}/api-keys/{keyId}/rotate": {
@@ -3570,8 +4266,12 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "403": {
+            "description": "Forbidden"
           }
-        }
+        },
+        "description": "Issues a new secret, returned once in raw_key. Only the key's creator may rotate it, and the key's scopes must still be held by the creator (and by the calling key, for a request made with one)."
       }
     },
     "/orgs/{orgId}/teams/{teamId}/archive": {
@@ -4211,8 +4911,15 @@
         "responses": {
           "200": {
             "description": "Setup completed"
+          },
+          "400": {
+            "description": "Invalid field"
+          },
+          "409": {
+            "description": "Setup already completed, or the admin email exists"
           }
-        }
+        },
+        "description": "Creates the admin, organization, SMTP and storage configuration, the first domain and optionally a team, branding and invites, in one transaction. When a team is given, the domain is assigned to it (access_level full, assigned by the admin); the assignment becomes usable once the domain's DNS is verified. The domain name, logo URLs and invites are validated with the rules of the normal endpoints; any invalid invite (format, unknown role, duplicate, the admin's own address) fails the request with 400."
       }
     },
     "/setup/status": {
@@ -4329,10 +5036,14 @@
         ],
         "summary": "Admin stats WS",
         "responses": {
-          "200": {
-            "description": "OK"
+          "101": {
+            "description": "Switching protocols; messages are {\"type\":\"admin.stats\",\"data\":SystemStats}"
+          },
+          "403": {
+            "description": "Not a system admin (non-WebSocket request)"
           }
-        }
+        },
+        "description": "Platform-wide statistics stream (all organizations), for system admins. A WebSocket request from anyone else is upgraded and closed immediately with close code 4403, which clients must treat as final; a plain HTTP request gets 403."
       }
     },
     "/ws/inboxes/{inboxId}": {
@@ -4396,6 +5107,181 @@
           }
         },
         "description": "Issues a single-use ticket (valid 30 seconds) that a browser presents as ?ticket= on a /ws/* upgrade request, which cannot carry an Authorization header. Tickets are accepted only on the /ws/* upgrade routes. Only interactive (JWT) sessions may request one; API keys are refused and should send their Authorization header on the upgrade instead."
+      }
+    },
+    "/orgs/{orgId}/invites/{inviteId}/resend": {
+      "post": {
+        "tags": [
+          "Members"
+        ],
+        "summary": "Resend invite",
+        "description": "Re-issues a pending invite with a new token and expiry and emails it again. The org role, team assignments and allowed_auth are kept. Held to the same checks as creating it: org.members.invite, the right to grant its org role and each of its team roles; its teams must still belong to the org and not be archived. The previous link stops working.",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "inviteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resent invite",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invite"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "No pending invite with this id in the org"
+          },
+          "409": {
+            "description": "The invitee is already a member"
+          }
+        }
+      }
+    },
+    "/auth/sso/{provider}/reauth": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Re-authenticate with a linked SSO provider",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>`. `return_to` is checked against an allowlist (/profile/delete, /settings) and kept with the server-side state, never read from the callback. Not available to API keys.",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider authorization URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redirect_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "redirect_url"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No identity from this provider is linked, the access token names no session, or `return_to` is not an allowed page"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "API keys cannot re-authenticate"
+          },
+          "404": {
+            "description": "SSO provider not configured"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "return_to": {
+                    "type": "string",
+                    "enum": [
+                      "/profile/delete",
+                      "/settings"
+                    ],
+                    "default": "/profile/delete",
+                    "description": "App page to return to after the provider."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/resend-verification": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Resend the email verification link",
+        "description": "Mails a new verification link to an account that has not verified its address. The answer is the same whether or not the address has an account, is already verified, or was sent a link in the last two minutes, so it reveals nothing about which addresses exist. Rate limited per IP (rate_limit.verification_resend per hour).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Request accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing email"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
       }
     }
   }

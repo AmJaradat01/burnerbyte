@@ -5,6 +5,12 @@ import { api } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useOrgStore } from "@/stores/org-store";
 import { useAuthStore } from "@/stores/auth-store";
+import { apiKeyActions } from "@/lib/api-key-actions";
+import { usePermissions } from "@/hooks/use-permissions";
+import { pickTeam, teamsWith } from "@/lib/permissions";
+import { clampPage } from "@/lib/pagination";
+import { revocableKeyIds } from "@/lib/selection";
+import { TeamSwitcher } from "@/components/layout/team-switcher";
 import { useRoles, type PermissionInfo } from "@/hooks/use-roles";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -46,6 +52,7 @@ import {
   Clock,
   Copy,
   Edit2,
+  Power,
   Globe,
   Key,
   Plus,
@@ -123,31 +130,47 @@ function buildScopeLabelMap(permissions: PermissionInfo[]): Map<string, string> 
 // ---------------------------------------------------------------------------
 
 export default function ApiKeysPage() {
-  const { currentOrg, currentTeam, hasPermission } = useOrgStore();
-  const { user } = useAuthStore();
+  const { currentOrg, currentTeam, teams } = useOrgStore();
+  const perms = usePermissions();
   const { teamPermissions } = useRoles();
   const qc = useQueryClient();
-  const [page, setPage] = useState(1);
+  const [pageState, setPageState] = useState<{ teamId: string | null; page: number }>({ teamId: null, page: 1 });
   const [detailKey, setDetailKey] = useState<APIKey | null>(null);
+  const [selection, setSelection] = useState<{ teamId: string | null; ids: Set<string> }>({ teamId: null, ids: new Set() });
 
   const scopeLabelMap = useMemo(() => buildScopeLabelMap(teamPermissions), [teamPermissions]);
 
+  // Team leads reach this page through their team role, org admins through
+  // the org-level fallback; only teams the user may view are offered.
+  const allowedTeams = teamsWith(perms.ctx, teams, "team.apikeys.view");
+  const team = pickTeam(allowedTeams, currentTeam);
+  const canManage = perms.canTeam(team?.id, "team.apikeys.manage");
+  const page = pageState.teamId === (team?.id ?? null) ? pageState.page : 1;
+  const setPage = (p: number) => setPageState({ teamId: team?.id ?? null, page: p });
+  const selected = selection.teamId === (team?.id ?? null) ? selection.ids : new Set<string>();
+  const setSelected = (ids: Set<string>) => setSelection({ teamId: team?.id ?? null, ids });
+
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["api-keys", currentTeam?.id, page],
+    queryKey: ["api-keys", team?.id, page],
     queryFn: () =>
       api.get<PaginatedResponse<APIKey>>(
-        `/orgs/${currentOrg!.id}/teams/${currentTeam!.id}/api-keys`,
+        `/orgs/${currentOrg!.id}/teams/${team!.id}/api-keys`,
         { page: String(page), per_page: "20" },
       ),
-    enabled: !!currentOrg && !!currentTeam,
+    enabled: !!currentOrg && !!team,
   });
+
+  const lastPage = data?.total_pages;
+  if (data && lastPage !== undefined && page > 1 && clampPage(page, lastPage) !== page) {
+    setPage(clampPage(page, lastPage));
+  }
 
   const revoke = useMutation({
     mutationFn: (id: string) =>
-      api.del(`/orgs/${currentOrg!.id}/teams/${currentTeam!.id}/api-keys/${id}`),
+      api.del(`/orgs/${currentOrg!.id}/teams/${team!.id}/api-keys/${id}`),
     onMutate: async (id) => {
       await qc.cancelQueries({ queryKey: ["api-keys"] });
-      const key = ["api-keys", currentTeam?.id, page];
+      const key = ["api-keys", team?.id, page];
       const prev = qc.getQueryData(key);
       qc.setQueryData(key, (old: PaginatedResponse<APIKey> | undefined) =>
         old ? { ...old, data: old.data.filter((k) => k.id !== id) } : old,
@@ -162,15 +185,43 @@ export default function ApiKeysPage() {
     onSuccess: () => toast.success("API key revoked"),
   });
 
-  if (!currentTeam) return <NoTeamState resource="API keys" />;
+  const bulkRevoke = useMutation({
+    mutationFn: (ids: string[]) =>
+      api.post<{ revoked: number; skipped: string[] }>(
+        `/orgs/${currentOrg!.id}/teams/${team!.id}/api-keys/bulk-revoke`,
+        { key_ids: ids },
+      ),
+    onSuccess: (res) => {
+      setSelected(new Set());
+      const skipped = res?.skipped?.length ?? 0;
+      toast.success(
+        `Revoked ${res?.revoked ?? 0} ${(res?.revoked ?? 0) === 1 ? "key" : "keys"}` +
+          (skipped > 0 ? `; ${skipped} skipped (already revoked or not found)` : ""),
+      );
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to revoke keys"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["api-keys"] }),
+  });
 
-  const isAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
-  if (!isAdmin)
+  if (!currentOrg || teams.length === 0) return <NoTeamState resource="API keys" />;
+  if (!perms.loaded) return <ApiKeyListSkeleton />;
+  if (!team)
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <p className="text-muted-foreground">You don&apos;t have permission to access this page.</p>
       </div>
     );
+
+  const pageKeys = data?.data ?? [];
+  const selectable = revocableKeyIds(pageKeys);
+  const selectedOnPage = selectable.filter((id) => selected.has(id));
+  const allSelected = selectable.length > 0 && selectedOnPage.length === selectable.length;
+  const toggleOne = (id: string, on: boolean) => {
+    const next = new Set(selected);
+    if (on) next.add(id);
+    else next.delete(id);
+    setSelected(next);
+  };
 
   const total = data?.total ?? data?.data?.length ?? 0;
   const activeCount = (data?.data ?? []).filter(
@@ -192,17 +243,60 @@ export default function ApiKeysPage() {
             <h1 className="text-headline">API Keys</h1>
             <p className="text-sm text-muted-foreground tabular-nums">
               {total > 0
-                ? `${total} ${total === 1 ? "key" : "keys"} · ${activeCount} active${inactiveCount > 0 ? `, ${inactiveCount} inactive` : ""} · Programmatic access for ${currentTeam.name}.`
-                : `Manage programmatic access for ${currentTeam.name}.`}
+                ? `${total} ${total === 1 ? "key" : "keys"} · ${activeCount} active${inactiveCount > 0 ? `, ${inactiveCount} inactive` : ""} · Programmatic access for ${team.name}.`
+                : `Manage programmatic access for ${team.name}.`}
             </p>
           </div>
         </div>
-        <CreateApiKeyDialog
-          orgId={currentOrg!.id}
-          teamId={currentTeam.id}
-          teamPermissions={teamPermissions}
-        />
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          <TeamSwitcher teams={allowedTeams} value={team} />
+          {canManage && (
+            <CreateApiKeyDialog
+              orgId={currentOrg.id}
+              teamId={team.id}
+              teamPermissions={teamPermissions}
+            />
+          )}
+        </div>
       </header>
+
+      {canManage && selectable.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2 text-sm">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-primary"
+              checked={allSelected}
+              onChange={(e) => {
+                const next = new Set(selected);
+                for (const id of selectable) {
+                  if (e.target.checked) next.add(id);
+                  else next.delete(id);
+                }
+                setSelected(next);
+              }}
+              aria-label="Select all keys on this page"
+            />
+            Select all on this page
+          </label>
+          <span className="text-muted-foreground tabular-nums">{selected.size} selected</span>
+          {selected.size > 0 && (
+            <div className="ml-auto flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>Clear</Button>
+              <ConfirmDialog
+                trigger={
+                  <Button variant="destructive" size="sm" className="gap-1.5" disabled={bulkRevoke.isPending}>
+                    <Ban className="h-3.5 w-3.5" /> {bulkRevoke.isPending ? "Revoking…" : `Revoke ${selected.size}`}
+                  </Button>
+                }
+                title={`Revoke ${selected.size} API ${selected.size === 1 ? "key" : "keys"}?`}
+                description="The selected keys stop working immediately. This cannot be undone."
+                onConfirm={() => bulkRevoke.mutate([...selected])}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Key list */}
       {isError ? (
@@ -215,7 +309,7 @@ export default function ApiKeysPage() {
             <EmptyState
               icon={Key}
               title="No API keys"
-              description="Create an API key for programmatic access to inboxes and emails."
+              description={canManage ? "Create an API key for programmatic access to inboxes and emails." : "This team has no API keys yet. A team lead or org admin can create one."}
             />
           ) : (
             <div className="space-y-4">
@@ -224,6 +318,9 @@ export default function ApiKeysPage() {
                   key={k.id}
                   apiKey={k}
                   scopeLabelMap={scopeLabelMap}
+                  canManage={canManage}
+                  selected={selected.has(k.id)}
+                  onSelectChange={(on) => toggleOne(k.id, on)}
                   onRevoke={() => revoke.mutate(k.id)}
                   onClick={() => setDetailKey(k)}
                 />
@@ -238,8 +335,9 @@ export default function ApiKeysPage() {
       {detailKey && (
         <KeyDetailDialog
           apiKey={detailKey}
-          orgId={currentOrg!.id}
-          teamId={currentTeam.id}
+          orgId={currentOrg.id}
+          teamId={team.id}
+          canManage={canManage}
           teamPermissions={teamPermissions}
           scopeLabelMap={scopeLabelMap}
           open={!!detailKey}
@@ -262,11 +360,17 @@ export default function ApiKeysPage() {
 function ApiKeyCard({
   apiKey: k,
   scopeLabelMap,
+  canManage,
+  selected,
+  onSelectChange,
   onRevoke,
   onClick,
 }: {
   apiKey: APIKey;
   scopeLabelMap: Map<string, string>;
+  canManage: boolean;
+  selected: boolean;
+  onSelectChange: (on: boolean) => void;
   onRevoke: () => void;
   onClick: () => void;
 }) {
@@ -293,6 +397,17 @@ function ApiKeyCard({
       <CardHeader className="pb-3">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0 flex-1">
+            {canManage && !isRevoked && (
+              <input
+                type="checkbox"
+                className="mt-3 h-4 w-4 shrink-0 accent-primary"
+                checked={selected}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onChange={(e) => onSelectChange(e.target.checked)}
+                aria-label={`Select API key ${k.name}`}
+              />
+            )}
             <div className="flex items-center justify-center h-10 w-10 rounded-lg shrink-0 bg-muted text-muted-foreground">
               <Key className="h-5 w-5" />
             </div>
@@ -327,7 +442,7 @@ function ApiKeyCard({
               </button>
             </div>
           </div>
-          <div onClick={(e) => e.stopPropagation()}>
+          {canManage && !isRevoked && <div onClick={(e) => e.stopPropagation()}>
             <ConfirmDialog
               trigger={
                 <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive shrink-0" aria-label={`Revoke API key "${k.name}"`}>
@@ -338,7 +453,7 @@ function ApiKeyCard({
               description={`"${k.name}" will immediately stop working. This cannot be undone.`}
               onConfirm={onRevoke}
             />
-          </div>
+          </div>}
         </div>
       </CardHeader>
       <CardContent className="pt-0 space-y-2">
@@ -811,6 +926,7 @@ function KeyDetailDialog({
   apiKey: initialKey,
   orgId,
   teamId,
+  canManage,
   teamPermissions,
   scopeLabelMap,
   open,
@@ -820,6 +936,7 @@ function KeyDetailDialog({
   apiKey: APIKey;
   orgId: string;
   teamId: string;
+  canManage: boolean;
   teamPermissions: PermissionInfo[];
   scopeLabelMap: Map<string, string>;
   open: boolean;
@@ -842,6 +959,24 @@ function KeyDetailDialog({
 
   const isExpired = key.expires_at && new Date(key.expires_at) < new Date();
   const isRevoked = !!key.revoked_at;
+  const userId = useAuthStore((s) => s.user?.id);
+  const actions = apiKeyActions(key, { userId, canManage });
+  const [deactivating, setDeactivating] = useState(false);
+
+  const handleDeactivate = async () => {
+    setDeactivating(true);
+    try {
+      // A non-creator may send exactly this body and nothing else.
+      await api.patch(`/orgs/${orgId}/teams/${teamId}/api-keys/${key.id}`, { is_active: false });
+      qc.invalidateQueries({ queryKey: ["api-key-detail", teamId, key.id] });
+      toast.success("API key deactivated");
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to deactivate key");
+    } finally {
+      setDeactivating(false);
+    }
+  };
 
   const handleRotate = async () => {
     setRotating(true);
@@ -1005,13 +1140,16 @@ function KeyDetailDialog({
             </div>
 
             {/* Actions */}
-            {!isRevoked && (
+            {(actions.edit || actions.rotate || actions.deactivate || actions.revoke) && (
               <>
                 <Separator />
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditing(true)}>
-                    <Edit2 className="h-3.5 w-3.5" /> Edit
-                  </Button>
+                  {actions.edit && (
+                    <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditing(true)}>
+                      <Edit2 className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                  )}
+                  {actions.rotate && (
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="gap-1.5" disabled={rotating}>
@@ -1023,6 +1161,21 @@ function KeyDetailDialog({
                     onConfirm={handleRotate}
                     variant="default"
                   />
+                  )}
+                  {actions.deactivate && (
+                    <ConfirmDialog
+                      trigger={
+                        <Button variant="outline" size="sm" className="gap-1.5" disabled={deactivating}>
+                          <Power className="h-3.5 w-3.5" /> Deactivate
+                        </Button>
+                      }
+                      title="Deactivate API key?"
+                      description={`"${key.name}" will stop working until its creator re-activates it. Only the creator can edit or rotate this key.`}
+                      onConfirm={handleDeactivate}
+                      variant="default"
+                    />
+                  )}
+                  {actions.revoke && (
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive">
@@ -1033,7 +1186,13 @@ function KeyDetailDialog({
                     description={`"${key.name}" will immediately stop working. This cannot be undone.`}
                     onConfirm={handleRevoke}
                   />
+                  )}
                 </div>
+                {!actions.edit && actions.revoke && (
+                  <p className="text-xs text-muted-foreground">
+                    Only the key&apos;s creator{key.created_by_email ? ` (${key.created_by_email})` : ""} can edit or rotate it.
+                  </p>
+                )}
               </>
             )}
           </div>

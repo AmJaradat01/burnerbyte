@@ -47,6 +47,7 @@ export default function SessionsPage() {
   const logout = useAuthStore((s) => s.logout);
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revokeConfirmText, setRevokeConfirmText] = useState("");
+  const [signOutOpen, setSignOutOpen] = useState(false);
 
   const { data: sessions, isLoading, isError, refetch } = useQuery({
     queryKey: ["sessions"],
@@ -139,6 +140,22 @@ export default function SessionsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Ending this device's own session is signing out, so say so. */}
+      <Dialog open={signOutOpen} onOpenChange={setSignOutOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Sign out of this device?</DialogTitle>
+            <DialogDescription>
+              This is the session you are using now. Ending it signs you out here; your other sessions stay signed in.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSignOutOpen(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => { setSignOutOpen(false); void logout(); }}>Sign out</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Card>
         <CardContent className="overflow-x-auto pt-6">
           {isLoading ? (
@@ -158,10 +175,8 @@ export default function SessionsPage() {
               </TableHeader>
               <TableBody>
                 {sessions?.map((s) => {
-                  // Heuristic: the most recently used session is likely the current one
-                  const isCurrent = sessions.length > 0 && s.id === sessions.reduce((a, b) =>
-                    new Date(a.last_used_at) > new Date(b.last_used_at) ? a : b
-                  ).id;
+                  // The server marks the session this request came from.
+                  const isCurrent = s.current === true;
                   const parsed = parseUserAgent(s.user_agent);
                   return (
                   <TableRow key={s.id} className={isCurrent ? "bg-success/5" : ""}>
@@ -182,7 +197,12 @@ export default function SessionsPage() {
                     <TableCell className="text-xs text-muted-foreground">{new Date(s.expires_at).toLocaleDateString()}</TableCell>
                     <TableCell>
                       {!isCurrent && <Button variant="ghost" size="sm" onClick={() => revoke.mutate(s.id)} aria-label={`Revoke session from ${parsed.browser} on ${parsed.os}`}>Revoke</Button>}
-                      {isCurrent && <span className="text-xs text-muted-foreground">This device</span>}
+                      {isCurrent && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-muted-foreground">This device</span>
+                          <Button variant="ghost" size="sm" onClick={() => setSignOutOpen(true)} aria-label="Sign out of this device">Sign out</Button>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                   );

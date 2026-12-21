@@ -39,6 +39,12 @@ func (h *TeamHandler) CreateTeam(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	// Assigning domains is what POST .../teams/{teamId}/domains does, and that
+	// requires org.domains.manage. Creating a team must not be a way around
+	// it for a role that may only create teams.
+	if len(input.Domains) > 0 && checkOrgPermission(w, r, orgID, "org.domains.manage") {
+		return
+	}
 	result, err := h.svc.CreateTeam(r.Context(), orgID, input, uc.UserID)
 	if err != nil {
 		writeServiceError(w, err)
@@ -97,6 +103,37 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, paginatedResponse(teams, total, page, perPage))
 	}
+}
+
+// ListMyTeamRoles returns the caller's own team memberships in the org with
+// the team role held in each. Any member of the org may read their own rows;
+// API keys are refused because they are confined to a single team.
+func (h *TeamHandler) ListMyTeamRoles(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
+	if rejectAPIKey(w, r) {
+		return
+	}
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return
+	}
+	if !uc.IsSystemAdmin {
+		if _, err := RBAC.GetOrgRole(r.Context(), uc.UserID, orgID); err != nil {
+			writeError(w, http.StatusForbidden, rbac.ErrNotOrgMember.Error())
+			return
+		}
+	}
+	roles, err := h.svc.ListMyTeamRoles(r.Context(), orgID, uc.UserID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list team memberships")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": roles})
 }
 
 func (h *TeamHandler) GetTeam(w http.ResponseWriter, r *http.Request) {

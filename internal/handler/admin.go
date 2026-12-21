@@ -393,7 +393,12 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// absent field. With *string both decoded to nil and the lock could
 		// never be cleared.
 		AuthMethodLock json.RawMessage `json:"auth_method_lock,omitempty"`
-		MaxSessions    *int            `json:"max_sessions,omitempty"`
+		// The same for the optional overrides below: absent leaves the value
+		// alone, null clears it (back to the platform default).
+		MaxSessions json.RawMessage `json:"max_sessions,omitempty"`
+		Timezone    json.RawMessage `json:"timezone,omitempty"`
+		DateFormat  json.RawMessage `json:"date_format,omitempty"`
+		TimeFormat  json.RawMessage `json:"time_format,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -404,15 +409,33 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "cannot remove your own system admin status")
 		return
 	}
-	if input.DisplayName != nil {
-		if err := auth.ValidateDisplayName(*input.DisplayName); err != nil {
+	update := service.AdminUserUpdate{
+		DisplayName:   input.DisplayName,
+		IsSystemAdmin: input.IsSystemAdmin,
+		EmailVerified: input.EmailVerified,
+	}
+	if update.MaxSessions, err = parseNullableInt(input.MaxSessions, "max_sessions"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, f := range []struct {
+		raw  json.RawMessage
+		name string
+		dst  *service.Nullable[string]
+	}{
+		{input.Timezone, "timezone", &update.Timezone},
+		{input.DateFormat, "date_format", &update.DateFormat},
+		{input.TimeFormat, "time_format", &update.TimeFormat},
+	} {
+		if *f.dst, err = parseNullableString(f.raw, f.name); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
-	// Validate max_sessions when provided
-	if input.MaxSessions != nil && (*input.MaxSessions < 1 || *input.MaxSessions > 100) {
-		writeError(w, http.StatusBadRequest, "max_sessions must be between 1 and 100")
+	// Validate everything before the auth-method lock is applied, so a bad
+	// field cannot leave the lock changed behind a 400.
+	if err := update.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	lockSet, lock, err := parseAuthMethodLock(input.AuthMethodLock)
@@ -438,7 +461,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, input.DisplayName, input.IsSystemAdmin, input.EmailVerified, input.MaxSessions)
+	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, update)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update user")
 		return
@@ -448,13 +471,57 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if lockSet {
 		lockMeta = authMethodLockLabel(lock)
 	}
-	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": lockMeta, "max_sessions": input.MaxSessions}
+	meta := map[string]any{"email": user.Email, "display_name": input.DisplayName, "is_system_admin": input.IsSystemAdmin, "email_verified": input.EmailVerified, "auth_method_lock": lockMeta}
 	if beforeUser != nil {
-		meta["before"] = map[string]any{"display_name": beforeUser.DisplayName, "is_system_admin": beforeUser.IsSystemAdmin, "email_verified": beforeUser.EmailVerified, "max_sessions": beforeUser.MaxSessions}
-		meta["after"] = map[string]any{"display_name": user.DisplayName, "is_system_admin": user.IsSystemAdmin, "email_verified": user.EmailVerified, "max_sessions": user.MaxSessions}
+		meta["before"] = adminUserAuditView(beforeUser)
+		meta["after"] = adminUserAuditView(user)
 	}
 	auditRecordEnhanced(r, uuid.Nil, "admin.user_updated", "user", userID, user.Email, meta)
 	writeJSON(w, http.StatusOK, user)
+}
+
+// adminUserAuditView is the before/after snapshot recorded for an admin user
+// edit.
+func adminUserAuditView(u *domain.User) map[string]any {
+	return map[string]any{
+		"display_name": u.DisplayName, "is_system_admin": u.IsSystemAdmin, "email_verified": u.EmailVerified,
+		"max_sessions": u.MaxSessions, "timezone": u.Timezone, "date_format": u.DateFormat, "time_format": u.TimeFormat,
+	}
+}
+
+// parseNullableInt decodes an optional integer PATCH field: absent means no
+// change, null clears the value.
+func parseNullableInt(raw json.RawMessage, field string) (service.Nullable[int], error) {
+	if len(raw) == 0 {
+		return service.Nullable[int]{}, nil
+	}
+	if string(raw) == "null" {
+		return service.Nullable[int]{Set: true}, nil
+	}
+	var v int
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return service.Nullable[int]{}, fmt.Errorf("%s must be an integer or null", field)
+	}
+	return service.Nullable[int]{Set: true, Value: &v}, nil
+}
+
+// parseNullableString decodes an optional string PATCH field: absent means no
+// change, null or "" clears the value.
+func parseNullableString(raw json.RawMessage, field string) (service.Nullable[string], error) {
+	if len(raw) == 0 {
+		return service.Nullable[string]{}, nil
+	}
+	if string(raw) == "null" {
+		return service.Nullable[string]{Set: true}, nil
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return service.Nullable[string]{}, fmt.Errorf("%s must be a string or null", field)
+	}
+	if v = strings.TrimSpace(v); v == "" {
+		return service.Nullable[string]{Set: true}, nil
+	}
+	return service.Nullable[string]{Set: true, Value: &v}, nil
 }
 
 // parseAuthMethodLock decodes the auth_method_lock field of an admin user
@@ -785,52 +852,18 @@ func (h *AdminHandler) CreateSSOProvider(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "SSO provider repository not configured")
 		return
 	}
-	var input domain.SSOProvider
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	input, err := decodeSSOProviderRequest(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if input.Name == "" || input.ProviderType == "" || input.ClientID == "" || input.ClientSecret == "" {
-		writeError(w, http.StatusBadRequest, "name, provider_type, client_id, and client_secret are required")
+	if err := validateSSOProvider(r.Context(), input, true, h.lookupTeam); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if input.RedirectURL == "" {
-		writeError(w, http.StatusBadRequest, "redirect_url is required")
-		return
-	}
-	if !strings.HasPrefix(input.RedirectURL, "https://") && !strings.HasPrefix(input.RedirectURL, "http://localhost") {
-		writeError(w, http.StatusBadRequest, "redirect_url must use HTTPS (except localhost for development)")
-		return
-	}
-	validTypes := map[string]bool{"google": true, "github": true, "azure": true, "okta": true, "oidc": true}
-	if !validTypes[input.ProviderType] {
-		writeError(w, http.StatusBadRequest, "provider_type must be one of: google, github, azure, okta, oidc")
-		return
-	}
-	if (input.ProviderType == "okta" || input.ProviderType == "oidc") && input.IssuerURL == "" {
-		writeError(w, http.StatusBadRequest, "issuer_url is required for okta and oidc provider types")
-		return
-	}
-	if (input.ProviderType == "okta" || input.ProviderType == "oidc") && input.IssuerURL != "" {
-		if !strings.HasPrefix(input.IssuerURL, "https://") {
-			writeError(w, http.StatusBadRequest, "issuer_url must use HTTPS")
-			return
-		}
-	}
-	if input.ProviderType == "azure" && input.TenantID == "" {
-		writeError(w, http.StatusBadRequest, "tenant_id is required for azure provider type")
-		return
-	}
-
 	input.ID = uuid.New()
-	if input.DefaultOrgRole == "" {
-		input.DefaultOrgRole = "member"
-	}
-	if input.DefaultTeamRole == "" {
-		input.DefaultTeamRole = "member"
-	}
 
-	if err := h.ssoProviderRepo.Create(r.Context(), &input); err != nil {
+	if err := h.ssoProviderRepo.Create(r.Context(), input); err != nil {
 		if err.Error() == "conflict: resource already exists" {
 			writeError(w, http.StatusConflict, "a provider with this name already exists")
 			return
@@ -888,9 +921,22 @@ func (h *AdminHandler) UpdateSSOProvider(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var input domain.SSOProvider
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	input, err := decodeSSOProviderRequest(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// The name keys every linked identity (users.sso_provider, the callback
+	// URL); renaming would orphan them.
+	if strings.TrimSpace(input.Name) == "" {
+		input.Name = existing.Name
+	}
+	if strings.TrimSpace(input.Name) != existing.Name {
+		writeError(w, http.StatusBadRequest, "provider name cannot be changed")
+		return
+	}
+	if err := validateSSOProvider(r.Context(), input, false, h.lookupTeam); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -901,7 +947,7 @@ func (h *AdminHandler) UpdateSSOProvider(w http.ResponseWriter, r *http.Request)
 		input.ClientSecretEncrypted = existing.ClientSecretEncrypted
 	}
 
-	if err := h.ssoProviderRepo.Update(r.Context(), &input); err != nil {
+	if err := h.ssoProviderRepo.Update(r.Context(), input); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update SSO provider")
 		return
 	}
@@ -956,13 +1002,13 @@ func (h *AdminHandler) TestSSOConnection(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "SSO manager not configured")
 		return
 	}
-	var input domain.SSOProvider
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
+	input, err := decodeSSOProviderRequest(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	result, err := h.ssoMgr.TestConnection(r.Context(), input)
+	result, err := h.ssoMgr.TestConnection(r.Context(), *input)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "test connection failed")
 		return
@@ -973,6 +1019,15 @@ func (h *AdminHandler) TestSSOConnection(w http.ResponseWriter, r *http.Request)
 	})
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// lookupTeam resolves a team for SSO provider validation; nil when the
+// handler has no team repository.
+func (h *AdminHandler) lookupTeam(ctx context.Context, id uuid.UUID) (*domain.Team, error) {
+	if h.teamRepo == nil {
+		return nil, fmt.Errorf("team repository not configured")
+	}
+	return h.teamRepo.GetByID(ctx, id)
 }
 
 func (h *AdminHandler) reloadSSOProviders(ctx context.Context) {

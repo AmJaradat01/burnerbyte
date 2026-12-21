@@ -41,7 +41,13 @@ type InboxService struct {
 	teamRepo       *postgres.TeamRepo
 	counterRepo    *postgres.CounterRepo
 	cfg            *config.Config
+	perms          TeamPermissionChecker
 }
+
+// SetTeamPermissionChecker installs the RBAC check the flat /inboxes routes
+// run against the caller's team role. Without one, every operation that
+// needs a team permission is refused.
+func (s *InboxService) SetTeamPermissionChecker(p TeamPermissionChecker) { s.perms = p }
 
 func NewInboxService(
 	db TxBeginner,
@@ -285,8 +291,10 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 func errInboxNotFound() error { return notFound("inbox not found") }
 
 // accessibleInbox loads the inbox if userID created it and is still a member
-// of the team holding its domain assignment.
-func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+// of the team holding its domain assignment, and the caller's team role (or
+// org-role fallback) holds perm in that team. Unknown and unreachable inboxes
+// are 404; a reachable inbox the role may not act on is 403.
+func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID, perm string) (*domain.Inbox, error) {
 	inbox, err := s.inboxRepo.GetAccessibleByID(ctx, id, userID)
 	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
@@ -299,25 +307,42 @@ func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID
 	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID); err != nil {
 		return nil, errInboxNotFound()
 	}
+	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, perm); err != nil {
+		return nil, err
+	}
 	return inbox, nil
 }
 
+// AuthorizeInboxStream returns the inbox when the caller may subscribe to its
+// live email stream. The stream carries new-mail events for the inbox, so the
+// caller's team role must hold both team.inboxes.view and team.emails.view;
+// an API key is held to its team and scopes by the same check.
+func (s *InboxService) AuthorizeInboxStream(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+	inbox, err := s.accessibleInbox(ctx, id, userID, permInboxesView)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, permEmailsView); err != nil {
+		return nil, err
+	}
+	return inbox, nil
+}
+
+// GetInbox returns the inbox for a caller holding team.inboxes.view.
 func (s *InboxService) GetInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
-	return s.accessibleInbox(ctx, id, userID)
+	return s.accessibleInbox(ctx, id, userID, permInboxesView)
 }
 
 func (s *InboxService) ListByTeamWithStatus(ctx context.Context, teamID, userID uuid.UUID, status string, page, perPage int) ([]domain.Inbox, int, error) {
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.inboxRepo.ListByTeamWithStatus(ctx, teamID, userID, status, page, perPage)
 }
 
 func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, extension string) (*domain.Inbox, error) {
-	inbox, err := s.accessibleInbox(ctx, id, userID)
+	inbox, err := s.accessibleInbox(ctx, id, userID, permInboxesManage)
 	if err != nil {
 		return nil, err
 	}
@@ -416,34 +441,48 @@ func (s *InboxService) resolveRenewalDuration(ctx context.Context, inbox *domain
 	}
 }
 
-func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) error {
-	inbox, err := s.accessibleInbox(ctx, id, userID)
+// DeleteInbox deletes the inbox for a caller holding team.inboxes.manage and
+// returns what was deleted, so the caller can audit it without a separate
+// read (which would also demand team.inboxes.view).
+func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
+	inbox, err := s.accessibleInbox(ctx, id, userID, permInboxesManage)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if n, err := s.inboxRepo.CountEmails(ctx, id); err == nil {
+		inbox.EmailCount = n
 	}
 
 	if err := s.inboxRepo.Delete(ctx, id); err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := s.redisInboxRepo.Delete(ctx, inbox.FullAddress); err != nil {
 		slog.Error("redis: failed to delete inbox cache", "address", inbox.FullAddress, "error", err)
 	}
-	return nil
+	return inbox, nil
 }
 
 func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
+	perPage = domain.ClampPerPage(perPage)
+	// Only the teams whose inboxes the caller could open count: the user is
+	// still a member and their team role (or org-role fallback) holds
+	// team.inboxes.view. An API key additionally sees only its own team,
+	// which RequireTeamPermissionCtx enforces through the team binding.
+	teams, err := s.inboxRepo.ListInboxTeamsForUser(ctx, userID)
+	if err != nil {
+		return nil, 0, err
 	}
-	// An API key only sees the inboxes on its own team's domains.
-	if teamID, isKey := auth.APIKeyTeam(ctx); isKey {
-		return s.inboxRepo.ListByUserInTeamWithStatus(ctx, userID, teamID, status, search, page, perPage)
+	allowed := make([]uuid.UUID, 0, len(teams))
+	for _, t := range teams {
+		if requireTeamPermission(ctx, s.perms, userID, t.OrgID, t.TeamID, permInboxesView) == nil {
+			allowed = append(allowed, t.TeamID)
+		}
 	}
-	return s.inboxRepo.ListByUserWithStatus(ctx, userID, status, search, page, perPage)
+	return s.inboxRepo.ListByUserInTeamsWithStatus(ctx, userID, allowed, status, search, page, perPage)
 }
 
 func (s *InboxService) CreateInboxByAssignment(ctx context.Context, assignmentID, userID uuid.UUID, input domain.CreateInboxInput) (*domain.Inbox, error) {
@@ -463,7 +502,17 @@ func (s *InboxService) CreateInboxByAssignment(ctx context.Context, assignmentID
 	// An API key may only create inboxes on its own team's assignments. The
 	// creator's membership of another team does not extend to the key.
 	if teamID, isKey := auth.APIKeyTeam(ctx); isKey && teamID != assignment.TeamID {
-		return nil, fmt.Errorf("domain assignment not found")
+		return nil, notFound("domain assignment not found")
+	}
+	orgID, err := s.teamRepo.GetTeamOrgID(ctx, assignment.TeamID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("domain assignment not found")
+		}
+		return nil, err
+	}
+	if err := requireTeamPermission(ctx, s.perms, userID, orgID, assignment.TeamID, permInboxesCreate); err != nil {
+		return nil, err
 	}
 	return s.CreateInbox(ctx, assignment.TeamID, assignment.DomainID, userID, input)
 }

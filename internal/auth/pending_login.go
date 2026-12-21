@@ -26,6 +26,15 @@ type PendingLogin struct {
 	// password login. Carried so the session created on resolution has the
 	// same auth method as the login that was interrupted.
 	SSOProviderName *string `json:"sso_provider_name,omitempty"`
+	// BindingHash is the SHA-256 of the login-binding cookie set in the
+	// browser the login started in, or "" for a login by a non-browser client
+	// (no cookie mode). A bound pending login can only be listed and resolved
+	// by a request presenting that cookie; an unbound one can never be
+	// resolved into a browser (cookie-mode) session. Without this, a pending
+	// token from the attacker's own login, planted in a victim's
+	// /login#session_conflict link, signed the victim in to the attacker's
+	// account.
+	BindingHash string `json:"binding_hash,omitempty"`
 }
 
 // PendingLoginStore is a Redis-backed store for pending login tokens used

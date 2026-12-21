@@ -171,12 +171,8 @@ func (h *InboxHandler) DeleteInbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid inbox ID")
 		return
 	}
-	inbox, err := h.svc.GetInbox(r.Context(), id, uc.UserID)
+	inbox, err := h.svc.DeleteInbox(r.Context(), id, uc.UserID)
 	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	if err := h.svc.DeleteInbox(r.Context(), id, uc.UserID); err != nil {
 		writeServiceError(w, err)
 		return
 	}

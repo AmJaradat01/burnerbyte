@@ -3,7 +3,9 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, API_BASE } from "@/lib/api";
+import { isEmailUnverified } from "@/lib/login-binding";
+import { ResendVerification } from "@/components/resend-verification";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
 import { useQuery } from "@tanstack/react-query";
@@ -36,7 +38,6 @@ interface InvitePreview {
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
 interface SSOStatus { enabled: boolean; allow_registration: boolean; enforce_sso?: boolean; providers?: SSOStatusProvider[]; }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080/api/v1";
 const REDIRECT_DELAY_MS = 3000;
 
 function describePreviewError(err: unknown): string {
@@ -71,6 +72,12 @@ export default function InvitePage() {
     { kind: "accepted" } | { kind: "mismatch" } | { kind: "error"; message: string } | null
   >(null);
   const [mode, setMode] = useState<"login" | "register">("register");
+  // After "Create account & join" the server answers the same way whether or
+  // not the invited address already has an account (it does not reveal which),
+  // so the page guides both cases: verify the new account, or sign in with the
+  // existing one. The invite is accepted automatically once signed in.
+  const [registrationPending, setRegistrationPending] = useState(false);
+  const [unverified, setUnverified] = useState(false);
   const acceptingRef = useRef(false);
 
   // Form state
@@ -154,10 +161,9 @@ export default function InvitePage() {
       if (mode === "register") {
         const result = await register(preview.email, password, displayName, token ?? undefined);
         if (result.verificationRequired) {
-          // No session until the address is verified; the invite stays
-          // pending and can be accepted after signing in.
-          toast.success(result.message ?? "Account created. Verify your email address, then sign in to accept the invite.");
+          setRegistrationPending(true);
           setMode("login");
+          setPassword("");
           setSubmitting(false);
           return;
         }
@@ -166,14 +172,8 @@ export default function InvitePage() {
       }
       // After auth, the useEffect will detect user and auto-accept
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed";
-      // If email already registered, switch to login mode
-      if (mode === "register" && msg.toLowerCase().includes("already registered")) {
-        setMode("login");
-        toast.error("This email already has an account. Please sign in instead.");
-      } else {
-        toast.error(msg);
-      }
+      if (mode === "login" && isEmailUnverified(err)) setUnverified(true);
+      toast.error(err instanceof Error ? err.message : "Failed");
       setSubmitting(false);
     }
   };
@@ -333,6 +333,26 @@ export default function InvitePage() {
           )}
 
           {/* Password form — shown when allowed_auth permits password or when showing all */}
+          {registrationPending && (
+            <div role="status" className="rounded-lg border p-3 space-y-2 text-sm">
+              <p className="font-medium">Check your inbox at {preview?.email}</p>
+              <p className="text-muted-foreground">
+                If this is a new account, open the verification link we sent, then sign in below to join.
+                If you already have an account with this address, just sign in below with your existing
+                password (or <Link href="/forgot-password" className="text-primary hover:underline">reset it</Link>);
+                the invite is accepted as soon as you are signed in.
+              </p>
+              {preview?.email && <ResendVerification email={preview.email} />}
+            </div>
+          )}
+
+          {unverified && !registrationPending && preview?.email && (
+            <div className="rounded-lg border p-3 space-y-2 text-sm">
+              <p>Verify your email address first, then sign in to join.</p>
+              <ResendVerification email={preview.email} />
+            </div>
+          )}
+
           {showPasswordForm && !enforceSSO && (
             <form onSubmit={handleSubmit} className="space-y-3">
               <div className="space-y-1.5">

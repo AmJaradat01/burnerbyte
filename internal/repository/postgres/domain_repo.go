@@ -204,9 +204,7 @@ func (r *DomainRepo) ListByOrgFiltered(ctx context.Context, orgID uuid.UUID, fil
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	offset := (page - 1) * perPage
 
 	listArgs := append(args, perPage, offset)
@@ -277,8 +275,10 @@ func (r *DomainRepo) ListByPage(ctx context.Context, page, perPage int) ([]domai
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 500 {
+	if perPage < 1 {
 		perPage = 100
+	} else if perPage > 500 {
+		perPage = 500
 	}
 	offset := (page - 1) * perPage
 	rows, err := r.db.Query(ctx,

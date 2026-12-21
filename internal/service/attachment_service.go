@@ -50,7 +50,13 @@ type AttachmentService struct {
 	maxSizeMBFn    func() int
 	presignedTTL   time.Duration
 	deletionQueue  deletionDequeuer
+	perms          TeamPermissionChecker
 }
+
+// SetTeamPermissionChecker installs the RBAC check attachment downloads run
+// against the caller's team role (team.emails.view). Without one, downloads
+// are refused.
+func (s *AttachmentService) SetTeamPermissionChecker(p TeamPermissionChecker) { s.perms = p }
 
 // SetMaxSizeMBSource makes the platform attachment-size cap a live value
 // (e.g. cfg.RuntimeDefaults().MaxAttachmentSizeMB) instead of the number
@@ -167,8 +173,8 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, us
 }
 
 // checkOwnership returns nil only when userID owns the inbox the attachment's
-// email belongs to and is still a member of the team holding that inbox's
-// domain assignment. This is the single authorization rule for attachment
+// email belongs to, is still a member of the team holding that inbox's
+// domain assignment, and holds team.emails.view there. This is the single authorization rule for attachment
 // access; anything else is "attachment not found" so ids can't be probed.
 func (s *AttachmentService) checkOwnership(ctx context.Context, a *domain.Attachment, userID uuid.UUID) error {
 	email, err := s.emailRepo.GetByID(ctx, a.EmailID)
@@ -178,13 +184,19 @@ func (s *AttachmentService) checkOwnership(ctx context.Context, a *domain.Attach
 		}
 		return err
 	}
-	if _, err := s.inboxRepo.GetAccessibleByID(ctx, email.InboxID, userID); err != nil {
+	inbox, err := s.inboxRepo.GetAccessibleByID(ctx, email.InboxID, userID)
+	if err != nil {
 		if errors.Is(err, postgres.ErrNotFound) {
 			return notFound("attachment not found")
 		}
 		return err
 	}
-	return enforceAPIKeyInboxTeam(ctx, s.inboxRepo, email.InboxID)
+	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, email.InboxID); err != nil {
+		return err
+	}
+	// Reading an attachment is reading the email: the caller's team role
+	// must hold team.emails.view.
+	return requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, permEmailsView)
 }
 
 // AuthorizeKeyAccess verifies that userID may read the file served at the given

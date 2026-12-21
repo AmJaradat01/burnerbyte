@@ -51,6 +51,47 @@ type OrgService struct {
 	// platformMaxTTL returns the platform ceiling for org max_inbox_ttl (nil or
 	// 0 = no ceiling). A func so runtime platform-setting changes apply.
 	platformMaxTTL func() time.Duration
+
+	// grants decides whether the inviting user may hand out a team role
+	// (see SetTeamRoleGrantChecker).
+	grants TeamRoleGrantChecker
+	// inviteMXCheck returns the invite email-domain DNS check mode.
+	inviteMXCheck func() string
+}
+
+// TeamRoleGrantChecker decides whether the caller in ctx may give newRole in
+// teamID. *rbac.Checker satisfies it: the caller's own team rank, unless
+// their org role holds org.teams.manage; system admins are exempt.
+type TeamRoleGrantChecker interface {
+	RequireCanGrantTeamRoleCtx(ctx context.Context, orgID, teamID uuid.UUID, newRole string) error
+}
+
+// SetTeamRoleGrantChecker installs the rule invites are held to when they
+// assign team roles: the same one as a direct team role grant. Without it,
+// an invite that assigns any team is refused.
+func (s *OrgService) SetTeamRoleGrantChecker(g TeamRoleGrantChecker) { s.grants = g }
+
+// SetInviteMXCheck sets the source of the invite email-domain DNS check mode
+// (defaults.invite_mx_check). A func so runtime changes apply.
+func (s *OrgService) SetInviteMXCheck(f func() string) { s.inviteMXCheck = f }
+
+func (s *OrgService) mxCheckMode() string {
+	if s.inviteMXCheck == nil {
+		return InviteMXCheckOn
+	}
+	return NormalizeInviteMXCheck(s.inviteMXCheck())
+}
+
+// requireCanGrantTeamRole applies the team-role grant rule for the caller in
+// ctx, failing closed when no checker is configured.
+func (s *OrgService) requireCanGrantTeamRole(ctx context.Context, orgID, teamID uuid.UUID, role string) error {
+	if s.grants == nil {
+		return fmt.Errorf("cannot grant team role %q: team role grants are not configured", role)
+	}
+	if err := s.grants.RequireCanGrantTeamRoleCtx(ctx, orgID, teamID, role); err != nil {
+		return fmt.Errorf("cannot grant team role %q in team %s: %w", role, teamID, err)
+	}
+	return nil
 }
 
 // SessionRevoker revokes every session of a user.
@@ -167,9 +208,7 @@ func (s *OrgService) ListUserOrgs(ctx context.Context, userID uuid.UUID, page, p
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.orgRepo.ListByUser(ctx, userID, page, perPage)
 }
 
@@ -180,8 +219,12 @@ func (s *OrgService) UpdateOrg(ctx context.Context, orgID uuid.UUID, input domai
 	}
 
 	if input.Name != nil {
-		org.Name = *input.Name
-		org.Slug = generateSlug(*input.Name)
+		name, err := ValidateOrgName(*input.Name)
+		if err != nil {
+			return nil, err
+		}
+		org.Name = name
+		org.Slug = generateSlug(name)
 	}
 	if input.LogoURL != nil {
 		if *input.LogoURL != "" {
@@ -218,73 +261,104 @@ func parsePositiveTTL(field, v string) (time.Duration, error) {
 	return d, nil
 }
 
-// UpdateSettings merges the provided org settings. Quotas are platform
-// limits: only system admins may change them (isSystemAdmin), otherwise an
-// org admin could lift their own caps. TTL fields must be positive durations,
-// default_inbox_ttl may not exceed the effective max, and max_inbox_ttl may not
-// exceed the platform maximum. renewal_policy/renewal_ttl are now persisted.
+// intChanged reports whether a quota field in a settings patch would change
+// the stored value. An absent field (nil) never changes anything.
+func intChanged(patch, stored *int) bool {
+	if patch == nil {
+		return false
+	}
+	return stored == nil || *stored != *patch
+}
+
+// ttlPatch resolves one TTL field of a settings patch: absent (nil) leaves
+// the stored value, an empty or "inherit" value clears the override (nil),
+// anything else is kept as given and validated by the caller.
+func ttlPatch(patch, stored *string) (result *string, cleared bool) {
+	if patch == nil {
+		return stored, false
+	}
+	if v := strings.TrimSpace(*patch); v == "" || v == "inherit" {
+		return nil, true
+	}
+	return patch, false
+}
+
+// UpdateSettings merges the provided org settings.
+//
+// Quotas are platform limits: only system admins may change them
+// (isSystemAdmin), otherwise an org admin could lift their own caps. The check
+// compares against the stored value, so a client that echoes back the whole
+// settings object, quotas included, is not refused for a value it did not
+// change; only an actual change needs a system admin. The same applies to a
+// max_inbox_ttl above the platform maximum that a system admin set.
+//
+// TTL fields must be positive durations; "" or "inherit" clears the org's
+// override so the platform default applies again. default_inbox_ttl may not
+// exceed the effective max, and max_inbox_ttl may not exceed the platform
+// maximum.
 func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settings domain.OrgSettings, isSystemAdmin bool) (*domain.Organization, error) {
 	org, err := s.orgRepo.GetByID(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
+	cur := org.Settings
 
-	quotaChange := settings.MaxDomains != nil || settings.MaxTeams != nil ||
-		settings.MaxInboxesPerDomain != nil || settings.MaxAttachmentSizeMB != nil
+	quotaChange := intChanged(settings.MaxDomains, cur.MaxDomains) ||
+		intChanged(settings.MaxTeams, cur.MaxTeams) ||
+		intChanged(settings.MaxInboxesPerDomain, cur.MaxInboxesPerDomain) ||
+		intChanged(settings.MaxAttachmentSizeMB, cur.MaxAttachmentSizeMB)
 	if quotaChange && !isSystemAdmin {
 		return nil, ErrQuotaSettingRequiresSystemAdmin
 	}
 
-	// Validate ranges
-	if settings.MaxAttachmentSizeMB != nil && *settings.MaxAttachmentSizeMB < 1 {
+	// Validate ranges of the values that change. An unchanged echo of a
+	// stored value is accepted as is.
+	if intChanged(settings.MaxAttachmentSizeMB, cur.MaxAttachmentSizeMB) && *settings.MaxAttachmentSizeMB < 1 {
 		return nil, fmt.Errorf("max_attachment_size_mb must be >= 1")
 	}
-	if settings.MaxDomains != nil && *settings.MaxDomains < 1 {
+	if intChanged(settings.MaxDomains, cur.MaxDomains) && *settings.MaxDomains < 1 {
 		return nil, fmt.Errorf("max_domains must be >= 1")
 	}
-	if settings.MaxTeams != nil && *settings.MaxTeams < 1 {
+	if intChanged(settings.MaxTeams, cur.MaxTeams) && *settings.MaxTeams < 1 {
 		return nil, fmt.Errorf("max_teams must be >= 1")
 	}
-	if settings.MaxInboxesPerDomain != nil && *settings.MaxInboxesPerDomain < 1 {
+	if intChanged(settings.MaxInboxesPerDomain, cur.MaxInboxesPerDomain) && *settings.MaxInboxesPerDomain < 1 {
 		return nil, fmt.Errorf("max_inboxes_per_domain must be >= 1")
 	}
 
 	// TTLs: validate the merged result so a partial update can't leave
 	// default > max.
-	maxTTLStr := org.Settings.MaxInboxTTL
-	if settings.MaxInboxTTL != nil {
-		maxTTLStr = settings.MaxInboxTTL
-	}
-	defTTLStr := org.Settings.DefaultInboxTTL
-	if settings.DefaultInboxTTL != nil {
-		defTTLStr = settings.DefaultInboxTTL
-	}
+	maxTTLStr, _ := ttlPatch(settings.MaxInboxTTL, cur.MaxInboxTTL)
+	defTTLStr, _ := ttlPatch(settings.DefaultInboxTTL, cur.DefaultInboxTTL)
+	renewalTTLStr, _ := ttlPatch(settings.RenewalTTL, cur.RenewalTTL)
+
 	var platformMax time.Duration
 	if s.platformMaxTTL != nil {
 		platformMax = s.platformMaxTTL()
 	}
 	effectiveMax := platformMax
-	if settings.MaxInboxTTL != nil {
-		d, err := parsePositiveTTL("max_inbox_ttl", *settings.MaxInboxTTL)
+	if maxTTLStr != nil && maxTTLStr != cur.MaxInboxTTL {
+		d, err := parsePositiveTTL("max_inbox_ttl", *maxTTLStr)
 		if err != nil {
 			return nil, err
 		}
-		if platformMax > 0 && d > platformMax && !isSystemAdmin {
+		unchanged := cur.MaxInboxTTL != nil && strings.TrimSpace(*cur.MaxInboxTTL) == strings.TrimSpace(*maxTTLStr)
+		if platformMax > 0 && d > platformMax && !isSystemAdmin && !unchanged {
 			return nil, fmt.Errorf("max_inbox_ttl exceeds the platform maximum (%s)", platformMax)
 		}
 	}
 	if maxTTLStr != nil {
-		if d, err := time.ParseDuration(*maxTTLStr); err == nil && d > 0 {
+		if d, err := time.ParseDuration(strings.TrimSpace(*maxTTLStr)); err == nil && d > 0 {
 			effectiveMax = d
 		}
 	}
-	if settings.DefaultInboxTTL != nil {
-		if _, err := parsePositiveTTL("default_inbox_ttl", *settings.DefaultInboxTTL); err != nil {
+	if defTTLStr != nil && defTTLStr != cur.DefaultInboxTTL {
+		if _, err := parsePositiveTTL("default_inbox_ttl", *defTTLStr); err != nil {
 			return nil, err
 		}
 	}
 	if defTTLStr != nil && effectiveMax > 0 {
-		if d, err := time.ParseDuration(*defTTLStr); err == nil && d > effectiveMax {
+		if d, err := time.ParseDuration(strings.TrimSpace(*defTTLStr)); err == nil && d > effectiveMax {
 			return nil, fmt.Errorf("default_inbox_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
 		}
 	}
@@ -296,12 +370,12 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 			return nil, fmt.Errorf("renewal_policy must be one of original, default, fixed")
 		}
 	}
-	renewalPolicy := org.Settings.RenewalPolicy
+	renewalPolicy := cur.RenewalPolicy
 	if settings.RenewalPolicy != nil {
 		renewalPolicy = settings.RenewalPolicy
 	}
-	if settings.RenewalTTL != nil {
-		d, err := parsePositiveTTL("renewal_ttl", *settings.RenewalTTL)
+	if renewalTTLStr != nil && renewalTTLStr != cur.RenewalTTL {
+		d, err := parsePositiveTTL("renewal_ttl", *renewalTTLStr)
 		if err != nil {
 			return nil, err
 		}
@@ -309,26 +383,17 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 			return nil, fmt.Errorf("renewal_ttl exceeds max_inbox_ttl (%s)", effectiveMax)
 		}
 	}
-	if renewalPolicy != nil && *renewalPolicy == "fixed" {
-		renewalTTL := org.Settings.RenewalTTL
-		if settings.RenewalTTL != nil {
-			renewalTTL = settings.RenewalTTL
-		}
-		if renewalTTL == nil || strings.TrimSpace(*renewalTTL) == "" {
-			return nil, fmt.Errorf("renewal_ttl is required when renewal_policy is fixed")
-		}
+	if renewalPolicy != nil && *renewalPolicy == "fixed" && renewalTTLStr == nil {
+		return nil, fmt.Errorf("renewal_ttl is required when renewal_policy is fixed")
 	}
 
 	// Merge: only overwrite fields that are provided
 	if settings.AttachmentsEnabled != nil {
 		org.Settings.AttachmentsEnabled = settings.AttachmentsEnabled
 	}
-	if settings.DefaultInboxTTL != nil {
-		org.Settings.DefaultInboxTTL = settings.DefaultInboxTTL
-	}
-	if settings.MaxInboxTTL != nil {
-		org.Settings.MaxInboxTTL = settings.MaxInboxTTL
-	}
+	org.Settings.DefaultInboxTTL = defTTLStr
+	org.Settings.MaxInboxTTL = maxTTLStr
+	org.Settings.RenewalTTL = renewalTTLStr
 	if settings.MaxAttachmentSizeMB != nil {
 		org.Settings.MaxAttachmentSizeMB = settings.MaxAttachmentSizeMB
 	}
@@ -346,9 +411,6 @@ func (s *OrgService) UpdateSettings(ctx context.Context, orgID uuid.UUID, settin
 	}
 	if settings.RenewalPolicy != nil {
 		org.Settings.RenewalPolicy = settings.RenewalPolicy
-	}
-	if settings.RenewalTTL != nil {
-		org.Settings.RenewalTTL = settings.RenewalTTL
 	}
 
 	if err := s.orgRepo.Update(ctx, org); err != nil {
@@ -371,22 +433,38 @@ func (s *OrgService) ListMembers(ctx context.Context, orgID uuid.UUID, page, per
 	if page < 1 {
 		page = 1
 	}
-	if perPage < 1 || perPage > 100 {
-		perPage = 20
-	}
+	perPage = domain.ClampPerPage(perPage)
 	return s.orgRepo.ListMembers(ctx, orgID, page, perPage)
 }
 
-// DirectAddMember adds an existing user directly to the org without the invite flow.
-// Used for single-org systems where the admin wants to add a user who already has an account.
-func (s *OrgService) DirectAddMember(ctx context.Context, orgID, userID uuid.UUID, role string) error {
+// errDirectAddUnavailable is the single answer for a user who does not exist
+// and for one who may not be added directly, so user ids cannot be probed.
+var errDirectAddUnavailable = notFound("user not found or cannot be added directly; invite them by email instead")
+
+// DirectAddMember adds an existing user directly to the org without the invite
+// flow. A system admin may add any user. Anyone else may only add a user who
+// already shares an org with them: enrolling an arbitrary account by UUID
+// added people to orgs without their consent and exposed their email through
+// the member list. Everyone else is invited by email, which they accept.
+func (s *OrgService) DirectAddMember(ctx context.Context, orgID, actorID uuid.UUID, actorIsSystemAdmin bool, userID uuid.UUID, role string) error {
 	if !rbac.ValidOrgRole(role) {
 		return fmt.Errorf("invalid role: %s", role)
 	}
-	// Verify user exists
 	if s.userRepo != nil {
 		if _, err := s.userRepo.GetByID(ctx, userID); err != nil {
-			return fmt.Errorf("user not found")
+			if errors.Is(err, postgres.ErrNotFound) {
+				return errDirectAddUnavailable
+			}
+			return err
+		}
+	}
+	if !actorIsSystemAdmin {
+		shared, err := s.orgRepo.UsersShareOrg(ctx, actorID, userID)
+		if err != nil {
+			return err
+		}
+		if !shared {
+			return errDirectAddUnavailable
 		}
 	}
 	membership := &domain.OrgMembership{
@@ -440,7 +518,19 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID, targetUserID uuid.UU
 type DeactivateResult struct {
 	ExpiredInboxes  int  `json:"expired_inboxes"`
 	SessionsRevoked bool `json:"sessions_revoked"`
+	// SessionsStatus says what happened to the user's sign-in sessions:
+	// SessionsRevoked, SessionsRetained (the user still belongs to another
+	// organization, so their sessions stay; access to this org is already
+	// gone) or SessionsRevokeFailed.
+	SessionsStatus string `json:"sessions_status"`
 }
+
+// Values of DeactivateResult.SessionsStatus.
+const (
+	SessionsRevoked      = "revoked"
+	SessionsRetained     = "retained"
+	SessionsRevokeFailed = "failed"
+)
 
 // DeactivateUser removes a user from the org and all its teams and cuts their
 // access to the org's data:
@@ -518,11 +608,19 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 			}
 		}
 	}
-	if remainingOrgs == 0 && s.sessions != nil {
+	switch {
+	case remainingOrgs > 0:
+		res.SessionsStatus = SessionsRetained
+	case s.sessions == nil:
+		slog.Error("deactivate: no session revoker configured", "user_id", targetUserID)
+		res.SessionsStatus = SessionsRevokeFailed
+	default:
 		if err := s.sessions.RevokeAllByUser(ctx, targetUserID); err != nil {
 			slog.Error("deactivate: failed to revoke sessions", "user_id", targetUserID, "error", err)
+			res.SessionsStatus = SessionsRevokeFailed
 		} else {
 			res.SessionsRevoked = true
+			res.SessionsStatus = SessionsRevoked
 			if s.accessRevoker != nil {
 				s.accessRevoker.MarkRevoked(ctx, targetUserID)
 			}
@@ -547,13 +645,10 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 	if len(parts) != 2 || !emailDomainRe.MatchString(parts[1]) {
 		return nil, fmt.Errorf("invalid email domain")
 	}
-	// DNS check: verify the domain has MX or A records (catches completely fake domains)
-	emailDomain := parts[1]
-	if _, err := lookupMX(emailDomain); err != nil {
-		// No MX records — try A record as fallback (some domains deliver mail via A)
-		if _, err := lookupHost(emailDomain); err != nil {
-			return nil, fmt.Errorf("email domain %q does not exist or has no mail server", emailDomain)
-		}
+	// DNS check: the domain must be able to receive mail (MX, or an A/AAAA
+	// fallback). Resolver failures are not treated as a missing domain.
+	if err := checkEmailDomain(s.mxCheckMode(), parts[1]); err != nil {
+		return nil, err
 	}
 	if !rbac.ValidOrgRole(input.OrgRole) {
 		return nil, fmt.Errorf("invalid org_role: %s", input.OrgRole)
@@ -604,12 +699,21 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 			return nil, fmt.Errorf("team does not belong to this organization")
 		}
 
+		if team.IsArchived {
+			return nil, fmt.Errorf("team %s is archived", id)
+		}
+
 		// Default team_role to "member" when team_id is provided but team_role is nil
 		if input.TeamRole == nil {
 			defaultRole := "member"
 			input.TeamRole = &defaultRole
 		} else if !rbac.ValidTeamRole(*input.TeamRole) {
 			return nil, fmt.Errorf("invalid team_role: %s", *input.TeamRole)
+		}
+		// The invite hands out this team role on acceptance, so the inviter
+		// must be allowed to grant it directly.
+		if err := s.requireCanGrantTeamRole(ctx, orgID, id, *input.TeamRole); err != nil {
+			return nil, err
 		}
 	}
 
@@ -650,11 +754,18 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, err
 	}
 
-	// Send invite email. The request context is cancelled as soon as the
-	// response is written, so the task works on its own context with its own
-	// bound; using ctx here made the org lookup fail (empty org name in the
-	// invite) whenever the response won the race. bgtask lets shutdown wait
-	// for the send instead of closing the database under it.
+	s.sendInviteEmail(orgID, input.Email, token)
+
+	return invite, nil
+}
+
+// sendInviteEmail mails the accept link for token. The request context is
+// cancelled as soon as the response is written, so the task works on its own
+// context with its own bound; using the request context made the org lookup
+// fail (empty org name in the invite) whenever the response won the race.
+// bgtask lets shutdown wait for the send instead of closing the database
+// under it.
+func (s *OrgService) sendInviteEmail(orgID uuid.UUID, email, token string) {
 	bgtask.Go("invite-email", func(taskCtx context.Context) {
 		bg, cancel := context.WithTimeout(taskCtx, mailer.DefaultSendTimeout+10*time.Second)
 		defer cancel()
@@ -663,7 +774,7 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 			orgName = org.Name
 		}
 		acceptURL := fmt.Sprintf("%s/invite?token=%s", s.baseURL, token)
-		if err := s.mailer.SendContext(bg, input.Email, "You've been invited", "invite.html", map[string]string{
+		if err := s.mailer.SendContext(bg, email, "You've been invited", "invite.html", map[string]string{
 			"OrgName":     orgName,
 			"InviterName": "A team member",
 			"AcceptURL":   acceptURL,
@@ -672,8 +783,86 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 			slog.Error("failed to send invite email", "error", err)
 		}
 	})
+}
 
-	return invite, nil
+// GetPendingInvite returns a pending invite of orgID, or not found.
+func (s *OrgService) GetPendingInvite(ctx context.Context, orgID, inviteID uuid.UUID) (*domain.Invite, error) {
+	inv, err := s.orgRepo.GetInviteInOrg(ctx, orgID, inviteID)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("invite not found")
+		}
+		return nil, err
+	}
+	if inv.AcceptedAt != nil {
+		return nil, notFound("invite not found")
+	}
+	return inv, nil
+}
+
+// ResendInvite re-issues a pending invite with a fresh token and expiry and
+// mails it again. Unlike re-creating it, every field is kept: org role, team
+// assignments (and the legacy single team) and allowed_auth. The invite is
+// re-validated as if it were being created now: its teams must still be in
+// the org and not archived, the caller in ctx must be allowed to grant each
+// team role, and the invitee must not have joined meanwhile. The caller's
+// right to grant the org role is checked by the handler.
+func (s *OrgService) ResendInvite(ctx context.Context, orgID, inviteID, actorID uuid.UUID) (*domain.Invite, error) {
+	inv, err := s.GetPendingInvite(ctx, orgID, inviteID)
+	if err != nil {
+		return nil, err
+	}
+	if s.isOrgMember(ctx, orgID, inv.Email) {
+		return nil, fmt.Errorf("user is already a member of this organization")
+	}
+	if err := s.validateAllowedAuth(ctx, inv.AllowedAuth); err != nil {
+		return nil, err
+	}
+	assignments, err := s.orgRepo.GetInviteTeamAssignments(ctx, inv.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.validateTeamAssignments(ctx, orgID, assignments); err != nil {
+		return nil, err
+	}
+	if inv.TeamID != nil {
+		team, err := s.teamRepo.GetByID(ctx, *inv.TeamID)
+		if err != nil || team.OrgID != orgID {
+			return nil, fmt.Errorf("team %s does not belong to this organization", *inv.TeamID)
+		}
+		if team.IsArchived {
+			return nil, fmt.Errorf("team %s is archived", *inv.TeamID)
+		}
+		role := "member"
+		if inv.TeamRole != nil {
+			role = *inv.TeamRole
+		}
+		if err := s.requireCanGrantTeamRole(ctx, orgID, *inv.TeamID, role); err != nil {
+			return nil, err
+		}
+	}
+
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("generate invite token: %w", err)
+	}
+	token := hex.EncodeToString(b)
+	expiresAt := time.Now().Add(s.inviteExpiry)
+	if err := s.orgRepo.RefreshInvite(ctx, orgID, inv.ID, token, expiresAt, actorID); err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("invite not found")
+		}
+		return nil, err
+	}
+	inv.ExpiresAt = expiresAt
+	inv.InvitedBy = &actorID
+	inv.TeamAssignments = assignments
+	if inv.TeamAssignments == nil {
+		inv.TeamAssignments = []domain.InviteTeamAssign{}
+	}
+
+	s.sendInviteEmail(orgID, inv.Email, token)
+	return inv, nil
 }
 
 // AcceptInviteResult holds the result of accepting an invite, including optional team info.
@@ -763,6 +952,14 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 				}
 				continue
 			}
+			if team.OrgID != invite.OrgID {
+				// The team moved to another org after the invite was made:
+				// joining it would make the invitee a member of a team in an
+				// org they do not belong to.
+				slog.Warn("team no longer belongs to the invite's org, skipping team assignment",
+					"team_id", a.TeamID, "invite_id", invite.ID, "user_id", userID)
+				continue
+			}
 			if team.IsArchived {
 				slog.Warn("team is archived during invite acceptance, skipping team assignment",
 					"team_id", a.TeamID, "team_name", team.Name, "invite_id", invite.ID, "user_id", userID)
@@ -793,6 +990,9 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 			} else {
 				return nil, fmt.Errorf("look up team: %w", err)
 			}
+		} else if team.OrgID != invite.OrgID {
+			slog.Warn("team no longer belongs to the invite's org, skipping team assignment",
+				"team_id", invite.TeamID, "invite_id", invite.ID, "user_id", userID)
 		} else if team.IsArchived {
 			slog.Warn("team is archived during invite acceptance, skipping team assignment",
 				"team_id", invite.TeamID, "team_name", team.Name, "invite_id", invite.ID, "user_id", userID)
@@ -989,6 +1189,7 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 	}
 
 	// Phase 1: Validate ALL emails upfront
+	mxMode := s.mxCheckMode()
 	seen := make(map[string]bool)
 	var validEmails []string
 	for _, rawEmail := range input.Emails {
@@ -1017,13 +1218,11 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 			continue
 		}
 
-		// DNS check
-		emailDomain := parts[1]
-		if _, err := lookupMX(emailDomain); err != nil {
-			if _, err := lookupHost(emailDomain); err != nil {
-				result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: fmt.Sprintf("email domain %q does not exist or has no mail server", emailDomain)})
-				continue
-			}
+		// DNS check (resolver failures are not a missing domain; see
+		// checkEmailDomain)
+		if err := checkEmailDomain(mxMode, parts[1]); err != nil {
+			result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: err.Error()})
+			continue
 		}
 
 		// Check if already a member
@@ -1227,7 +1426,9 @@ func (s *OrgService) validateAllowedAuth(ctx context.Context, allowedAuth []stri
 	return nil
 }
 
-// validateTeamAssignments validates team assignments for an invite.
+// validateTeamAssignments validates team assignments for an invite: each team
+// exists in orgID and is not archived, each role exists, and the caller in ctx
+// may grant each role in its team.
 func (s *OrgService) validateTeamAssignments(ctx context.Context, orgID uuid.UUID, assignments []domain.InviteTeamAssign) error {
 	if len(assignments) == 0 {
 		return nil
@@ -1260,6 +1461,12 @@ func (s *OrgService) validateTeamAssignments(ctx context.Context, orgID uuid.UUI
 		}
 		if !rbac.ValidTeamRole(role) {
 			return fmt.Errorf("invalid team_role: %s", role)
+		}
+		// The invite hands this role out on acceptance without any further
+		// check, so the inviter must be allowed to grant it directly: their
+		// own team rank, unless their org role holds org.teams.manage.
+		if err := s.requireCanGrantTeamRole(ctx, orgID, a.TeamID, role); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -16,13 +18,30 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
-type OrgHandler struct {
-	svc      *service.OrgService
-	userRepo *postgres.UserRepo
+// IdentityConfirmer checks that the caller of an irreversible action is the
+// account holder (see service.AuthService.ConfirmIdentity).
+type IdentityConfirmer interface {
+	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error
 }
 
-func NewOrgHandler(svc *service.OrgService, userRepo *postgres.UserRepo) *OrgHandler {
-	return &OrgHandler{svc: svc, userRepo: userRepo}
+// orgDeleter is the part of the org service DeleteOrg uses.
+type orgDeleter interface {
+	GetOrg(ctx context.Context, id uuid.UUID) (*domain.Organization, error)
+	DeleteOrg(ctx context.Context, orgID uuid.UUID) error
+}
+
+type OrgHandler struct {
+	svc          *service.OrgService
+	deleter      orgDeleter
+	identity     IdentityConfirmer
+	reauthWindow time.Duration
+}
+
+// NewOrgHandler builds the org handler. identity confirms the caller before
+// an organization is deleted; reauthWindow is security.reauth_max_age, sent
+// back to clients that must re-authenticate first.
+func NewOrgHandler(svc *service.OrgService, identity IdentityConfirmer, reauthWindow time.Duration) *OrgHandler {
+	return &OrgHandler{svc: svc, deleter: svc, identity: identity, reauthWindow: reauthWindow}
 }
 
 func (h *OrgHandler) PreviewInvite(w http.ResponseWriter, r *http.Request) {
@@ -130,11 +149,20 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid org ID")
 		return
 	}
+	// API keys never delete an organization (checkOrgPermission refuses them
+	// too; this does not depend on it).
+	if rejectAPIKey(w, r) {
+		return
+	}
 	if checkOrgPermission(w, r, orgID, "org.delete") {
 		return
 	}
 
-	// Require password confirmation for this destructive action
+	// Deleting an organization is irreversible, so the caller confirms it is
+	// really them, exactly as for deleting their own account: accounts with a
+	// password (SSO linked or not) give it; accounts without one must have
+	// signed in or re-authenticated with their identity provider on this
+	// session recently. A live access token alone is not enough.
 	var input struct {
 		Password string `json:"password"`
 	}
@@ -143,47 +171,29 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify the acting user's identity
 	uc := auth.GetUser(r.Context())
-	user, err := h.userRepo.GetByID(r.Context(), uc.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to verify identity")
+	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password); err != nil {
+		switch {
+		case errors.Is(err, service.ErrPasswordRequired):
+			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
+		case errors.Is(err, service.ErrIncorrectPassword):
+			writeError(w, http.StatusForbidden, "incorrect password")
+		case errors.Is(err, service.ErrReauthRequired):
+			writeReauthRequired(w, err, h.reauthWindow)
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to verify identity")
+		}
 		return
 	}
 
-	// Password-based users must provide their password; SSO users (whether
-	// pure SSO-only or a password account that has linked SSO) are verified by
-	// their active authenticated session — they already passed through their
-	// identity provider to obtain the current token. The org name confirmation
-	// on the frontend provides the human gate for SSO users.
-	isSSOUser := user.SSOProvider != nil && *user.SSOProvider != ""
-	if !isSSOUser {
-		// Pure password user: password is mandatory
-		if input.Password == "" {
-			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
-			return
-		}
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			writeError(w, http.StatusForbidden, "incorrect password")
-			return
-		}
-	} else if input.Password != "" && user.PasswordHash != nil {
-		// SSO user who also has a password and chose to provide it — verify it
-		if !auth.CheckPassword(*user.PasswordHash, input.Password) {
-			writeError(w, http.StatusForbidden, "incorrect password")
-			return
-		}
-	}
-	// SSO user with empty password: allowed (session-authenticated)
-
 	// Fetch org before delete for audit
-	beforeOrg, _ := h.svc.GetOrg(r.Context(), orgID)
+	beforeOrg, _ := h.deleter.GetOrg(r.Context(), orgID)
 	orgName := ""
 	if beforeOrg != nil {
 		orgName = beforeOrg.Name
 	}
 
-	if err := h.svc.DeleteOrg(r.Context(), orgID); err != nil {
+	if err := h.deleter.DeleteOrg(r.Context(), orgID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to delete org")
 		return
 	}
@@ -295,7 +305,8 @@ func (h *OrgHandler) DirectAddMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.svc.DirectAddMember(r.Context(), orgID, userID, input.Role); err != nil {
+	uc := auth.GetUser(r.Context())
+	if err := h.svc.DirectAddMember(r.Context(), orgID, uc.UserID, uc.IsSystemAdmin, userID, input.Role); err != nil {
 		if err.Error() == "user is already a member of this organization" {
 			writeError(w, http.StatusConflict, err.Error())
 			return
@@ -531,8 +542,17 @@ func (h *OrgHandler) DeactivateUser(w http.ResponseWriter, r *http.Request) {
 	auditRecordEnhanced(r, orgID, "member.deactivated", "org", userID, targetEmail, map[string]any{
 		"user_id": userID.String(), "email": targetEmail, "display_name": targetDisplayName,
 		"expired_inboxes": res.ExpiredInboxes, "sessions_revoked": res.SessionsRevoked,
+		"sessions_status": res.SessionsStatus,
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"message": "user deactivated"})
+	// The service does the session handling itself (revoked once the user
+	// belongs to no organization), so the client reports this result instead
+	// of making a second, system-admin-only revoke call of its own.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":          "user deactivated",
+		"expired_inboxes":  res.ExpiredInboxes,
+		"sessions_revoked": res.SessionsRevoked,
+		"sessions_status":  res.SessionsStatus,
+	})
 }
 
 func (h *OrgHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
@@ -560,6 +580,46 @@ func (h *OrgHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
 	inviteEmail := invite.Email
 	auditRecordEnhanced(r, orgID, "invite.revoked", "invite", inviteID, inviteEmail, map[string]any{"invite_id": inviteID.String(), "invite_email": inviteEmail})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ResendInvite re-issues a pending invite with a fresh token and expiry and
+// mails it again, keeping its roles, team assignments and allowed_auth. It is
+// held to the same checks as creating the invite: org.members.invite, the
+// right to grant its org role, and (in the service) the right to grant each
+// of its team roles.
+func (h *OrgHandler) ResendInvite(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
+	if checkOrgPermission(w, r, orgID, "org.members.invite") {
+		return
+	}
+	inviteID, err := uuid.Parse(chi.URLParam(r, "inviteId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid invite ID")
+		return
+	}
+	pending, err := h.svc.GetPendingInvite(r.Context(), orgID, inviteID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	if checkCanGrantOrgRole(w, r, orgID, pending.OrgRole) {
+		return
+	}
+	invite, err := h.svc.ResendInvite(r.Context(), orgID, inviteID, uc.UserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	auditRecordEnhanced(r, orgID, "invite.resent", "invite", inviteID, invite.Email, map[string]any{
+		"invite_id": inviteID.String(), "invite_email": invite.Email, "role": invite.OrgRole,
+		"team_assignments": invite.TeamAssignments, "expires_at": invite.ExpiresAt.Format(time.RFC3339),
+	})
+	writeJSON(w, http.StatusOK, invite)
 }
 
 func (h *OrgHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
@@ -605,7 +665,7 @@ func (h *OrgHandler) ListPendingInvites(w http.ResponseWriter, r *http.Request) 
 	if invites == nil {
 		invites = []domain.Invite{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": invites})
+	writeJSON(w, http.StatusOK, fullListResponse(invites))
 }
 
 func (h *OrgHandler) SearchMembers(w http.ResponseWriter, r *http.Request) {
@@ -640,17 +700,22 @@ func (h *OrgHandler) SearchMembers(w http.ResponseWriter, r *http.Request) {
 
 // ── Pagination helpers ──
 
+// parsePagination reads page and per_page from the query string. A missing or
+// unparsable value falls back to the default; an oversized per_page is clamped
+// to domain.MaxPerPage rather than reset to the default, so a client asking for
+// more than one page can hold still gets the largest page allowed, and the
+// total/total_pages in the response tell it to keep paging.
 func parsePagination(r *http.Request) (page, perPage int) {
 	page = 1
-	perPage = 20
+	perPage = domain.DefaultPerPage
 	if v := r.URL.Query().Get("page"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil && p > 0 {
 			page = p
 		}
 	}
 	if v := r.URL.Query().Get("per_page"); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 && p <= 100 {
-			perPage = p
+		if p, err := strconv.Atoi(v); err == nil {
+			perPage = domain.ClampPerPage(p)
 		}
 	}
 	return
@@ -660,6 +725,9 @@ func paginatedResponse(data any, total, page, perPage int) map[string]any {
 	// Ensure nil slices serialize as [] not null
 	if data == nil || reflect.ValueOf(data).IsNil() {
 		data = []any{}
+	}
+	if perPage < 1 {
+		perPage = domain.DefaultPerPage
 	}
 	totalPages := total / perPage
 	if total%perPage > 0 {
@@ -672,4 +740,21 @@ func paginatedResponse(data any, total, page, perPage int) map[string]any {
 		"per_page":    perPage,
 		"total_pages": totalPages,
 	}
+}
+
+// fullListResponse wraps a list that is returned whole (not paged) in the
+// same envelope as paginatedResponse, so every list endpoint carries total and
+// total_pages and a client can treat them all alike.
+func fullListResponse(data any) map[string]any {
+	n := 0
+	if data != nil {
+		if v := reflect.ValueOf(data); v.Kind() == reflect.Slice && !v.IsNil() {
+			n = v.Len()
+		}
+	}
+	perPage := n
+	if perPage < 1 {
+		perPage = domain.DefaultPerPage
+	}
+	return paginatedResponse(data, n, 1, perPage)
 }

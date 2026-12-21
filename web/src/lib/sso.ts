@@ -51,13 +51,15 @@ export function ssoSummaryStats(providers: SSOSummarySource[]): {
 }
 
 /**
- * The absolute URL that starts an SSO sign-in (or account link) with the
- * named provider. SSO begins with a full-page navigation to the API server,
- * which then redirects to the identity provider — it is not an in-app route,
- * so the router cannot be used for it.
+ * The absolute URL that starts an SSO sign-in with the named provider. SSO
+ * begins with a full-page navigation to the API server, which then redirects
+ * to the identity provider — it is not an in-app route, so the router cannot
+ * be used for it. A relative "/api/v1/..." link only works when the API is
+ * served from the app's own origin, so the configured API base is always used.
+ *
+ * Linking a provider to the signed-in account is not started this way: it is
+ * POST /auth/sso/{provider}/link, which ties the request to the caller.
  */
-export function ssoStartUrl(apiBase: string, provider: string, intent?: "link"): string {
-  const url = new URL(`${apiBase.replace(/\/+$/, "")}/auth/sso/${encodeURIComponent(provider)}`);
-  if (intent) url.searchParams.set("intent", intent);
-  return url.href;
+export function ssoStartUrl(apiBase: string, provider: string): string {
+  return new URL(`${apiBase.replace(/\/+$/, "")}/auth/sso/${encodeURIComponent(provider)}`).href;
 }

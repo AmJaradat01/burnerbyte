@@ -30,11 +30,13 @@ const (
 	wsMaxMessageSize = 512
 )
 
-// InboxGetter is the minimal interface for verifying inbox access: it returns
-// the inbox only when the user created it and is still a member of the team
-// holding its domain assignment.
+// InboxGetter authorizes a live inbox stream: it returns the inbox only when
+// the caller created it, is still a member of the team holding its domain
+// assignment, and their team role holds team.inboxes.view and
+// team.emails.view. An API key is also held to its own team and scopes.
+// *service.InboxService satisfies it.
 type InboxGetter interface {
-	GetAccessibleByID(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error)
+	AuthorizeInboxStream(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error)
 }
 
 type WSHandler struct {
@@ -72,7 +74,8 @@ func (h *WSHandler) checkOrigin(r *http.Request) bool {
 
 // InboxWS upgrades the connection to WebSocket and streams real-time email
 // notifications for the given inbox. Only the inbox creator, while still a
-// member of the inbox's team, can connect.
+// member of the inbox's team and holding the team's inbox and email view
+// permissions, can connect.
 func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
@@ -87,26 +90,16 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Verify the inbox exists and the user may still access it. Unknown and
-	// inaccessible inboxes look the same (404).
-	inbox, err := h.inboxGetter.GetAccessibleByID(r.Context(), inboxID, uc.UserID)
+	// unreachable inboxes look the same (404); a reachable inbox whose team
+	// role withholds the view permissions is 403.
+	inbox, err := h.inboxGetter.AuthorizeInboxStream(r.Context(), inboxID, uc.UserID)
 	if err != nil {
+		if strings.Contains(err.Error(), "forbidden") {
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
 		http.Error(w, `{"error":"inbox not found"}`, http.StatusNotFound)
 		return
-	}
-	// An API key (sending its Authorization header on the upgrade) may only
-	// stream inboxes on its own team's domains.
-	if uc.IsAPIKey() {
-		teams, ok := h.inboxGetter.(interface {
-			TeamIDOf(ctx context.Context, inboxID uuid.UUID) (uuid.UUID, error)
-		})
-		if !ok {
-			http.Error(w, `{"error":"forbidden: inbox is outside this API key's team"}`, http.StatusForbidden)
-			return
-		}
-		if teamID, err := teams.TeamIDOf(r.Context(), inboxID); err != nil || teamID != uc.APIKeyTeamID {
-			http.Error(w, `{"error":"forbidden: inbox is outside this API key's team"}`, http.StatusForbidden)
-			return
-		}
 	}
 	if !inbox.IsActive || time.Now().After(inbox.ExpiresAt) {
 		http.Error(w, `{"error":"inbox expired"}`, http.StatusGone)
