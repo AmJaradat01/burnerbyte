@@ -325,6 +325,10 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "In GET /auth/sessions: true on the session the request was made with (the access token's `sid`, or the live session of its token family after a refresh). Revoking it signs this browser out."
           }
         }
       },
@@ -2000,9 +2004,20 @@
         "summary": "List sessions",
         "responses": {
           "200": {
-            "description": "Sessions list"
+            "description": "Sessions list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Lists the caller's active sessions. The session the request was made with carries `current: true`."
       },
       "delete": {
         "tags": [
@@ -2034,10 +2049,17 @@
           }
         ],
         "responses": {
-          "200": {
+          "204": {
             "description": "Session revoked"
+          },
+          "400": {
+            "description": "Invalid session ID"
+          },
+          "403": {
+            "description": "API keys cannot revoke sessions"
           }
-        }
+        },
+        "description": "Signs one of the caller's sessions out (its whole token family). When it is the session the request was made with, the refresh cookie is cleared as well, so this browser is signed out."
       }
     },
     "/auth/sso-status": {

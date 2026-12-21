@@ -1090,8 +1090,51 @@ func (s *AuthService) ConfirmSSOReauth(ctx context.Context, userID, sessionID uu
 	return nil
 }
 
-func (s *AuthService) ListSessions(ctx context.Context, userID uuid.UUID) ([]domain.Session, error) {
-	return s.sessionRepo.ListByUser(ctx, userID)
+// ListSessions lists the user's active sessions and marks the one the
+// request was made with (see MarkCurrentSession).
+func (s *AuthService) ListSessions(ctx context.Context, userID, currentSessionID, currentFamily uuid.UUID) ([]domain.Session, error) {
+	sessions, err := s.sessionRepo.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	MarkCurrentSession(sessions, currentSessionID, currentFamily)
+	return sessions, nil
+}
+
+// MarkCurrentSession sets Current on the session behind the caller's access
+// token: the one whose id is the token's sid or, when that row has since been
+// rotated out by a refresh (an access token stays valid for a while after its
+// session is replaced), the live row of the same token family. Nothing is
+// marked when neither is known (an API key, or a token without sid).
+func MarkCurrentSession(sessions []domain.Session, sessionID, family uuid.UUID) {
+	for i := range sessions {
+		sessions[i].Current = false
+	}
+	if sessionID != uuid.Nil {
+		for i := range sessions {
+			if sessions[i].ID == sessionID {
+				sessions[i].Current = true
+				return
+			}
+		}
+	}
+	if family != uuid.Nil {
+		for i := range sessions {
+			if sessions[i].TokenFamily == family {
+				sessions[i].Current = true
+				return
+			}
+		}
+	}
+}
+
+// IsCurrentSession reports whether sess is the one the caller's access token
+// belongs to (same id, or same token family).
+func IsCurrentSession(sess *domain.Session, sessionID, family uuid.UUID) bool {
+	if sess == nil {
+		return false
+	}
+	return (sessionID != uuid.Nil && sess.ID == sessionID) || (family != uuid.Nil && sess.TokenFamily == family)
 }
 
 // RevokeSession signs one of the user's sessions out. Only the access tokens

@@ -626,10 +626,13 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	sessions, err := h.svc.ListSessions(r.Context(), uc.UserID)
+	sessions, err := h.svc.ListSessions(r.Context(), uc.UserID, uc.SessionID, uc.TokenFamily)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list sessions")
 		return
+	}
+	if sessions == nil {
+		sessions = []domain.Session{}
 	}
 	writeJSON(w, http.StatusOK, sessions)
 }
@@ -648,7 +651,9 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	// Fetch session details before revocation for audit
 	sessionIP := ""
 	sessionUA := ""
+	current := false
 	if sess, err := h.svc.GetSession(r.Context(), uc.UserID, sessionID); err == nil && sess != nil {
+		current = service.IsCurrentSession(sess, uc.SessionID, uc.TokenFamily)
 		if sess.IPAddress != nil {
 			sessionIP = *sess.IPAddress
 		}
@@ -662,7 +667,13 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auditRecordEnhanced(r, uuid.Nil, "session.revoked", "session", sessionID, uc.Email, map[string]any{"session_id": sessionID.String(), "session_ip": sessionIP, "session_user_agent": sessionUA})
+	auditRecordEnhanced(r, uuid.Nil, "session.revoked", "session", sessionID, uc.Email, map[string]any{"session_id": sessionID.String(), "session_ip": sessionIP, "session_user_agent": sessionUA, "current": current})
+	if current {
+		// Revoking the session this request came from signs this browser
+		// out: its refresh cookie is dead, so drop it rather than leave the
+		// client to find out on its next refresh.
+		clearRefreshCookie(w, r, h.cfg)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
