@@ -15,6 +15,8 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { Logo } from "@/components/logo";
+import { ConnectionTestResultView } from "@/components/setup/connection-test-result";
+import { connectionTestResultFromError, type ConnectionTestResult } from "@/lib/connection-test";
 import {
   ArrowLeft, ArrowRight, Building2, Check, CheckCircle2, Globe, HardDrive,
   Loader2, Mail, Paintbrush, Plus, RefreshCw, Shield, SkipForward,
@@ -66,8 +68,8 @@ export default function SetupPage() {
   const [submitting, setSubmitting] = useState(false);
   const [healthStatus, setHealthStatus] = useState<{ postgres: boolean; redis: boolean } | null>(null);
   const [datastores, setDatastores] = useState<{ postgres: string; redis: string } | null>(null);
-  const [smtpTest, setSmtpTest] = useState<{ testing: boolean; result: { success: boolean; message: string; response_time: string } | null }>({ testing: false, result: null });
-  const [storageTest, setStorageTest] = useState<{ testing: boolean; result: { success: boolean; message: string; response_time: string } | null }>({ testing: false, result: null });
+  const [smtpTest, setSmtpTest] = useState<{ testing: boolean; result: ConnectionTestResult | null }>({ testing: false, result: null });
+  const [storageTest, setStorageTest] = useState<{ testing: boolean; result: ConnectionTestResult | null }>({ testing: false, result: null });
 
   useEffect(() => {
     api.get<{ completed: boolean; datastores?: { postgres: string; redis: string } }>("/setup/status")
@@ -138,7 +140,7 @@ export default function SetupPage() {
       });
       setSmtpTest({ testing: false, result: res });
     } catch (err) {
-      setSmtpTest({ testing: false, result: { success: false, message: err instanceof Error ? err.message : "Test failed", response_time: "" } });
+      setSmtpTest({ testing: false, result: connectionTestResultFromError(err) });
     }
   };
 
@@ -152,7 +154,7 @@ export default function SetupPage() {
       });
       setStorageTest({ testing: false, result: res });
     } catch (err) {
-      setStorageTest({ testing: false, result: { success: false, message: err instanceof Error ? err.message : "Test failed", response_time: "" } });
+      setStorageTest({ testing: false, result: connectionTestResultFromError(err) });
     }
   };
 
@@ -391,15 +393,7 @@ export default function SetupPage() {
                     <Button variant="outline" size="sm" className="gap-1.5" onClick={testSMTP} disabled={smtpTest.testing}>
                       {smtpTest.testing ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" /> Test Connection</>}
                     </Button>
-                    {smtpTest.result && (
-                      <div className={`rounded-lg border p-3 text-sm flex items-start gap-2 ${smtpTest.result.success ? "bg-success/5 border-success/20 text-success" : "bg-destructive/5 border-destructive/20 text-destructive"}`}>
-                        {smtpTest.result.success ? <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" /> : <XCircle className="h-4 w-4 mt-0.5 shrink-0" />}
-                        <div>
-                          <p className="font-medium">{smtpTest.result.success ? "Connection successful" : "Connection failed"}</p>
-                          <p className="text-xs mt-0.5 opacity-80">{smtpTest.result.message}{smtpTest.result.response_time && ` (${smtpTest.result.response_time})`}</p>
-                        </div>
-                      </div>
-                    )}
+                    {smtpTest.result && <ConnectionTestResultView result={smtpTest.result} />}
                   </div>
                 )}
               </>
@@ -458,15 +452,7 @@ export default function SetupPage() {
                       <Button variant="outline" size="sm" className="gap-1.5" onClick={testStorage} disabled={storageTest.testing}>
                         {storageTest.testing ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" /> Test Connection</>}
                       </Button>
-                      {storageTest.result && (
-                        <div className={`rounded-lg border p-3 text-sm flex items-start gap-2 ${storageTest.result.success ? "bg-success/5 border-success/20 text-success" : "bg-destructive/5 border-destructive/20 text-destructive"}`}>
-                          {storageTest.result.success ? <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" /> : <XCircle className="h-4 w-4 mt-0.5 shrink-0" />}
-                          <div>
-                            <p className="font-medium">{storageTest.result.success ? "Connection successful" : "Connection failed"}</p>
-                            <p className="text-xs mt-0.5 opacity-80">{storageTest.result.message}{storageTest.result.response_time && ` (${storageTest.result.response_time})`}</p>
-                          </div>
-                        </div>
-                      )}
+                      {storageTest.result && <ConnectionTestResultView result={storageTest.result} />}
                     </div>
                   )}
                 </>

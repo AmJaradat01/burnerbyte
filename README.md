@@ -54,6 +54,13 @@ docker compose up -d
 Open <http://localhost:3000> and the setup wizard walks you through creating the
 platform owner account, the organization, outbound SMTP, and your first domain.
 
+The wizard's **Test Connection** buttons will not connect to hosts on a private
+network, such as the bundled MinIO at `minio:9000` or an SMTP relay on your LAN.
+Until setup is complete those endpoints answer anyone, so they refuse private
+addresses rather than let the wizard probe your internal network. The wizard
+shows such a host as "Not tested here"; the settings are still saved, and you
+can test them from **Settings → System** once you are signed in as the admin.
+
 That works on a clean checkout with no `.env` at all (Docker Compose v2.24 or
 newer). On first boot a one-shot `init-secrets` container generates every secret
 the stack needs — the JWT signing key, the encryption key for stored
