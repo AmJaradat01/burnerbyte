@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
+
+### Security
+- **Built with Go 1.26.12.** Go 1.26.8 carried advisories in `net/http`, `mime/multipart` and `crypto/x509` that the API reaches through the SSO connection test, attachment presigning and the audit export. The `go` directive, the build image and the documented prerequisite move to 1.26.12.
+- **Go dependencies updated past their advisories:** `golang.org/x/net` 0.65.0, `golang.org/x/crypto` 0.62.0, `golang.org/x/text` 0.45.0, `github.com/go-jose/go-jose/v4` 4.1.9 and `github.com/klauspost/compress` 1.21.0 (with `x/sys` and `x/sync` following).
+- **API and smtpd images run on Alpine 3.25 with its security updates applied.** The pinned Alpine 3.23 base shipped a busybox with heap-overflow and information-disclosure fixes outstanding, and OpenSSL 3.5.9. The images now start from Alpine 3.25 and run `apk upgrade` at build time, so busybox, `ssl_client` and `libcrypto3`/`libssl3` are current. The compose `init-secrets` helper uses the same base.
+- **The frontend image no longer ships npm, npx, corepack or yarn.** The server runs as `node server.js` and installs nothing, but the package managers bundled with the Node base image brought their own dependency tree (brace-expansion, cross-spawn, tar, sigstore and others with high-severity advisories) into the image. They are removed from the runtime stage, which also gets `apk upgrade`.
+
+### Fixed
+- **The audit CSV export stops when the client goes away** instead of continuing to write rows into a closed connection, and logs the failure.
+- **The SMTP connection test reports a failure to set its deadline** instead of continuing without a timeout.
+- **The SMTP spool and Redis subscriptions handle cleanup errors explicitly,** and the login lockout uses `SET NX` with a TTL in place of the deprecated `SETNX` call; behaviour is unchanged.
+- **The whole tree passes the linter,** not only new code, so manual and scheduled CI runs (which lint everything) are green again.
+
+### Notes
+- Rebuild the images to pick up the base-image fixes: `docker compose build --pull`.
+- Contributors need Go 1.26.12 or newer; with `GOTOOLCHAIN=auto` (the default) the `go` command downloads it.
+
 ## v1.26.0 (December 2026) — Team-scoped authorization, resilient sessions, team lead UI and contract fixes
 
 ### Security

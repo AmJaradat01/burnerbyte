@@ -42,7 +42,10 @@ var (
 		if err != nil {
 			return nil, err
 		}
-		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 		host, _, _ := net.SplitHostPort(addr)
 		client, err := smtp.NewClient(conn, host)
 		if err != nil {
@@ -50,7 +53,10 @@ var (
 			return nil, err
 		}
 		// Clear deadline — individual operations set their own via the smtp.Client
-		conn.SetDeadline(time.Time{})
+		if err := conn.SetDeadline(time.Time{}); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
 		return client, nil
 	}
 	smtpPlainAuth = smtp.PlainAuth
@@ -102,7 +108,8 @@ func smtpDialTestAt(addr, host string, username, password string, useTLS bool) (
 				return time.Since(start), fmt.Errorf("authentication failed: %w", err)
 			}
 		}
-		client.Quit()
+		// The test has passed; a failed QUIT only means the server hung up first.
+		_ = client.Quit()
 		return time.Since(start), nil
 	}
 	conn, err := smtpDial(addr)
@@ -125,7 +132,8 @@ func smtpDialTestAt(addr, host string, username, password string, useTLS bool) (
 			return time.Since(start), fmt.Errorf("authentication failed: %w", err)
 		}
 	}
-	conn.Quit()
+	// The test has passed; a failed QUIT only means the server hung up first.
+	_ = conn.Quit()
 	return time.Since(start), nil
 }
 

@@ -11,7 +11,7 @@ issue.
 
 ### Prerequisites
 
-- Go 1.26.8+ (the `go` directive in `go.mod` is `1.26.8`)
+- Go 1.26.12+ (the `go` directive in `go.mod` is `1.26.12`)
 - Node.js 20.9+ with pnpm
 - Docker and Docker Compose v2.24+
 - [golang-migrate](https://github.com/golang-migrate/migrate) CLI, for the

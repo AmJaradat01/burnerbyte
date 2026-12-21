@@ -81,7 +81,7 @@ func fakeSMTPServer(t *testing.T) (host string, port int, stop func()) {
 			go func(c net.Conn) {
 				defer c.Close()
 				br := bufio.NewReader(c)
-				io.WriteString(c, "220 test ESMTP\r\n")
+				_, _ = io.WriteString(c, "220 test ESMTP\r\n")
 				for {
 					line, err := br.ReadString('\n')
 					if err != nil {
@@ -90,19 +90,19 @@ func fakeSMTPServer(t *testing.T) (host string, port int, stop func()) {
 					cmd := strings.ToUpper(strings.TrimSpace(line))
 					switch {
 					case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
-						io.WriteString(c, "250-test\r\n250 OK\r\n")
+						_, _ = io.WriteString(c, "250-test\r\n250 OK\r\n")
 					case strings.HasPrefix(cmd, "QUIT"):
-						io.WriteString(c, "221 bye\r\n")
+						_, _ = io.WriteString(c, "221 bye\r\n")
 						return
 					default:
-						io.WriteString(c, "250 OK\r\n")
+						_, _ = io.WriteString(c, "250 OK\r\n")
 					}
 				}
 			}(conn)
 		}
 	}()
 	addr := ln.Addr().(*net.TCPAddr)
-	return "127.0.0.1", addr.Port, func() { ln.Close() }
+	return "127.0.0.1", addr.Port, func() { _ = ln.Close() }
 }
 
 func decodeSMTPResult(t *testing.T, body io.Reader) (bool, string) {

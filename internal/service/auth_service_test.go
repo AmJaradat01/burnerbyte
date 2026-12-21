@@ -129,7 +129,7 @@ type mockTx struct {
 }
 
 func (m *mockTx) Begin(context.Context) (pgx.Tx, error) { return m, nil }
-func (m *mockTx) Commit(context.Context) error          { m.mockDBTX.committed = true; return nil }
+func (m *mockTx) Commit(context.Context) error          { m.committed = true; return nil }
 func (m *mockTx) Rollback(context.Context) error        { return nil }
 func (m *mockTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
 	return 0, nil

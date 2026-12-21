@@ -36,7 +36,7 @@ func Subscribe(ctx context.Context, rdb *redis.Client, handle func(key string)) 
 	sub := rdb.Subscribe(ctx, Channel)
 	ch := sub.Channel()
 	go func() {
-		defer sub.Close()
+		defer func() { _ = sub.Close() }()
 		for {
 			select {
 			case <-ctx.Done():

@@ -34,7 +34,7 @@ func TestSign(t *testing.T) {
 	}
 
 	// Deterministic for identical input.
-	if sign([]byte("payload"), "s") != sign([]byte("payload"), "s") {
+	if again := sign([]byte("payload"), "s"); again != sign([]byte("payload"), "s") {
 		t.Fatal("sign must be deterministic for the same input")
 	}
 	// Sensitive to both the secret and the payload.

@@ -165,12 +165,13 @@ func (l *Lockout) RecordFailure(ctx context.Context, email, ip string) (FailureR
 		res.Locked = true
 	}
 	if acctCount >= int64(lim.perAccount) {
-		// SetNX so the notification fires once per lock period.
-		set, err := l.rdb.SetNX(ctx, k.acctLocked, "1", lim.duration).Result()
-		if err != nil {
+		// SET NX so the notification fires once per lock period. redis.Nil
+		// means the key already existed: the account is locked already.
+		reply, err := l.rdb.SetArgs(ctx, k.acctLocked, "1", redis.SetArgs{Mode: "NX", TTL: lim.duration}).Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
 			return res, err
 		}
-		if set {
+		if reply == "OK" {
 			res.AccountLocked = true
 			l.rdb.Del(ctx, k.acctAttempts)
 		}
