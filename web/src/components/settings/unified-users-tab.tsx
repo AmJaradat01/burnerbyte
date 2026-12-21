@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
@@ -23,7 +24,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { CheckCircle2, Clock, Copy, KeyRound, Lock, LogOut, Mail, Minus, Plus, RefreshCw, Shield, Trash2, Upload, UserPlus, Users, XCircle } from "lucide-react";
 import type { User, Membership, Invite, PaginatedResponse } from "@/types";
 import { ProviderIcon } from "@/components/provider-icon";
-import { deactivateMember, type DeactivateResult } from "@/lib/member-actions";
+import { deactivateMember, describeDeactivation, type DeactivateResult } from "@/lib/member-actions";
+import { buildAdminUserPatch, buildProfilePatch, formFromUser, maxSessionsError, userEditMode, type UserEditForm } from "@/lib/user-edit";
 import { errorMessage } from "@/lib/errors";
 
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
@@ -46,6 +48,12 @@ function timeAgo(date: string) {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
+/** Select value standing for "no override" (Radix Select has no empty value). */
+const DEFAULT_PREF = "__default__";
+
+const DEACTIVATE_DESCRIPTION = (who: string) =>
+  `${who} will be removed from the organization and all its teams, and their inboxes on this organization's domains will expire. If they belong to no other organization they are also signed out everywhere. The account is preserved for audit purposes.`;
+
 type MergedUser = User & { org_role?: string; membership_id?: string; member_created_at?: string; last_login_at?: string; max_sessions?: number | null };
 
 export function UnifiedUsersTab({ orgId }: { orgId: string }) {
@@ -55,6 +63,7 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
   const isAdmin = currentUser?.is_system_admin ?? false;
   const canManageMembers = hasPermission("org.members.role") || isAdmin;
   const canInvite = hasPermission("org.members.invite") || isAdmin;
+  const canDeactivate = hasPermission("org.members.remove") || isAdmin;
   const { orgRoles } = useRoles();
   const [page, setPage] = useState(1);
   const [membersPage, setMembersPage] = useState(1);
@@ -217,7 +226,7 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
                 {filtered.map((u) => {
                   const isYou = u.id === currentUser?.id;
                   return (
-                    <UserDetailDialog key={u.id} user={u} orgId={orgId} isYou={isYou} isAdmin={isAdmin}>
+                    <UserDetailDialog key={u.id} user={u} orgId={orgId} isYou={isYou} isAdmin={isAdmin} canChangeRole={canManageMembers} canDeactivate={canDeactivate}>
                       <tr className="border-b last:border-0 hover:bg-primary/[0.03] cursor-pointer transition-all duration-150 group">
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-3">
@@ -272,11 +281,11 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
                         </td>
                         <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-1">
-                            {!isYou && u.org_role && canInvite && (
+                            {!isYou && u.org_role && canDeactivate && (
                               <ConfirmDialog
                                 trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Deactivate user" aria-label="Deactivate user"><XCircle className="h-3.5 w-3.5" /></Button>}
                                 title="Deactivate user?"
-                                description={`${u.display_name || u.email} will be removed from the organization and all teams. Their sessions will be revoked. The account will be preserved for audit purposes.`}
+                                description={DEACTIVATE_DESCRIPTION(u.display_name || u.email)}
                                 onConfirm={() => deactivateUser.mutate(u.id)}
                               />
                             )}
@@ -333,24 +342,35 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
 }
 
 
-function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: MergedUser; orgId: string; isYou: boolean; isAdmin: boolean; children: React.ReactNode }) {
+function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole, canDeactivate, children }: { user: MergedUser; orgId: string; isYou: boolean; isAdmin: boolean; canChangeRole: boolean; canDeactivate: boolean; children: React.ReactNode }) {
   const qc = useQueryClient();
+  const currentUser = useAuthStore((s) => s.user);
+  const fetchMe = useAuthStore((s) => s.fetchMe);
+  const { orgRoles } = useRoles();
   const [open, setOpen] = useState(false);
-  const [displayName, setDisplayName] = useState(u.display_name);
-  const [isAdminFlag, setIsAdminFlag] = useState(u.is_system_admin);
-  const [verified, setVerified] = useState(u.email_verified);
-  const [timezone, setTimezone] = useState(u.timezone ?? "");
-  const [dateFormat, setDateFormat] = useState(u.date_format ?? "");
-  const [timeFormat, setTimeFormat] = useState(u.time_format ?? "");
+  // What this viewer may edit for this user, and through which endpoint.
+  // An org admin never edits another member's profile: PATCH /auth/me
+  // would rename the admin themselves, and no endpoint lets an org admin
+  // rename someone else. They manage the member's org role instead.
+  const mode = userEditMode(isAdmin, isYou);
+  // The member list carries no display preferences; for the viewer's own
+  // row they come from their own account.
+  const source: MergedUser = mode === "self" && currentUser ? { ...u, ...currentUser, org_role: u.org_role } : u;
+  const initial = formFromUser(source);
+  const [form, setForm] = useState<UserEditForm>(initial);
+  const [orgRole, setOrgRole] = useState(u.org_role ?? "");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [authMethodLock, setAuthMethodLock] = useState<string>(u.auth_method_lock ?? "any");
   const [migratePasswordOpen, setMigratePasswordOpen] = useState(false);
   const [migratePassword, setMigratePassword] = useState("");
   const [migrating, setMigrating] = useState(false);
-  const [maxSessions, setMaxSessions] = useState<string>(u.max_sessions != null ? String(u.max_sessions) : "");
 
-  const dirty = displayName !== u.display_name || isAdminFlag !== u.is_system_admin || verified !== u.email_verified || timezone !== (u.timezone ?? "") || dateFormat !== (u.date_format ?? "") || timeFormat !== (u.time_format ?? "") || authMethodLock !== (u.auth_method_lock ?? "any") || maxSessions !== (u.max_sessions != null ? String(u.max_sessions) : "");
+  const setField = <K extends keyof UserEditForm>(key: K, value: UserEditForm[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const canEditRole = !isYou && !!u.org_role && canChangeRole;
+  const roleDirty = canEditRole && orgRole !== (u.org_role ?? "");
+  const profileBody = mode === "platform-admin" ? buildAdminUserPatch(initial, form) : mode === "self" ? buildProfilePatch(initial, form) : {};
+  const sessionsError = mode === "platform-admin" ? maxSessionsError(form.maxSessions) : null;
+  const dirty = Object.keys(profileBody).length > 0 || roleDirty;
 
   const copyId = () => {
     navigator.clipboard.writeText(u.id);
@@ -359,24 +379,19 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
   };
 
   const save = async () => {
+    if (sessionsError) { toast.error(sessionsError); return; }
     setSaving(true);
     try {
-      if (isAdmin) {
-        const maxSessionsChanged = maxSessions !== (u.max_sessions != null ? String(u.max_sessions) : "");
-        await api.patch(`/admin/users/${u.id}`, {
-          display_name: displayName !== u.display_name ? displayName : undefined,
-          is_system_admin: isAdminFlag !== u.is_system_admin ? isAdminFlag : undefined,
-          email_verified: verified !== u.email_verified ? verified : undefined,
-          auth_method_lock: authMethodLock !== (u.auth_method_lock ?? "any") ? (authMethodLock === "any" ? null : authMethodLock) : undefined,
-          ...(maxSessionsChanged ? { max_sessions: maxSessions === "" ? null : Number(maxSessions) } : {}),
-        });
-      } else {
-        await api.patch("/auth/me", {
-          display_name: displayName !== u.display_name ? displayName : undefined,
-          timezone: timezone !== (u.timezone ?? "") ? timezone : undefined,
-          date_format: dateFormat !== (u.date_format ?? "") ? dateFormat : undefined,
-          time_format: timeFormat !== (u.time_format ?? "") ? timeFormat : undefined,
-        });
+      if (Object.keys(profileBody).length > 0) {
+        if (mode === "platform-admin") {
+          await api.patch(`/admin/users/${encodeURIComponent(u.id)}`, profileBody);
+        } else if (mode === "self") {
+          await api.patch("/auth/me", profileBody);
+        }
+        if (isYou) await fetchMe();
+      }
+      if (roleDirty) {
+        await api.patch(`/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(u.id)}`, { role: orgRole });
       }
       qc.invalidateQueries({ queryKey: ["admin-users"] });
       qc.invalidateQueries({ queryKey: ["org-members"] });
@@ -471,7 +486,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
   return (
     <Dialog open={open} onOpenChange={(v) => {
       setOpen(v);
-      if (v) { setDisplayName(u.display_name); setIsAdminFlag(u.is_system_admin); setVerified(u.email_verified); setTimezone(u.timezone ?? ""); setDateFormat(u.date_format ?? ""); setTimeFormat(u.time_format ?? ""); setCopied(false); setAuthMethodLock(u.auth_method_lock ?? "any"); setMigratePasswordOpen(false); setMigratePassword(""); setMaxSessions(u.max_sessions != null ? String(u.max_sessions) : ""); }
+      if (v) { setForm(initial); setOrgRole(u.org_role ?? ""); setCopied(false); setMigratePasswordOpen(false); setMigratePassword(""); }
     }}>
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent className="w-[95vw] max-w-6xl max-h-[92vh] overflow-y-auto">
@@ -560,7 +575,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                         <UserPlus className="h-4 w-4" /> Add to Organization
                       </Button>
                     )}
-                    {u.org_role && !isYou && (
+                    {u.org_role && !isYou && canDeactivate && (
                       <ConfirmDialog
                         trigger={
                           <Button variant="outline" className="gap-2 text-warning hover:text-warning border-warning/20 hover:border-warning/30">
@@ -568,7 +583,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                           </Button>
                         }
                         title="Deactivate user?"
-                        description={`${u.display_name || u.email} will be removed from the organization and all teams. Their sessions will be revoked. The account will be preserved for audit purposes.`}
+                        description={DEACTIVATE_DESCRIPTION(u.display_name || u.email)}
                         onConfirm={deactivateFromOrg}
                       />
                     )}
@@ -581,27 +596,43 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
             <div className="space-y-6">
               {/* Edit Profile */}
               <div>
-                <h3 className="text-sm font-semibold mb-3">Edit Profile</h3>
+                <h3 className="text-sm font-semibold mb-3">{mode === "org-member" ? "Profile" : "Edit Profile"}</h3>
                 <div className="space-y-4 bg-muted/40 rounded-lg p-4">
                   <div className="space-y-2">
-                    <Label>Display Name</Label>
-                    <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+                    <Label htmlFor={`user-${u.id}-name`}>Display Name</Label>
+                    <Input id={`user-${u.id}-name`} value={form.displayName} onChange={(e) => setField("displayName", e.target.value)} disabled={mode === "org-member"} className={mode === "org-member" ? "bg-muted" : undefined} />
+                    {mode === "org-member" && (
+                      <p className="text-xs text-muted-foreground">Only the member can change their own name and preferences.</p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label>Email</Label>
                     <Input value={u.email} disabled className="bg-muted font-mono text-sm" />
                   </div>
-                  {(isAdmin || isYou) && (
+                  {canEditRole && (
+                    <div className="space-y-2">
+                      <Label htmlFor={`user-${u.id}-role`}>Organization Role</Label>
+                      <Select value={orgRole} onValueChange={setOrgRole}>
+                        <SelectTrigger id={`user-${u.id}-role`} className="h-9 text-sm"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {orgRoles.map((r) => <SelectItem key={r.value} value={r.value} className="capitalize">{r.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">Team memberships are managed on the <Link href="/teams" className="underline underline-offset-2">Teams</Link> page.</p>
+                    </div>
+                  )}
+                  {mode !== "org-member" && (
                     <div className="grid grid-cols-3 gap-3">
                       <div className="space-y-2">
                         <Label className="text-xs">Timezone</Label>
-                        <Input value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC" className="h-8 text-xs" />
+                        <Input value={form.timezone} onChange={(e) => setField("timezone", e.target.value)} placeholder="Platform default" className="h-8 text-xs" />
                       </div>
                       <div className="space-y-2">
                         <Label className="text-xs">Date Format</Label>
-                        <Select value={dateFormat || "YYYY-MM-DD"} onValueChange={setDateFormat}>
+                        <Select value={form.dateFormat || DEFAULT_PREF} onValueChange={(v) => setField("dateFormat", v === DEFAULT_PREF ? "" : v)}>
                           <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                           <SelectContent>
+                            <SelectItem value={DEFAULT_PREF}>Platform default</SelectItem>
                             <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
                             <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
                             <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
@@ -610,9 +641,10 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                       </div>
                       <div className="space-y-2">
                         <Label className="text-xs">Time Format</Label>
-                        <Select value={timeFormat || "24h"} onValueChange={setTimeFormat}>
+                        <Select value={form.timeFormat || DEFAULT_PREF} onValueChange={(v) => setField("timeFormat", v === DEFAULT_PREF ? "" : v)}>
                           <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                           <SelectContent>
+                            <SelectItem value={DEFAULT_PREF}>Platform default</SelectItem>
                             <SelectItem value="24h">24-hour</SelectItem>
                             <SelectItem value="12h">12-hour</SelectItem>
                           </SelectContent>
@@ -640,7 +672,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                       <p className="text-xs text-muted-foreground">Manually verify or unverify this user&apos;s email address.</p>
                     </div>
                   </div>
-                  <Switch checked={verified} onCheckedChange={setVerified} />
+                  <Switch checked={form.emailVerified} onCheckedChange={(v) => setField("emailVerified", v)} />
                 </div>
                 <div className="border-t" />
                 <div className="flex items-center justify-between">
@@ -653,7 +685,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                       <p className="text-xs text-muted-foreground">Grant full platform administration privileges.</p>
                     </div>
                   </div>
-                  <Switch checked={isAdminFlag} onCheckedChange={setIsAdminFlag} disabled={isYou} />
+                  <Switch checked={form.isSystemAdmin} onCheckedChange={(v) => setField("isSystemAdmin", v)} disabled={isYou} />
                 </div>
                 <div className="border-t" />
                 <div className="flex items-center justify-between">
@@ -666,7 +698,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                       <p className="text-xs text-muted-foreground">Restrict this user to a specific authentication method.</p>
                     </div>
                   </div>
-                  <Select value={authMethodLock} onValueChange={setAuthMethodLock}>
+                  <Select value={form.authMethodLock} onValueChange={(v) => setField("authMethodLock", v)}>
                     <SelectTrigger className="w-36 h-8 text-xs"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="any">Any Method</SelectItem>
@@ -690,10 +722,12 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
                     type="number"
                     min={1}
                     max={100}
-                    value={maxSessions}
-                    onChange={(e) => setMaxSessions(e.target.value)}
+                    value={form.maxSessions}
+                    onChange={(e) => setField("maxSessions", e.target.value)}
                     placeholder="Platform default"
-                    className="w-36 h-8 text-xs"
+                    aria-invalid={!!sessionsError}
+                    title={sessionsError ?? "Leave empty to use the platform default"}
+                    className={`w-36 h-8 text-xs ${sessionsError ? "border-destructive" : ""}`}
                   />
                 </div>
                 <div className="border-t" />
@@ -809,7 +843,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, children }: { user: 
               )}
             </div>
             {dirty && (
-              <Button onClick={save} disabled={saving} className="gap-2">
+              <Button onClick={save} disabled={saving || !!sessionsError} className="gap-2">
                 {saving ? "Saving…" : "Save Changes"}
               </Button>
             )}
@@ -1387,15 +1421,14 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
   );
 }
 
-/** Success only when the user was removed AND signed out; otherwise say
- *  plainly that their existing sessions may still be live. */
+/** Reports what the server did with the user's sessions: revoked, kept
+ *  because they still belong to another organization, or not revoked
+ *  because revocation failed. Only the last is a warning. */
 function reportDeactivation(who: string, result: DeactivateResult) {
-  if (result.sessionsRevoked) {
-    toast.success(`${who} deactivated`);
+  const { level, title, description } = describeDeactivation(who, result);
+  if (level === "success") {
+    toast.success(title, { description });
     return;
   }
-  toast.warning(`${who} was removed from the organization, but their sessions could not be revoked`, {
-    description: `${result.sessionError}. They may stay signed in until their session expires.`,
-    duration: 10000,
-  });
+  toast.warning(title, { description, duration: 10000 });
 }

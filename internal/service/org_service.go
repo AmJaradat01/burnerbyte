@@ -455,7 +455,19 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID, targetUserID uuid.UU
 type DeactivateResult struct {
 	ExpiredInboxes  int  `json:"expired_inboxes"`
 	SessionsRevoked bool `json:"sessions_revoked"`
+	// SessionsStatus says what happened to the user's sign-in sessions:
+	// SessionsRevoked, SessionsRetained (the user still belongs to another
+	// organization, so their sessions stay; access to this org is already
+	// gone) or SessionsRevokeFailed.
+	SessionsStatus string `json:"sessions_status"`
 }
+
+// Values of DeactivateResult.SessionsStatus.
+const (
+	SessionsRevoked      = "revoked"
+	SessionsRetained     = "retained"
+	SessionsRevokeFailed = "failed"
+)
 
 // DeactivateUser removes a user from the org and all its teams and cuts their
 // access to the org's data:
@@ -533,11 +545,19 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 			}
 		}
 	}
-	if remainingOrgs == 0 && s.sessions != nil {
+	switch {
+	case remainingOrgs > 0:
+		res.SessionsStatus = SessionsRetained
+	case s.sessions == nil:
+		slog.Error("deactivate: no session revoker configured", "user_id", targetUserID)
+		res.SessionsStatus = SessionsRevokeFailed
+	default:
 		if err := s.sessions.RevokeAllByUser(ctx, targetUserID); err != nil {
 			slog.Error("deactivate: failed to revoke sessions", "user_id", targetUserID, "error", err)
+			res.SessionsStatus = SessionsRevokeFailed
 		} else {
 			res.SessionsRevoked = true
+			res.SessionsStatus = SessionsRevoked
 			if s.accessRevoker != nil {
 				s.accessRevoker.MarkRevoked(ctx, targetUserID)
 			}

@@ -531,8 +531,17 @@ func (h *OrgHandler) DeactivateUser(w http.ResponseWriter, r *http.Request) {
 	auditRecordEnhanced(r, orgID, "member.deactivated", "org", userID, targetEmail, map[string]any{
 		"user_id": userID.String(), "email": targetEmail, "display_name": targetDisplayName,
 		"expired_inboxes": res.ExpiredInboxes, "sessions_revoked": res.SessionsRevoked,
+		"sessions_status": res.SessionsStatus,
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"message": "user deactivated"})
+	// The service does the session handling itself (revoked once the user
+	// belongs to no organization), so the client reports this result instead
+	// of making a second, system-admin-only revoke call of its own.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message":          "user deactivated",
+		"expired_inboxes":  res.ExpiredInboxes,
+		"sessions_revoked": res.SessionsRevoked,
+		"sessions_status":  res.SessionsStatus,
+	})
 }
 
 func (h *OrgHandler) RevokeInvite(w http.ResponseWriter, r *http.Request) {
