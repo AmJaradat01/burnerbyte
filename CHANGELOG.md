@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.26.0 (December 2026) — Team-scoped authorization, resilient sessions, team lead UI and contract fixes
 
 ### Security
 - **A team lead could take over another member's API key.** Update and rotate checked only that the key belonged to the team, so anyone holding `team.apikeys.manage` could widen the owner's key, clear its IP allowlist, rotate it and receive a key that acted as the owner, private inboxes included. Only a key's creator may now change or rotate it; other managers may revoke it or switch it off (`{"is_active": false}` alone). The creator can always revoke their own key, whatever their role.
@@ -71,6 +71,12 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **Signing out, revoking one session, the session limit and refresh-token reuse cut off only that session's access tokens.** Access tokens now carry their session's token family (`fam`), and revocation is recorded per family; previously each of these invalidated every access token the user held on every device until it expired. "Sign out everywhere" and password changes are still account-wide. Access tokens issued before this release carry no family and are only covered by account-wide revocations until they expire.
 - **`POST /auth/register` returns `user: null` while verification is pending**, for new and existing addresses alike (see Security).
 - Migration `000058` adds `rotated_at`, `replaced_by` and `authenticated_at` to `sessions`.
+
+### Notes
+- Run migrations before starting the new API: `000058_session_rotation_grace` adds `rotated_at`, `replaced_by` and `authenticated_at` to `sessions`.
+- New settings, all with safe defaults: `jwt.refresh_reuse_grace` (20s), `security.reauth_max_age` (10m), `rate_limit.verification_resend`, `defaults.invite_mx_check` (`on`), `defaults.webhook_workers` (16) and `defaults.webhook_queue_size` (1000).
+- Access tokens issued before the upgrade carry no token-family claim, so until they expire (within the access-token lifetime) only account-wide sign-outs revoke them.
+- `per_page` is now capped at 100 on every list, and `GET /orgs/{orgId}/invites` and `GET /my/domains` return the paginated envelope.
 
 ## v1.25.1 (December 2026) — Clean shutdown, keyword/value database URLs and complete migration rollbacks
 
