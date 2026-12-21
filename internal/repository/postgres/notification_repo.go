@@ -11,13 +11,16 @@ import (
 )
 
 type Notification struct {
-	ID        uuid.UUID `json:"id"`
-	UserID    uuid.UUID `json:"user_id"`
-	Type      string    `json:"type"`
-	Title     string    `json:"title"`
-	Message   string    `json:"message"`
-	IsRead    bool      `json:"is_read"`
-	CreatedAt time.Time `json:"created_at"`
+	ID      uuid.UUID `json:"id"`
+	UserID  uuid.UUID `json:"user_id"`
+	Type    string    `json:"type"`
+	Title   string    `json:"title"`
+	Message string    `json:"message"`
+	// InboxID is the inbox the notification is about (null when none), so
+	// the client can open it from a saved notification.
+	InboxID   *uuid.UUID `json:"inbox_id"`
+	IsRead    bool       `json:"is_read"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 type NotificationRepo struct {
@@ -40,7 +43,7 @@ func (r *NotificationRepo) Create(ctx context.Context, userID uuid.UUID, typ, ti
 
 func (r *NotificationRepo) ListByUser(ctx context.Context, userID uuid.UUID, limit int) ([]Notification, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, user_id, type, title, message, is_read, created_at
+		`SELECT id, user_id, type, title, message, inbox_id, is_read, created_at
 		 FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2`, userID, limit)
 	if err != nil {
 		return nil, err
@@ -49,12 +52,12 @@ func (r *NotificationRepo) ListByUser(ctx context.Context, userID uuid.UUID, lim
 	var out []Notification
 	for rows.Next() {
 		var n Notification
-		if err := rows.Scan(&n.ID, &n.UserID, &n.Type, &n.Title, &n.Message, &n.IsRead, &n.CreatedAt); err != nil {
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Type, &n.Title, &n.Message, &n.InboxID, &n.IsRead, &n.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (r *NotificationRepo) MarkRead(ctx context.Context, id uuid.UUID, userID uuid.UUID) error {

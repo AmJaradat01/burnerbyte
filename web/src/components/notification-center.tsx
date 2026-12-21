@@ -13,6 +13,7 @@ import { useFaviconBadge } from "@/hooks/use-favicon-badge";
 import { useRouter } from "next/navigation";
 import { createReconnectingSocket } from "@/lib/reconnecting-socket";
 import { errorMessage } from "@/lib/errors";
+import { notificationHref } from "@/lib/notifications";
 
 interface Notification {
   id: string;
@@ -21,6 +22,8 @@ interface Notification {
   message: string;
   created_at: string;
   is_read: boolean;
+  /** The inbox the notification is about, if any. */
+  inbox_id?: string | null;
 }
 
 /** A live event from the notifications socket. Loosely typed on purpose:
@@ -184,10 +187,10 @@ export function NotificationCenter() {
         title = type.replace(/\./g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase());
         message = data.data?.message || JSON.stringify(data.data || {}).slice(0, 100);
       }
-      const inboxId = data.data?.inbox_id;
+      const href = notificationHref({ inbox_id: data.data?.inbox_id ? String(data.data.inbox_id) : null });
       toast(title, {
         description: message,
-        action: inboxId ? { label: "Open", onClick: () => routerRef.current.push(`/inboxes/${encodeURIComponent(String(inboxId))}`) } : undefined,
+        action: href ? { label: "Open", onClick: () => routerRef.current.push(href) } : undefined,
       });
 
       // Send browser notification when tab is not focused
@@ -242,6 +245,20 @@ export function NotificationCenter() {
         .catch((err) => toast.error(errorMessage(err, "Failed to mark notification as read")));
     },
     [qc]
+  );
+
+  // Clicking a saved notification marks it read and, like the "Open" action
+  // on a live one, opens the inbox it is about.
+  const openNotification = useCallback(
+    (n: Notification) => {
+      if (!n.is_read) markRead(n.id);
+      const href = notificationHref(n);
+      if (href) {
+        setOpen(false);
+        router.push(href);
+      }
+    },
+    [markRead, router]
   );
 
   const dismiss = useCallback(
@@ -408,7 +425,7 @@ export function NotificationCenter() {
                           <div
                             key={n.id}
                             className={`group flex items-start gap-3 pl-8 pr-4 py-2.5 border-b last:border-0 transition-colors duration-150 cursor-pointer hover:bg-muted/50 ${!n.is_read ? "bg-primary/5" : "bg-muted/20"}`}
-                            onClick={() => markRead(n.id)}
+                            onClick={() => openNotification(n)}
                           >
                             <div className={`mt-0.5 shrink-0 ${nCfg.color}`}>
                               <NIcon className="h-3.5 w-3.5" />
@@ -457,7 +474,7 @@ export function NotificationCenter() {
                 <div
                   key={item.id}
                   className={`group flex items-start gap-3 px-4 py-3 border-b last:border-0 transition-colors duration-150 cursor-pointer hover:bg-muted/50 ${!item.is_read ? "bg-primary/5" : ""}`}
-                  onClick={() => markRead(item.id)}
+                  onClick={() => openNotification(item)}
                 >
                   <div className={`mt-0.5 shrink-0 ${cfg.color}`}>
                     <Icon className="h-4 w-4" />

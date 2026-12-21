@@ -47,6 +47,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **`/auth/sso-status` reports `enforce_sso` for the caller.** It reflected whichever organization came first on the instance, so on a multi-org instance users saw another org's SSO policy. With a session it now answers for the caller's own organizations; without one it is `false`.
 - **The register page's SSO buttons work when the API is on another origin.** They used a relative `/api/v1/...` link that 404ed; they now use the configured API base.
 - **The invite page guides an existing account to sign in.** Its "already registered" fallback could never fire; after "Create account & join" it now explains how to finish whether the address is new or already has an account, and the invite is accepted on sign-in.
+- **Saved notifications open their inbox.** The inbox id was stored with each notification but `GET /notifications` never returned it, so clicking a saved notification only marked it read while the toast of a live one could open the inbox. The list now carries `inbox_id` (null when none), and clicking a saved notification opens the inbox. An event without an inbox no longer tries to store the zero id.
 
 ### Added
 - `defaults.invite_mx_check`, `defaults.webhook_workers` and `defaults.webhook_queue_size` (`BB_DEFAULTS_INVITE_MX_CHECK`, `BB_DEFAULTS_WEBHOOK_WORKERS`, `BB_DEFAULTS_WEBHOOK_QUEUE_SIZE`).
