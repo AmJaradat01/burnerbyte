@@ -10,6 +10,8 @@ import { useTranslations } from "next-intl";
 import { Home, BookOpen, LogOut } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { docsUrl } from "@/lib/docs-url";
+import { useOrgStore } from "@/stores/org-store";
+import { OrgSwitcher } from "./org-switcher";
 
 export function TopNav() {
   const pathname = usePathname();
@@ -17,6 +19,7 @@ export function TopNav() {
   const logout = useAuthStore((s) => s.logout);
   const t = useTranslations("nav");
   const tc = useTranslations("common");
+  const multipleOrgs = useOrgStore((s) => s.orgs.length > 1);
 
   const links = [
     { href: "/", label: t("home"), icon: Home },
@@ -62,8 +65,13 @@ export function TopNav() {
           </nav>
         </div>
 
-        {/* Right: notifications + profile + logout */}
+        {/* Right: org switcher + notifications + profile + logout */}
         <div className="flex items-center gap-1">
+          {multipleOrgs && (
+            <div className="hidden sm:block w-48 mr-2 rounded-lg border px-2 py-1">
+              <OrgSwitcher compact />
+            </div>
+          )}
           <NotificationCenter />
           <Link
             href="/profile"

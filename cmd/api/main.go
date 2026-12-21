@@ -366,7 +366,10 @@ func main() {
 		AllowedMethods:   cfg.CORS.AllowedMethods,
 		AllowedHeaders:   cfg.CORS.AllowedHeaders,
 		AllowCredentials: true,
-		MaxAge:           cfg.CORS.MaxAge,
+		// The audit export flags a capped result in X-Truncated; a browser
+		// on another origin can only read it when it is exposed.
+		ExposedHeaders: []string{"X-Truncated"},
+		MaxAge:         cfg.CORS.MaxAge,
 	}))
 
 	// Health & metrics
@@ -449,6 +452,7 @@ func main() {
 			r.Post("/orgs/{orgId}/members/add", orgHandler.DirectAddMember)
 			r.Get("/orgs/{orgId}/members", orgHandler.ListMembers)
 			r.Get("/orgs/{orgId}/members/me", orgHandler.GetMyMembership)
+			r.Get("/orgs/{orgId}/members/me/teams", teamHandler.ListMyTeamRoles)
 			r.Get("/orgs/{orgId}/members/search", orgHandler.SearchMembers)
 			r.Patch("/orgs/{orgId}/members/{userId}", orgHandler.ChangeRole)
 			r.Post("/orgs/{orgId}/members/{userId}/deactivate", orgHandler.DeactivateUser)

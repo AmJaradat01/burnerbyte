@@ -34,9 +34,25 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **Clearing a team's max inbox TTL works.** The teams page sends `null`, which decoded like an absent field. A `null` team setting now removes the override (TTLs, `attachments_enabled`, and `max_inboxes_per_domain`, which had no way to be cleared).
 - **The dashboard no longer opens the platform stats stream for org admins.** Non-system-admins were refused with a 403 the browser cannot see, and the page reconnected every 5 seconds forever; for system admins, platform-wide totals overwrote the organization's numbers. Org cards now show only the org's analytics, and system admins get a separate "Platform - All organizations" section. The server closes a non-admin's stats WebSocket with code 4403, which the client treats as final, and the client backs off and stops on repeated refusals.
 - **The dashboard and audit page no longer request the audit log without permission.** Both called `/orgs/{id}/audit` for users without `org.audit.view` (the dashboard itself needs only `org.analytics.view`) and silently dropped the 403. The requests now run only with that permission, and the dashboard hides the activity widget without it.
+- **Domain search and status filters cover every page.** They filtered only the 20 rows already loaded, which showed wrong counts and missed matches; they now use the API's `search` and `status` parameters.
+- **The domain page lists assigned teams from the domain itself.** It made one request per team and dropped teams the caller could not list.
+- **Clearing a team's max inbox TTL sends `null`**, which the API treats as clearing the value, instead of leaving the old limit in place.
 
 ### Added
 - `defaults.invite_mx_check`, `defaults.webhook_workers` and `defaults.webhook_queue_size` (`BB_DEFAULTS_INVITE_MX_CHECK`, `BB_DEFAULTS_WEBHOOK_WORKERS`, `BB_DEFAULTS_WEBHOOK_QUEUE_SIZE`).
+- **`GET /orgs/{orgId}/members/me/teams` returns the caller's role in each team of an org.** The UI had no way to learn a user's team roles, so it could not show team leads the actions the server already allowed them. Archived teams are included and flagged.
+- **Navigation follows the permissions you actually have.** The sidebar, the top nav and the command palette are built from the same rules as the API: org permissions, team roles with the explicit org-level `team.*` fallback, and the system-admin bypass. Members with only view access, and team leads with no org-level grants, now see the pages they can use. There is an organization switcher for users in more than one org and a team switcher on team-scoped pages.
+- **Team management for team leads.** Teams can be archived, restored and left, and system admins can transfer them to another org. Members can be added and removed in bulk. Domain assignments can be edited (access level, attachments, max inbox TTL), and a Your inboxes tab lists the caller's inboxes in the team. Each action is gated on the team permission or its org fallback, as on the server. `/teams?team=<id>` opens a team directly.
+- **Domain bulk actions, verification history and transfer.** Managers can verify or delete many domains at once, with an option to also delete active inboxes and a report of skipped domains. The detail page shows the DNS check history, and system admins can transfer a domain to another org.
+- **Platform organization list for system admins** at `/admin/orgs`, with an Open action to switch into any org.
+- **Bulk API key revocation** on the API keys page.
+- **Server-side audit export** in CSV or JSON. It uses the current filters and warns when the server capped the result at 10,000 rows. The API now exposes the `X-Truncated` header to the browser through CORS.
+- **Webhooks show why they were auto-disabled and can be re-enabled.** The reason, the time and the failure count are shown; re-enabling clears them. The page documents how to verify `X-BurnerByte-Signature-V1` with `X-BurnerByte-Timestamp`.
+
+### Changed
+- **Members with `org.domains.view` can open the domains pages.** Both pages required `org.domains.manage`, which the API does not need for reading. Add, verify, delete, settings and bulk actions remain manage-only.
+- **API key Edit and Rotate are shown only to the key's creator.** Other managers get Deactivate and Revoke, matching the server's creator-only rule for update and rotate.
+- **Lists that must be complete are fetched page by page.** Org, team and domain pickers fetched one capped page and silently missed entries past it; they now follow `total_pages`. Tables are paginated by the server.
 
 ## v1.25.1 (December 2026) — Clean shutdown, keyword/value database URLs and complete migration rollbacks
 

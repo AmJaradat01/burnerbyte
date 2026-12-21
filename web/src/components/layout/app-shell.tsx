@@ -18,6 +18,7 @@ import { OfflineBanner } from "@/components/offline-banner";
 import { Logo } from "@/components/logo";
 import { useKeyboardShortcuts, useShortcutHelp } from "@/hooks/use-keyboard-shortcuts";
 import { useOrgBootstrap } from "@/hooks/use-org-bootstrap";
+import { useManageNav } from "@/hooks/use-manage-nav";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import { Menu } from "lucide-react";
@@ -67,7 +68,6 @@ const authBouncePaths = [
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, loading } = useAuthStore();
   const roleLoaded = useOrgStore((s) => s.roleLoaded);
-  const permissions = useOrgStore((s) => s.permissions);
   const pathname = usePathname();
   const router = useRouter();
   const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
@@ -91,7 +91,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     });
   };
 
-  const isOrgAdmin = permissions.includes("org.settings.manage") || user?.is_system_admin;
+  // The sidebar layout serves everyone with at least one management page they
+  // can use (dashboard, teams, webhooks, ...), not only org admins; the rest
+  // get the lighter top navigation.
+  const manageHrefs = useManageNav();
+  const hasManageNav = manageHrefs.length > 0;
   // Wait for role AND permissions together (see org-store fetchRole) before
   // choosing a layout or letting a page apply permission-based redirects.
   const roleResolved = roleLoaded || user?.is_system_admin || !user;
@@ -181,8 +185,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Authenticated user on public pages (onboarding, invite, docs) — minimal layout
   if (isPublic) return <main className="min-h-screen">{children}</main>;
 
-  // ── Admin layout: sidebar ──
-  if (isOrgAdmin) {
+  // ── Management layout: sidebar ──
+  if (hasManageNav) {
     return (
       <div className="flex h-screen">
         <SkipToContent />

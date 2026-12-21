@@ -159,3 +159,94 @@ describe("org store fetchOrgs", () => {
     expect(s.roleLoaded).toBe(false);
   });
 });
+
+describe("org store team roles", () => {
+  beforeEach(() => {
+    get.mockReset();
+    useOrgStore.setState({ currentOrg: null, currentRole: null, permissions: [], roleLoaded: false, myTeams: [], teamPermissions: {}, teams: [], currentTeam: null });
+  });
+
+  const catalogue = {
+    ...roles,
+    team_roles: [
+      { value: "lead", permissions: ["team.webhooks.manage", "team.apikeys.manage"] },
+      { value: "member", permissions: ["team.webhooks.view"] },
+    ],
+  };
+
+  it("loads the caller's team roles with the org role and resolves their permissions", async () => {
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path === "/orgs/o1/members/me/teams") {
+        return { data: [
+          { team_id: "t1", team_name: "A", team_slug: "a", role: "lead", is_archived: false },
+          { team_id: "t2", team_name: "B", team_slug: "b", role: "member", is_archived: false },
+        ] };
+      }
+      return { role: "member" };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    const s = useOrgStore.getState();
+    expect(s.currentRole).toBe("member");
+    expect(s.myTeams.map((t) => t.team_id)).toEqual(["t1", "t2"]);
+    expect(s.teamPermissions).toEqual({ t1: ["team.webhooks.manage", "team.apikeys.manage"], t2: ["team.webhooks.view"] });
+  });
+
+  it("grants no team permissions when the team-role lookup fails", async () => {
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path.endsWith("/members/me/teams")) throw new Error("boom");
+      return { role: "member" };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    expect(useOrgStore.getState().teamPermissions).toEqual({});
+    expect(useOrgStore.getState().roleLoaded).toBe(true);
+  });
+
+  it("clears team permissions when the org changes, but not when the same org is re-selected", async () => {
+    useOrgStore.setState({ currentOrg: org("o1"), teamPermissions: { t1: ["x"] }, roleLoaded: true });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    expect(useOrgStore.getState().teamPermissions).toEqual({ t1: ["x"] });
+    useOrgStore.getState().setCurrentOrg(org("o2"));
+    expect(useOrgStore.getState().teamPermissions).toEqual({});
+    expect(useOrgStore.getState().myTeams).toEqual([]);
+  });
+});
+
+describe("org store paging", () => {
+  beforeEach(() => get.mockReset());
+
+  const paged = (n: number) => async (_path: string, params?: Record<string, string>) => {
+    const page = Number(params?.page ?? 1);
+    const per = Number(params?.per_page ?? 20);
+    const all = Array.from({ length: n }, (_, i) => ({ id: `x${i}`, name: `n${i}` }));
+    return { data: all.slice((page - 1) * per, page * per), total: n, page, per_page: per, total_pages: Math.ceil(n / per) };
+  };
+
+  it("loads every organization, not just the first page", async () => {
+    useOrgStore.setState({ currentOrg: null });
+    get.mockImplementation(paged(130));
+    await useOrgStore.getState().fetchOrgs();
+    expect(useOrgStore.getState().orgs).toHaveLength(130);
+    expect(get).toHaveBeenCalledWith("/orgs", { page: "1", per_page: "100" });
+  });
+
+  it("loads every team and keeps the selected team across a refresh", async () => {
+    useOrgStore.setState({ currentOrg: org("o1"), currentTeam: { id: "x120", name: "old" } as never, teams: [] });
+    get.mockImplementation(paged(125));
+    await useOrgStore.getState().fetchTeams("o1");
+    const s = useOrgStore.getState();
+    expect(s.teams).toHaveLength(125);
+    expect(s.currentTeam?.id).toBe("x120");
+    expect(s.currentTeam?.name).toBe("n120");
+  });
+
+  it("falls back to the first team when the selected one is gone", async () => {
+    useOrgStore.setState({ currentOrg: org("o1"), currentTeam: { id: "gone" } as never, teams: [] });
+    get.mockImplementation(paged(3));
+    await useOrgStore.getState().fetchTeams("o1");
+    expect(useOrgStore.getState().currentTeam?.id).toBe("x0");
+  });
+});

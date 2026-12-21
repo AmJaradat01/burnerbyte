@@ -23,6 +23,7 @@ import {
   Globe, Inbox, Key, Mail, Search, Shield, User, Users, Webhook,
 } from "lucide-react";
 import type { AuditEntry, PaginatedResponse } from "@/types";
+import { AuditExportButton } from "@/components/audit/audit-export-button";
 
 /* ─── Constants ─── */
 
@@ -352,6 +353,7 @@ export default function AuditPage() {
           {hasFilters && (
             <Button variant="ghost" size="sm" onClick={clearFilters}>Clear</Button>
           )}
+          {scope === "org" && currentOrg && <div className="ml-auto"><AuditExportButton orgId={currentOrg.id} orgSlug={currentOrg.slug} filters={{ action, actor_email: actorEmail, resource_type: resource, resource_name: resourceName, date_from: dateFrom, date_to: dateTo }} /></div>}
         </div>
 
         {/* Quick Filter Chips */}
