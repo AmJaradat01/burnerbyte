@@ -42,10 +42,6 @@ func (m *Mailer) getConfig() config.MailerConfig {
 	return m.cfg
 }
 
-func (m *Mailer) isConfigured() bool {
-	return m.getConfig().Host != ""
-}
-
 // Default bounds for one outbound message. A relay that accepts the TCP
 // connection and then never speaks (or stalls mid-DATA) used to hold the
 // sending goroutine forever; with these the worst case is bounded.

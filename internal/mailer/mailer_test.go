@@ -31,7 +31,7 @@ func startRelay(t *testing.T, silent bool) *fakeRelay {
 		t.Fatal(err)
 	}
 	r := &fakeRelay{ln: ln, silent: silent}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -172,7 +172,7 @@ func TestDialTimeoutUnreachable(t *testing.T) {
 	// with an error rather than hanging.
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
+	_ = ln.Close()
 	m := newTestMailer(t, port, time.Second)
 	if err := m.SendContext(context.Background(), "u@x.test", "s", "invite.html", map[string]string{}); err == nil {
 		t.Fatal("expected a dial error")

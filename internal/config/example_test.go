@@ -93,7 +93,7 @@ func documentedKeys(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatalf("open %s: %v", exampleConfig, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	keys := map[string]bool{}
 	section := ""
