@@ -100,6 +100,8 @@ export interface DomainAssignment {
   team_id: string;
   domain_id: string;
   domain_name?: string;
+  /** Set by GET /my/domains, which lists a domain once per team it is assigned to. */
+  team_name?: string;
   access_level: string;
   settings: { attachments_enabled?: string; max_inbox_ttl?: string };
   default_ttl?: string;

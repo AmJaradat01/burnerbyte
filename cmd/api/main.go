@@ -222,6 +222,7 @@ func main() {
 	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
 	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
+	assignmentSvc.SetDefaultsSource(cfg.RuntimeDefaults)
 	inboxSvc := service.NewInboxService(pool, inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
 	// Pass explicit nil interface when attachments are disabled to avoid
 	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
@@ -274,6 +275,7 @@ func main() {
 	// The flat /inboxes, /emails and attachment routes authorize in the
 	// service layer, once an inbox has been resolved to its team.
 	inboxSvc.SetTeamPermissionChecker(rbacChecker)
+	assignmentSvc.SetTeamPermissionChecker(rbacChecker)
 	emailSvc.SetTeamPermissionChecker(rbacChecker)
 	apikeySvc.SetTeamPermissionChecker(rbacChecker)
 	// Invites hand out team roles on acceptance: hold them to the same rule
