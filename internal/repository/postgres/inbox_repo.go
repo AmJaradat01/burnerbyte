@@ -567,56 +567,119 @@ func (r *InboxRepo) listImpact(ctx context.Context, where string, args ...any) (
 // returns exactly the rows it removed, joined to their domain, org and team,
 // so the cleanup worker can announce inbox.expired for each of them.
 //
-// Selecting and deleting happen in one statement under row locks, so an
-// inbox is announced if and only if it was deleted: one that expires a
-// moment later waits for the next batch, and one being extended right now
-// (its row locked by the extend's UPDATE) is skipped rather than announced
-// and kept alive. SKIP LOCKED also lets several workers run side by side
-// without deleting or announcing the same row twice. The org and team come
-// from LEFT JOINs, so a row is returned (with zero ids) even when its
-// domain or assignment is already gone.
+// It runs as one transaction that never waits for a lock, so it can never
+// be part of a deadlock, with account deletion or anything else:
+//
+//  1. the expired inboxes are locked FOR UPDATE SKIP LOCKED. One being
+//     extended right now (its row locked by the extend's UPDATE), expired by
+//     a removal, or receiving mail is skipped rather than announced and kept
+//     alive; several workers can run side by side without deleting or
+//     announcing the same row twice;
+//  2. their notifications, which the delete cascades to, are locked the same
+//     way. An inbox with a notification another transaction holds (an
+//     account deletion removing its user's notifications) is left for the
+//     next run; deleting it now would wait for that transaction, which is
+//     itself about to wait for this one to clear the inbox's creator;
+//  3. the remaining inboxes are deleted, and an inbox is announced if and
+//     only if it was deleted.
+//
+// A deadlock or serialization failure all the same runs the whole
+// transaction again (InTx). The org and team come from LEFT JOINs, so a row
+// is returned (with zero ids) even when its domain or assignment is already
+// gone.
 func (r *InboxRepo) DeleteExpiredBatch(ctx context.Context, limit int) ([]domain.Inbox, error) {
 	if limit <= 0 {
 		limit = 1
 	}
-	rows, err := r.db.Query(ctx,
-		`WITH victims AS (
-		   SELECT id FROM inboxes
-		   WHERE expires_at < NOW()
-		   ORDER BY expires_at
-		   LIMIT $1
-		   FOR UPDATE SKIP LOCKED
-		 ), deleted AS (
-		   DELETE FROM inboxes i
-		   USING victims v
-		   WHERE i.id = v.id AND i.expires_at < NOW()
-		   RETURNING i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
-		             i.expires_at, i.created_at
-		 )
-		 SELECT del.id, del.domain_assignment_id, del.domain_id,
-		        COALESCE(del.created_by, '00000000-0000-0000-0000-000000000000'::uuid),
-		        del.address, del.full_address, del.expires_at, del.created_at,
-		        COALESCE(d.domain_name, ''),
-		        COALESCE(d.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
-		        COALESCE(da.team_id, '00000000-0000-0000-0000-000000000000'::uuid)
-		 FROM deleted del
-		 LEFT JOIN domains d ON d.id = del.domain_id
-		 LEFT JOIN domain_assignments da ON da.id = del.domain_assignment_id
-		 ORDER BY del.expires_at`, limit)
+	db, ok := r.db.(TxStarter)
+	if !ok {
+		return nil, errors.New("delete expired inboxes: repository has no transaction support")
+	}
+	var inboxes []domain.Inbox
+	err := InTx(ctx, db, func(tx pgx.Tx) error {
+		inboxes = nil
+		victims, err := collectIDs(ctx, tx,
+			`SELECT id FROM inboxes WHERE expires_at < NOW()
+			 ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
+		if err != nil || len(victims) == 0 {
+			return err
+		}
+		locked, err := collectIDs(ctx, tx,
+			`SELECT id FROM notifications WHERE inbox_id = ANY($1) FOR UPDATE SKIP LOCKED`, victims)
+		if err != nil {
+			return err
+		}
+		busy, err := collectIDs(ctx, tx,
+			`SELECT DISTINCT inbox_id FROM notifications WHERE inbox_id = ANY($1) AND id <> ALL($2)`, victims, locked)
+		if err != nil {
+			return err
+		}
+		victims = withoutIDs(victims, busy)
+		if len(victims) == 0 {
+			return nil
+		}
+		rows, err := tx.Query(ctx,
+			`WITH deleted AS (
+			   DELETE FROM inboxes i
+			   WHERE i.id = ANY($1) AND i.expires_at < NOW()
+			   RETURNING i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+			             i.expires_at, i.created_at
+			 )
+			 SELECT del.id, del.domain_assignment_id, del.domain_id,
+			        COALESCE(del.created_by, '00000000-0000-0000-0000-000000000000'::uuid),
+			        del.address, del.full_address, del.expires_at, del.created_at,
+			        COALESCE(d.domain_name, ''),
+			        COALESCE(d.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
+			        COALESCE(da.team_id, '00000000-0000-0000-0000-000000000000'::uuid)
+			 FROM deleted del
+			 LEFT JOIN domains d ON d.id = del.domain_id
+			 LEFT JOIN domain_assignments da ON da.id = del.domain_assignment_id
+			 ORDER BY del.expires_at`, victims)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var i domain.Inbox
+			if err := rows.Scan(&i.ID, &i.DomainAssignmentID, &i.DomainID, &i.CreatedBy, &i.Address, &i.FullAddress,
+				&i.ExpiresAt, &i.CreatedAt, &i.DomainName, &i.OrgID, &i.TeamID); err != nil {
+				return err
+			}
+			inboxes = append(inboxes, i)
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var inboxes []domain.Inbox
-	for rows.Next() {
-		var i domain.Inbox
-		if err := rows.Scan(&i.ID, &i.DomainAssignmentID, &i.DomainID, &i.CreatedBy, &i.Address, &i.FullAddress,
-			&i.ExpiresAt, &i.CreatedAt, &i.DomainName, &i.OrgID, &i.TeamID); err != nil {
-			return nil, err
-		}
-		inboxes = append(inboxes, i)
+	return inboxes, nil
+}
+
+// collectIDs runs a query returning one uuid column.
+func collectIDs(ctx context.Context, db database.DBTX, sql string, args ...any) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
 	}
-	return inboxes, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+// withoutIDs returns ids without any of drop.
+func withoutIDs(ids, drop []uuid.UUID) []uuid.UUID {
+	if len(drop) == 0 {
+		return ids
+	}
+	skip := make(map[uuid.UUID]struct{}, len(drop))
+	for _, id := range drop {
+		skip[id] = struct{}{}
+	}
+	out := ids[:0]
+	for _, id := range ids {
+		if _, ok := skip[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (r *InboxRepo) ListActive(ctx context.Context) ([]domain.Inbox, error) {
