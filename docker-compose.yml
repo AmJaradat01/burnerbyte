@@ -77,7 +77,9 @@ services:
       - secrets:/run/secrets/burnerbyte
       # Read-only, only to tell a brand-new database from an existing one (an
       # encryption key is generated for the former only; see the script).
+      # pgdata is the volume of 1.27 and earlier, postgres-data the current one.
       - pgdata:/probe/pgdata:ro
+      - postgres-data:/probe/postgres:ro
     network_mode: none
     restart: "no"
     <<: *hardening
@@ -90,20 +92,50 @@ services:
       - DAC_OVERRIDE
       - FOWNER
 
+  # One-shot: stop here, with instructions, if the database on disk was
+  # created by another PostgreSQL major version (an install from 1.27 or
+  # earlier holds PostgreSQL 16 data). Without it postgres would start an
+  # empty cluster beside the real one. See UPGRADING.md.
+  postgres-preflight:
+    # Must stay the same image as postgres: the check compares the data with
+    # the image's PG_MAJOR.
+    image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+    entrypoint: ["/bin/sh", "/deploy/postgres-preflight.sh"]
+    # The postgres user of the alpine image, which owns both data directories.
+    user: "70:70"
+    environment:
+      EXTERNAL_DATABASE_URL: ${EXTERNAL_DATABASE_URL:-}
+    volumes:
+      - *deploy-ro
+      - pgdata:/legacy/pgdata:ro
+      - postgres-data:/var/lib/postgresql:ro
+    network_mode: none
+    restart: "no"
+    <<: *hardening
+    cap_drop:
+      - ALL
+
   postgres:
+    # PostgreSQL 19. The application supports 16 to 19, so an external
+    # database (EXTERNAL_DATABASE_URL) on any of those works too.
     image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-burnerbyte}
       POSTGRES_DB: ${POSTGRES_DB:-burnerbyte}
       POSTGRES_PASSWORD_FILE: /run/secrets/burnerbyte/postgres_password
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Mounted at /var/lib/postgresql, as the image expects since 18: the
+      # cluster lives in <major>/docker, so a later major can be upgraded
+      # beside it in the same volume.
+      - postgres-data:/var/lib/postgresql
       # Shared with postgres-sync-password, which sets the role password over
       # the unix socket.
       - pgsocket:/var/run/postgresql
       - *secrets-ro
     depends_on:
       init-secrets:
+        condition: service_completed_successfully
+      postgres-preflight:
         condition: service_completed_successfully
     healthcheck:
       # Over TCP on purpose: during first-boot initialisation the image runs a
@@ -444,6 +476,12 @@ services:
       - ALL
 
 volumes:
+  # PostgreSQL 19 (1.28 and later), laid out as <major>/docker.
+  postgres-data:
+  # PostgreSQL 16 data from 1.27 and earlier. Nothing runs on it any more:
+  # postgres-preflight and init-secrets only read it, and
+  # scripts/upgrade-postgres.sh copies it into postgres-data. Keep it until the
+  # upgrade is confirmed, as the rollback path, then remove it.
   pgdata:
   pgsocket:
   redisdata:
