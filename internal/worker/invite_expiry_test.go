@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"pgregory.net/rapid"
 
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -118,6 +119,7 @@ func (m *stubRows) CommandTag() pgconn.CommandTag                { return pgconn
 func (m *stubRows) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (m *stubRows) RawValues() [][]byte                          { return nil }
 func (m *stubRows) Conn() *pgx.Conn                              { return nil }
+func (m *stubRows) TypeMap() *pgtype.Map                         { return pgtype.NewMap() }
 func (m *stubRows) Values() ([]any, error)                       { return m.rows[m.idx-1], nil }
 
 func (m *stubRows) Next() bool {
