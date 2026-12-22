@@ -241,6 +241,59 @@ func (r *TeamRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// TeamRowUserIDs returns every user whose rows deleting the team removes or
+// whose deletion would update rows the team's deletion removes: members,
+// and whoever assigned a domain to it, created an inbox, webhook or API key
+// on it, revoked one of its keys, sent one of its invites or has a
+// notification about one of its inboxes. These are the users whose
+// LockUserAccess a team deletion takes (see TeamService.DeleteTeam).
+func (r *TeamRepo) TeamRowUserIDs(ctx context.Context, teamID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT user_id FROM team_memberships WHERE team_id = $1
+		UNION SELECT assigned_by FROM domain_assignments WHERE team_id = $1 AND assigned_by IS NOT NULL
+		UNION SELECT i.created_by FROM inboxes i
+			JOIN domain_assignments da ON da.id = i.domain_assignment_id
+			WHERE da.team_id = $1 AND i.created_by IS NOT NULL
+		UNION SELECT created_by FROM webhooks WHERE team_id = $1 AND created_by IS NOT NULL
+		UNION SELECT created_by FROM api_keys WHERE team_id = $1 AND created_by IS NOT NULL
+		UNION SELECT revoked_by FROM api_keys WHERE team_id = $1 AND revoked_by IS NOT NULL
+		UNION SELECT invited_by FROM invites WHERE team_id = $1 AND invited_by IS NOT NULL
+		UNION SELECT n.user_id FROM notifications n
+			JOIN inboxes i ON i.id = n.inbox_id
+			JOIN domain_assignments da ON da.id = i.domain_assignment_id
+			WHERE da.team_id = $1`, teamID)
+	if err != nil {
+		return nil, fmt.Errorf("list team row users: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+// LockForDelete locks the team row, its domain assignments and their
+// inboxes FOR UPDATE, in that order. Once held, nothing can add a member,
+// assignment, inbox, webhook, key, invite or inbox notification to the team
+// (each insert needs a key-share lock on one of these rows), so
+// TeamRowUserIDs is stable until the transaction ends. Returns ErrNotFound
+// when the team is gone.
+func (r *TeamRepo) LockForDelete(ctx context.Context, teamID uuid.UUID) error {
+	var id uuid.UUID
+	if err := r.db.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("lock team: %w", err)
+	}
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
+		return fmt.Errorf("lock team assignments: %w", err)
+	}
+	if _, err := r.db.Exec(ctx,
+		`SELECT i.id FROM inboxes i JOIN domain_assignments da ON da.id = i.domain_assignment_id
+		 WHERE da.team_id = $1 ORDER BY i.id FOR UPDATE OF i`, teamID); err != nil {
+		return fmt.Errorf("lock team inboxes: %w", err)
+	}
+	return nil
+}
+
 func (r *TeamRepo) CountByOrg(ctx context.Context, orgID uuid.UUID) (int, error) {
 	var count int
 	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM teams WHERE org_id = $1`, orgID).Scan(&count)

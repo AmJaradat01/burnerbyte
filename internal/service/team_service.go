@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -535,20 +536,84 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 	// a key left behind accepts mail for an inbox that no longer exists and
 	// the message is then dropped without a bounce.
 	var addrs []string
-	err = withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		addrs, err = s.inboxRepo.WithTx(tx).LockTeamInboxAddresses(ctx, id)
-		if err != nil {
-			return err
+	for attempt := 1; ; attempt++ {
+		addrs, err = s.deleteTeamTx(ctx, id)
+		if deleteTeamAttemptHook != nil {
+			deleteTeamAttemptHook(attempt, err)
 		}
-		return s.teamRepo.WithTx(tx).Delete(ctx, id)
-	})
+		if !errors.Is(err, errTeamDeleteLocksStale) {
+			break
+		}
+		if attempt == deletionLockAttempts {
+			return errors.New("the team kept changing while it was being deleted; try again")
+		}
+	}
 	if err != nil {
 		return err
 	}
 	s.dropInboxKeys(ctx, addrs)
 	s.teamAccessChanged(ctx, id)
 	return nil
+}
+
+// errTeamDeleteLocksStale reports that a user gained rows on the team
+// between listing the team's users and locking the team; deleteTeamTx rolls
+// back and DeleteTeam starts over with the new set.
+var errTeamDeleteLocksStale = errors.New("team users changed while taking the deletion locks")
+
+// deleteTeamAttemptHook, when set (tests only), sees each deleteTeamTx
+// attempt and its result.
+var deleteTeamAttemptHook func(attempt int, err error)
+
+// deleteTeamTx deletes the team in one transaction that follows the global
+// lock order (see postgres.LockUserAccess): the team-leads guard lock, then
+// LockUserAccess for every user whose rows the delete removes or whose own
+// deletion would update rows it removes (members, inbox and webhook
+// creators, ...), then the rows. Account deletion, org deactivation and
+// member removal take the same per-user lock before touching those rows, so
+// they queue behind the team delete (or it behind them) instead of each
+// holding rows the other needs.
+//
+// The users are listed before the team is locked; once the team, its
+// assignments and inboxes are locked no one can gain rows on it, so the list
+// is read again and, if someone was added meanwhile, the transaction starts
+// over with the larger set (taking the extra lock now would break the order).
+func (s *TeamService) deleteTeamTx(ctx context.Context, id uuid.UUID) ([]string, error) {
+	var addrs []string
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, id); err != nil {
+			return err
+		}
+		teamRepoTx := s.teamRepo.WithTx(tx)
+		users, err := teamRepoTx.TeamRowUserIDs(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := lockUserAccess(ctx, tx, users...); err != nil {
+			return err
+		}
+		if err := teamRepoTx.LockForDelete(ctx, id); err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return notFound("team not found")
+			}
+			return err
+		}
+		now, err := teamRepoTx.TeamRowUserIDs(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, u := range now {
+			if !slices.Contains(users, u) {
+				return errTeamDeleteLocksStale
+			}
+		}
+		addrs, err = s.inboxRepo.WithTx(tx).LockTeamInboxAddresses(ctx, id)
+		if err != nil {
+			return err
+		}
+		return teamRepoTx.Delete(ctx, id)
+	})
+	return addrs, err
 }
 
 // teamAccessChanged wakes the live inbox streams on the team's domains, so a
