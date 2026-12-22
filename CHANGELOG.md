@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Repeated wrong passwords on re-verification sign the session out.** `PUT /auth/me/password`, `DELETE /auth/me` and `DELETE /orgs/{orgId}` already shared the sign-in lockout, but a stolen session could keep guessing below its threshold. After `security.reauth_max_failures` wrong passwords on one session (`BB_SECURITY_REAUTH_MAX_FAILURES`, default 5, `0` disables) the session is revoked through the usual revocation path, so its refresh token stops working and its live sockets close, and the request answers `401` with code `session_revoked_reauth`. The revocation is audited as `user.reauth_session_revoked`. A correct password resets the count. The web app signs the user out and explains why on the sign-in page.
+- **Lockout counters always expire.** The failure counter was incremented and given its window in two Redis commands, so a failure between them (or a key left without a TTL) kept an account or IP locked out indefinitely. One script now does both, and repairs a counter that has no TTL.
+
+### Fixed
+- **Creating an inbox can no longer race a removal and leave mail routed to it.** The SMTP routing key was written after the inbox's transaction committed, so a concurrent deletion of the team, organization, account or domain, a member's removal or deactivation, a team transfer or a domain unassignment could finish in between and leave a delivery key for an inbox that no longer exists or is no longer active. Inbox creation now locks the domain, the team's domain assignment and the creator's team membership against deletion, writes the routing key before committing (and removes it if the transaction does not commit), and domain deletion and team transfer lock the rows that inbox creation takes.
+- **Deleting an account no longer deadlocks with a member's removal or deactivation.** Account deletion and member removal took the same locks in opposite orders, so running them together for the same user could fail with a deadlock. Both now take them in one order.
+- **Account deletion re-checks roles after taking its locks.** The last-owner, last-lead and last-admin checks read the roles before locking them, so a promotion committed in between could leave an organization, a team or the platform without an owner. The roles are now read again under the locks, and the deletion retries with the new locks if they changed.
+- **Members whose role lacks `org.view` get their teams.** `GET /orgs/{orgId}/teams` answered such members 403, although it returns only the caller's own teams to roles that cannot manage teams; any member now gets their own teams. The web app sends them from the org landing page to Teams, and org pages opened directly without the permission they need (analytics, domains, settings, audit log) show a "No access" state with a way back instead of failing requests.
+- **The web app stops retrying when it is no longer a member of the current organization.** A 403 or 404 from `/orgs/{orgId}/members/me` was retried forever with a "Retrying…" notice. It now drops the role, reloads the organization list and moves to another organization.
+
+### Added
+- **`security.reauth_max_failures`** (`BB_SECURITY_REAUTH_MAX_FAILURES`, default 5): wrong passwords on one session's re-verification before the session is revoked. `0` turns it off.
+
 ## v1.27.1 (December 2026) — Updated Go build image, Go libraries, migrate and CI actions
 
 ### Changed
