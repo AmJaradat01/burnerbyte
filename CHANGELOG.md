@@ -23,6 +23,8 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **No expected 401 on every page load.** After a reload the access token is gone, so the first request went out without one and the server answered 401 before the client refreshed. When a session is known to exist, the client now refreshes first; a refused refresh still signs out as before.
 - **The create-inbox picker starts on your own team.** `/my/domains` was ordered by domain and then team name, so someone in several teams landed on whichever team sorted first. Entries are now grouped by team, the team you joined first leading.
 - **Audit log entries are compact rows,** without the card padding that made each one several times taller than its content, and the Email/Name filter's example is `name@example.com`.
+- **Analytics shows each org total once.** "Total Emails" repeated the all-time "Emails Received" counter; it is gone, and the live "Active Inboxes" count takes its place. The inbox creation trend now sits on "Inboxes Created", the figure it describes.
+- **The create-inbox picker remembers your last domain.** The assignment you last chose is kept in the browser per user and per organization, and used while it is still offered to you; otherwise the picker starts on your first team's domain as before.
 
 ### Added
 - **Scripts to regenerate the product screenshots.** `scripts/seed-demo.mjs` fills an empty install with fictional demo data through the API and SMTP, and `web/scripts/capture-screenshots.mjs` captures every screen with Playwright at 2880x1800. CONTRIBUTING.md describes how to run them.
