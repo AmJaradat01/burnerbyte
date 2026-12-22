@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Open WebSockets now close when access is withdrawn.** The inbox, notification and platform-stats sockets were authorized only at the upgrade and then kept alive by server pings with no limit on their lifetime, so a stolen access token kept streaming new-mail events (sender, recipient, subject, preview) after the account holder signed out everywhere or changed their password, a revoked or disabled API key kept its stream, a member demoted to a role without `team.emails.view` kept theirs, and a demoted system admin kept the platform stats. Every socket now re-checks, with the same rules as the auth middleware, the session or API key it was opened with (the account exists; the token predates no password change, sign-out-everywhere or revocation of its sign-in; the sign-in is still live in the database; the key is not revoked, disabled, rotated, expired or outside its IP allowlist) and the permission its stream needs (the inbox stream re-runs its team-permission check; the stats stream needs the system-admin flag). The check runs when the socket opens, every `security.ws_revalidate_interval` (default 30s), at an API key's own expiry, and at once whenever access changes through the API: sign-out, sign-out everywhere, password change or reset, a revoked session, session-limit eviction, refresh-token reuse, account deletion, admin user edits, SSO/password migration, org member deactivation and role changes, team member removal, role changes, archive, deletion and transfer, domain and assignment removal, inbox deletion, API key revocation, disabling, editing and rotation, and edits to a role's permissions. Changes are announced to every API instance over Redis (`bb:access`). The server closes with 4401 when the session or key has ended, 4403 when the permission was lost, 4404 when the inbox is gone and 4410 when it expired; if it cannot re-validate a socket for three intervals it closes with 1013.
+- **Sign-out-everywhere no longer misses tokens minted in the same second.** The user-wide revocation cut-off was stored and compared in whole seconds, so an access token minted earlier in the same second survived it. It is now stored in milliseconds and compared against the token's millisecond `iat_ms`; a token minted at or before the cut-off is rejected by the HTTP middleware, the ticket redemption and the live-socket check alike, which now share one implementation. Cut-offs written by an earlier version are read as the end of their second.
+- **Migrating a user to SSO-only sign-in cuts off their existing access tokens** as well as their sessions, instead of leaving them valid until they expire.
+
+### Fixed
+- **The session limit evicts the oldest sessions again.** The eviction query combined `FOR UPDATE` with a window function, which PostgreSQL refuses, so every eviction failed with a logged warning and a user could sign in past `max_sessions`. The rows are now locked before they are ranked.
+- **All three WebSocket origin checks compare origins case-insensitively.** The notification and platform-stats sockets compared the `Origin` header case-sensitively while the inbox socket did not, so an allowlist entry written as `https://App.example.com` refused the browser's lower-case origin on two of the three. They now share one check.
+
+### Changed
+- **The web app follows the server's close codes on live sockets.** 4403, 4404 and 4410 stop the socket for good. On 4401 the app runs its normal session check (`GET /auth/me`, refreshing on 401): if the session was signed out it goes to the sign-in page, if it is still valid (after the user's own password change, for instance) the socket reconnects with a fresh ticket, and a server that keeps refusing a session the API accepts gets two such retries before the socket stops.
+
+### Added
+- `security.ws_revalidate_interval` (`BB_SECURITY_WS_REVALIDATE_INTERVAL`, default 30s, minimum 1s): how often an open WebSocket re-validates when nothing has been announced.
+
 ## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
 
 ### Security
