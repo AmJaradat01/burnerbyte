@@ -381,6 +381,51 @@ func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, k
 		          ORDER BY created_at DESC OFFSET $2)`, userID, keep)
 }
 
+// LockTeamInboxAddresses locks the team's domain assignments and returns the
+// full address of every inbox on them. Run it in the transaction that deletes
+// the team: the row locks make a concurrent inbox create on those assignments
+// wait (its foreign-key check needs the assignment row) and then fail, so the
+// list holds every inbox the deletion's cascade removes.
+func (r *InboxRepo) LockTeamInboxAddresses(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
+		return nil, fmt.Errorf("lock team assignments: %w", err)
+	}
+	return r.addresses(ctx,
+		`SELECT i.full_address FROM inboxes i
+		 WHERE i.domain_assignment_id IN (SELECT id FROM domain_assignments WHERE team_id = $1)`, teamID)
+}
+
+// LockOrgInboxAddresses locks the org's domains and returns the full address
+// of every inbox on them, for the transaction that deletes the org (see
+// LockTeamInboxAddresses).
+func (r *InboxRepo) LockOrgInboxAddresses(ctx context.Context, orgID uuid.UUID) ([]string, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domains WHERE org_id = $1 ORDER BY id FOR UPDATE`, orgID); err != nil {
+		return nil, fmt.Errorf("lock org domains: %w", err)
+	}
+	return r.addresses(ctx,
+		`SELECT i.full_address FROM inboxes i
+		 WHERE i.domain_id IN (SELECT id FROM domains WHERE org_id = $1)`, orgID)
+}
+
+func (r *InboxRepo) addresses(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // ListActiveByAssignment lists the active inboxes on one domain assignment,
 // with creator email and email count, for the unassign-conflict response.
 func (r *InboxRepo) ListActiveByAssignment(ctx context.Context, assignmentID uuid.UUID) ([]DomainInboxImpact, error) {
