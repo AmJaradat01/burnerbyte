@@ -364,10 +364,20 @@ func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID
 // an API key is held to its team and scopes by the same check.
 func (s *InboxService) AuthorizeInboxStream(ctx context.Context, id, userID uuid.UUID) (*domain.Inbox, error) {
 	inbox, err := s.accessibleInbox(ctx, id, userID, permInboxesView)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, permEmailsView)
 	}
-	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, permEmailsView); err != nil {
+	if err != nil {
+		// The inbox read and the permission check are separate reads, so a
+		// check that straddles a membership removal can find the inbox
+		// still reachable and the permission already gone. Read the inbox
+		// again so the verdict reflects the latest state: an inbox now out
+		// of reach is reported as not found rather than forbidden.
+		if !errors.Is(err, postgres.ErrNotFound) {
+			if _, again := s.inboxRepo.GetAccessibleByID(ctx, id, userID); errors.Is(again, postgres.ErrNotFound) {
+				return nil, errInboxNotFound()
+			}
+		}
 		return nil, err
 	}
 	return inbox, nil
