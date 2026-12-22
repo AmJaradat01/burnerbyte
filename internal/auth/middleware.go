@@ -52,6 +52,14 @@ type UserContext struct {
 	// team, and inboxes on any other team's domains, are refused.
 	APIKeyID     uuid.UUID
 	APIKeyTeamID uuid.UUID
+
+	// apiKeyHash and clientIP record what an API-key request presented, so a
+	// live connection admitted with the key can be re-validated later
+	// (Revalidator) against the key as it then stands: a rotated key no
+	// longer matches the hash, and an allowlist edit applies to the address
+	// the connection came from.
+	apiKeyHash string
+	clientIP   string
 }
 
 // IsAPIKey reports whether the request authenticated with an API key.
@@ -84,11 +92,83 @@ type UserRepo interface {
 }
 
 // SessionRevocationChecker is the interface the middleware needs to check session revocations.
-// RevokedAt is the user-wide cut-off ("sign out everywhere"); FamilyRevoked
-// covers a single sign-in (one device's refresh-token family).
+// RevokedAt is the user-wide cut-off ("sign out everywhere"), with
+// millisecond precision, or the zero time when none is recorded;
+// FamilyRevoked covers a single sign-in (one device's refresh-token family).
 type SessionRevocationChecker interface {
-	RevokedAt(ctx context.Context, userID uuid.UUID) int64
+	RevokedAt(ctx context.Context, userID uuid.UUID) time.Time
 	FamilyRevoked(ctx context.Context, family uuid.UUID) bool
+}
+
+// RevokedBy reports whether an access token minted at issuedAt is cut off by
+// a user-wide revocation recorded at cutoff (zero: none). Both sides are
+// compared in milliseconds, and a token minted in the same millisecond as the
+// revocation counts as revoked: comparing whole seconds let a token minted
+// in the same second as "sign out everywhere" survive it. The only cost is
+// that a brand-new sign-in racing the revocation within that millisecond has
+// to sign in again.
+func RevokedBy(issuedAt, cutoff time.Time) bool {
+	if cutoff.IsZero() {
+		return false
+	}
+	return issuedAt.UnixMilli() <= cutoff.UnixMilli()
+}
+
+// checkSessionToken applies the checks every session-backed credential (an
+// access token, or the WebSocket ticket or live socket it bought) must pass
+// on each use: it must not predate a password change, a user-wide session
+// revocation, or the revocation of its own token family. The HTTP
+// middleware, the ticket redemption and the live-socket re-validation all
+// call it, so the three cannot drift apart.
+func checkSessionToken(ctx context.Context, user *domain.User, issuedAt time.Time, family uuid.UUID, rc SessionRevocationChecker) *authError {
+	// Milliseconds on both sides: a whole-second iat compared against a
+	// microsecond timestamp rejected the very token minted right after
+	// registering or changing a password.
+	if user.PasswordChangedAt != nil && issuedAt.UnixMilli() < user.PasswordChangedAt.UnixMilli() {
+		return &authError{http.StatusUnauthorized, "token invalidated by password change"}
+	}
+	if rc == nil {
+		return nil
+	}
+	// Sessions revoked after this token was issued: user-wide ("sign out
+	// everywhere") or only this token's own family (sign-out, a single
+	// session revoked, refresh-token reuse, the session limit).
+	if RevokedBy(issuedAt, rc.RevokedAt(ctx, user.ID)) {
+		return &authError{http.StatusUnauthorized, "session revoked"}
+	}
+	if rc.FamilyRevoked(ctx, family) {
+		return &authError{http.StatusUnauthorized, "session revoked"}
+	}
+	return nil
+}
+
+// checkAPIKey applies the per-use rules of an API key: not expired, revoked
+// or disabled, bound to a team with at least one scope, and used from an
+// allowed address. remoteIP is the resolved client address.
+func checkAPIKey(key *domain.APIKey, remoteIP string, now time.Time) *authError {
+	if key.ExpiresAt != nil && now.After(*key.ExpiresAt) {
+		return &authError{http.StatusUnauthorized, "API key expired"}
+	}
+	if key.RevokedAt != nil {
+		return &authError{http.StatusUnauthorized, "API key revoked"}
+	}
+	if !key.IsActive {
+		return &authError{http.StatusUnauthorized, "API key disabled"}
+	}
+	// A key is meaningless without a team and at least one scope. Handlers
+	// historically tested "len(APIKeyScopes) > 0" to recognise key auth, so
+	// a scope-less key would have been treated like an unrestricted session;
+	// refuse it outright instead.
+	if key.TeamID == uuid.Nil || len(key.Scopes) == 0 {
+		return &authError{http.StatusUnauthorized, "API key has no team or scopes"}
+	}
+	// IP allowlist enforcement. The resolved client IP, not r.RemoteAddr: a
+	// caller must not be able to satisfy its own allowlist by naming an
+	// address in a forwarded header.
+	if len(key.AllowedIPs) > 0 && !ipAllowed(remoteIP, key.AllowedIPs) {
+		return &authError{http.StatusForbidden, "IP not allowed for this API key"}
+	}
+	return nil
 }
 
 // AllowTokenQueryParam mirrors config.Security.AllowTokenQueryParam. A token
@@ -155,29 +235,9 @@ func authenticateAPIKey(r *http.Request, token string, userRepo UserRepo, apikey
 	if err != nil {
 		return nil, &authError{http.StatusUnauthorized, "invalid API key"}
 	}
-	if key.ExpiresAt != nil && time.Now().After(*key.ExpiresAt) {
-		return nil, &authError{http.StatusUnauthorized, "API key expired"}
-	}
-	if key.RevokedAt != nil {
-		return nil, &authError{http.StatusUnauthorized, "API key revoked"}
-	}
-	if !key.IsActive {
-		return nil, &authError{http.StatusUnauthorized, "API key disabled"}
-	}
-	// A key is meaningless without a team and at least one scope. Handlers
-	// historically tested "len(APIKeyScopes) > 0" to recognise key auth, so
-	// a scope-less key would have been treated like an unrestricted session;
-	// refuse it outright instead.
-	if key.TeamID == uuid.Nil || len(key.Scopes) == 0 {
-		return nil, &authError{http.StatusUnauthorized, "API key has no team or scopes"}
-	}
-
-	// IP allowlist enforcement. The resolved client IP, not r.RemoteAddr: a
-	// caller must not be able to satisfy its own allowlist by naming an
-	// address in a forwarded header.
 	remoteIP := clientip.From(r)
-	if len(key.AllowedIPs) > 0 && !ipAllowed(remoteIP, key.AllowedIPs) {
-		return nil, &authError{http.StatusForbidden, "IP not allowed for this API key"}
+	if aerr := checkAPIKey(key, remoteIP, time.Now()); aerr != nil {
+		return nil, aerr
 	}
 
 	if err := apikeyRepo.UpdateLastUsedWithTracking(r.Context(), key.ID, remoteIP); err != nil {
@@ -202,6 +262,8 @@ func authenticateAPIKey(r *http.Request, token string, userRepo UserRepo, apikey
 		AuthMethod:    AuthMethodAPIKey,
 		APIKeyID:      key.ID,
 		APIKeyTeamID:  key.TeamID,
+		apiKeyHash:    keyHash,
+		clientIP:      remoteIP,
 	}, nil
 }
 
@@ -223,33 +285,9 @@ func authenticateJWT(r *http.Request, token string, tm *TokenManager, userRepo U
 		return nil, &authError{http.StatusUnauthorized, "user not found"}
 	}
 
-	// Compared at the token's own precision (milliseconds when the iat_ms
-	// claim is present, otherwise whole seconds). Comparing a whole-second iat
-	// against a microsecond timestamp rejected the very token minted right
-	// after registering or changing a password.
-	if user.PasswordChangedAt != nil && claims.IssuedBefore(*user.PasswordChangedAt) {
-		return nil, &authError{http.StatusUnauthorized, "token invalidated by password change"}
-	}
-
-	// Sessions revoked after this token was issued: user-wide ("sign out
-	// everywhere") or only this token's own family (sign-out, a single
-	// session revoked, refresh-token reuse, the session limit).
-	if revocationCache != nil && claims.IssuedAt != nil {
-		revokedAt := revocationCache.RevokedAt(r.Context(), userID)
-		if revokedAt > 0 && claims.IssuedAt.Unix() < revokedAt {
-			return nil, &authError{http.StatusUnauthorized, "session revoked"}
-		}
-	}
-	if revocationCache != nil && revocationCache.FamilyRevoked(r.Context(), claims.FamilyUUID()) {
-		return nil, &authError{http.StatusUnauthorized, "session revoked"}
-	}
-
-	var issuedAt time.Time
-	switch {
-	case claims.IssuedAtMs > 0:
-		issuedAt = time.UnixMilli(claims.IssuedAtMs)
-	case claims.IssuedAt != nil:
-		issuedAt = claims.IssuedAt.Time
+	issuedAt := claims.IssuedAtTime()
+	if aerr := checkSessionToken(r.Context(), user, issuedAt, claims.FamilyUUID(), revocationCache); aerr != nil {
+		return nil, aerr
 	}
 
 	return &UserContext{
@@ -310,19 +348,9 @@ func WSMiddleware(tm *TokenManager, userRepo UserRepo, apikeyRepo APIKeyRepo, re
 			}
 			// A ticket cannot outlive the access token that bought it: the
 			// same password-change and revocation cut-offs apply.
-			if user.PasswordChangedAt != nil && grant.TokenIssuedAt.UnixMilli() < user.PasswordChangedAt.UnixMilli() {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "token invalidated by password change"})
+			if aerr := checkSessionToken(r.Context(), user, grant.TokenIssuedAt, grant.TokenFamily, revocationCache); aerr != nil {
+				writeJSON(w, aerr.status, map[string]string{"error": aerr.msg})
 				return
-			}
-			if revocationCache != nil {
-				if revokedAt := revocationCache.RevokedAt(r.Context(), user.ID); revokedAt > 0 && grant.TokenIssuedAt.Unix() < revokedAt {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session revoked"})
-					return
-				}
-				if revocationCache.FamilyRevoked(r.Context(), grant.TokenFamily) {
-					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session revoked"})
-					return
-				}
 			}
 			ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
 				UserID:        user.ID,
@@ -421,16 +449,12 @@ func OptionalAuth(tm *TokenManager, revocationCache ...SessionRevocationChecker)
 			}
 
 			// Check if sessions were revoked after this token was issued
-			if revCache != nil && claims.IssuedAt != nil {
-				revokedAt := revCache.RevokedAt(r.Context(), userID)
-				if revokedAt > 0 && claims.IssuedAt.Unix() < revokedAt {
+			if revCache != nil {
+				if RevokedBy(claims.IssuedAtTime(), revCache.RevokedAt(r.Context(), userID)) ||
+					revCache.FamilyRevoked(r.Context(), claims.FamilyUUID()) {
 					next.ServeHTTP(w, r) // treat as unauthenticated
 					return
 				}
-			}
-			if revCache != nil && revCache.FamilyRevoked(r.Context(), claims.FamilyUUID()) {
-				next.ServeHTTP(w, r) // treat as unauthenticated
-				return
 			}
 
 			ctx := context.WithValue(r.Context(), UserContextKey, &UserContext{
