@@ -10,15 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/microcosm-cc/bluemonday"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 )
-
-var htmlSanitizer = bluemonday.UGCPolicy()
 
 // Blocked file extensions for security
 var blockedExtensions = map[string]bool{
