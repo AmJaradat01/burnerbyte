@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.27.0 (December 2026) — Live session revocation, account protection, webhook secret rotation and inbox lifecycle fixes
 
 ### Security
 - **Webhook signing secrets are encrypted at rest.** They were stored in plaintext, unlike SSO client secrets and the SMTP and storage credentials. With `ENCRYPTION_KEY` set they are now sealed with the same AES-256-GCM key, and existing plaintext secrets are encrypted in place at startup and again by the `webhook_maintenance` worker, so a database dump no longer lets anyone forge deliveries. Without a key they stay in plaintext and the startup warning now names them; a secret that cannot be decrypted (key removed or changed) is never sent unsigned: its webhook is skipped and logged. Migration 000059 adds the columns; rolling it back switches off webhooks whose secret is encrypted, since the older release cannot read it.
@@ -50,6 +50,14 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 ### Changed
 - **The `webhook_retry` worker is now `webhook_maintenance`.** The old job only reset failure counts (it re-sent nothing); the new one encrypts any plaintext signing secrets and clears expired rotation secrets, still on `workers.webhook_retry_interval`.
 - **The web app follows the server's close codes on live sockets.** 4403, 4404 and 4410 stop the socket for good. On 4401 the app runs its normal session check (`GET /auth/me`, refreshing on 401): if the session was signed out it goes to the sign-in page, if it is still valid (after the user's own password change, for instance) the socket reconnects with a fresh ticket, and a server that keeps refusing a session the API accepts gets two such retries before the socket stops.
+
+### Notes
+- Run migrations before starting the new API: `000059_webhook_secret_encryption` adds secret rotation columns to `webhooks`. Existing plaintext signing secrets are encrypted in place at startup when `encryption.key` is set. Rolling back this migration deactivates webhooks whose secret is encrypted, because older releases cannot read it.
+- New settings, all with safe defaults: `security.ws_revalidate_interval` (30s), `rate_limit.public` (120 per minute per IP), `rate_limit.api_key` (300 per minute per key) and `defaults.reserved_inbox_aliases` (admin, administrator, webmaster, hostmaster, postmaster, abuse, noc, security, root, noreply, no-reply, mailer-daemon, ssl-admin).
+- The `webhook_retry` job is now `webhook_maintenance`; it keeps the `workers.webhook_retry_interval` setting.
+- `GET /my/domains` now returns one entry per team assignment with `team_name`, so a domain shared by several teams appears once per team.
+- Live sockets close with 4401 (session or key ended), 4403 (permission lost), 4404 (inbox gone) or 4410 (inbox expired); the web app handles each.
+- `smtpd` now reads `encryption.key` and exits if it is invalid; give it the same key as the API.
 
 ## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
 
