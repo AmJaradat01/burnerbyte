@@ -1565,18 +1565,27 @@ func (s *AuthService) provisionSSOUser(ctx context.Context, result *domain.SSOCa
 				"email", email, "provider", result.Provider)
 			return nil, false, fmt.Errorf("registration requires an invite")
 		}
-		invite, invErr := s.orgRepo.GetPendingInviteByEmail(ctx, email)
-		if invErr != nil {
+		// Every pending invite for the address counts, not just the newest:
+		// an address may be invited to several orgs, each with its own
+		// allowed sign-in methods. The account may be created when any of
+		// them allows this provider; each invite's own methods are checked
+		// again when it is accepted (see OrgService.AcceptInvite).
+		invites, invErr := s.orgRepo.ListPendingInvitesByEmail(ctx, email)
+		if invErr != nil || len(invites) == 0 {
+			if invErr != nil {
+				slog.Error("invite-only SSO login: pending invite lookup failed", "email", email, "error", invErr)
+			}
 			slog.Info("invite-only SSO login rejected: no pending invite and no domain mapping",
 				"email", email, "provider", result.Provider)
 			return nil, false, fmt.Errorf("registration requires an invite")
 		}
 		providerKey := "sso:" + result.Provider
-		if !isAuthMethodAllowed(invite.AllowedAuth, providerKey) {
-			slog.Info("invite-only SSO login rejected: SSO provider not allowed by invite",
-				"email", email, "provider", result.Provider, "allowed_auth", invite.AllowedAuth)
+		if _, ok := firstInviteAllowing(invites, providerKey); !ok {
+			allowed := allowedMethodsOf(invites)
+			slog.Info("invite-only SSO login rejected: SSO provider not allowed by any pending invite",
+				"email", email, "provider", result.Provider, "invites", len(invites), "allowed_auth", allowed)
 			return nil, false, fmt.Errorf("SSO provider %s is not allowed for this invite; allowed methods: %v",
-				result.Provider, invite.AllowedAuth)
+				result.Provider, allowed)
 		}
 	}
 
@@ -2077,6 +2086,37 @@ func (s *AuthService) applyClaimMappings(ctx context.Context, userID uuid.UUID, 
 			}
 		}
 	}
+}
+
+// firstInviteAllowing returns the first invite whose allowed_auth permits
+// method.
+func firstInviteAllowing(invites []domain.Invite, method string) (domain.Invite, bool) {
+	for _, inv := range invites {
+		if isAuthMethodAllowed(inv.AllowedAuth, method) {
+			return inv, true
+		}
+	}
+	return domain.Invite{}, false
+}
+
+// allowedMethodsOf lists the distinct sign-in methods the invites allow, for
+// error messages.
+func allowedMethodsOf(invites []domain.Invite) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, inv := range invites {
+		methods := inv.AllowedAuth
+		if len(methods) == 0 {
+			methods = []string{"any"}
+		}
+		for _, m := range methods {
+			if !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	return out
 }
 
 // isAuthMethodAllowed checks whether a given auth method is permitted by the invite's allowed_auth list.

@@ -55,4 +55,10 @@ var (
 	// ErrAssignmentHasActiveInboxes is returned by Unassign when the
 	// assignment still has live inboxes and force was not requested.
 	ErrAssignmentHasActiveInboxes = errors.New("domain assignment has active inboxes")
+
+	// ErrInviteAlreadyPending is returned when inviting an address that
+	// already has a pending invite to the org. The existing invite (with its
+	// team assignments and allowed sign-in methods) is kept; resend or
+	// revoke it instead. The text maps to 409 in the handlers.
+	ErrInviteAlreadyPending = errors.New("a pending invite for this address already exists in this organization; resend or revoke it instead")
 )

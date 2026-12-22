@@ -47,6 +47,32 @@ func (r *UserRepo) Create(ctx context.Context, u *domain.User) error {
 	return nil
 }
 
+// SignInMethods returns the ways the user can sign in, in the invite
+// allowed_auth vocabulary: "password" when a password is set, and
+// "sso:<provider>" for every linked identity (and the legacy sso_provider
+// column).
+func (r *UserRepo) SignInMethods(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT 'password' FROM users WHERE id = $1 AND password_hash IS NOT NULL
+		 UNION
+		 SELECT 'sso:' || sso_provider FROM users WHERE id = $1 AND sso_provider IS NOT NULL AND sso_provider <> ''
+		 UNION
+		 SELECT 'sso:' || provider FROM user_sso_identities WHERE user_id = $1`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list sign-in methods: %w", err)
+	}
+	defer rows.Close()
+	var methods []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			return nil, err
+		}
+		methods = append(methods, m)
+	}
+	return methods, rows.Err()
+}
+
 func (r *UserRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
 	return r.scanOne(ctx,
 		`SELECT id, email, display_name, password_hash, sso_provider, sso_subject,
