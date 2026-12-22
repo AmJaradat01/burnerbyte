@@ -164,14 +164,20 @@ function receiptPdf() {
   return out;
 }
 
-// Plain semantic markup: inbound HTML is sanitized on arrival, which drops
-// style attributes and <style> blocks, so styling would not survive anyway.
-const htmlMail = (title, body, cta) => `<!doctype html><html><body>
-<h1>${title}</h1>
+// A typical transactional layout with inline styles only: inbound HTML is
+// sanitized on arrival, which keeps a safe subset of inline CSS (colours,
+// fonts, spacing, borders, table layout) and drops <style> blocks.
+const htmlMail = (title, body, cta) => `<!doctype html><html><body style="margin: 0; padding: 0; background-color: #f4f5f7">
+<table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f5f7; padding: 24px 0"><tr><td align="center">
+<table width="560" cellpadding="0" cellspacing="0" style="max-width: 560px; width: 100%; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 8px">
+<tr><td style="padding: 20px 32px; border-bottom: 1px solid #e5e7eb; font-family: Helvetica, Arial, sans-serif; font-size: 18px; font-weight: 700; color: #111827">Acme <span style="color: #ea580c">Shop</span></td></tr>
+<tr><td style="padding: 28px 32px; font-family: Helvetica, Arial, sans-serif; font-size: 15px; line-height: 1.6; color: #374151">
+<h1 style="margin: 0 0 16px; font-size: 22px; color: #111827">${title}</h1>
 ${body}
-${cta ? `<p><a href="https://shop.example/${cta.path}">${cta.label} &rarr;</a></p>` : ""}
-<hr>
-<p><small>Acme Shop &middot; You are receiving this because an account was created with this address at shop.example.</small></p>
+${cta ? `<p style="margin: 24px 0 8px"><a href="https://shop.example/${cta.path}" style="display: inline-block; padding: 12px 22px; background-color: #ea580c; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: 600">${cta.label}</a></p>` : ""}
+</td></tr>
+<tr><td style="padding: 16px 32px; border-top: 1px solid #e5e7eb; font-family: Helvetica, Arial, sans-serif; font-size: 12px; color: #6b7280">Acme Shop &middot; You are receiving this because an account was created with this address at shop.example.</td></tr>
+</table></td></tr></table>
 </body></html>`;
 
 // ── seeding ──────────────────────────────────────────────────────────────
@@ -320,7 +326,7 @@ async function main() {
   await send(inboxes["signup-flow"], {
     fromName: "Acme Shop", from: "no-reply@shop.example", subject: "Confirm your email address",
     text: "Welcome to Acme Shop!\n\nYour confirmation code is 481-902.\n\nOr confirm with this link: https://shop.example/confirm/481902\n\nThe code expires in 30 minutes.",
-    html: htmlMail("Welcome to Acme Shop", "<p>Please confirm your address to activate your account. Your confirmation code is:</p><h2>481-902</h2><p>The code expires in 30 minutes.</p>", { path: "confirm/481902", label: "Confirm email address" }),
+    html: htmlMail("Welcome to Acme Shop", "<p>Please confirm your address to activate your account. Your confirmation code is:</p><p style='margin: 16px 0; padding: 14px 0; background-color: #fff7ed; border: 1px dashed #fdba74; border-radius: 6px; text-align: center; font-family: Menlo, Consolas, monospace; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #9a3412'>481-902</p><p>The code expires in 30 minutes.</p>", { path: "confirm/481902", label: "Confirm email address" }),
   });
   // Let smtpd store everything before the webhooks exist.
   for (let i = 0; i < 40; i++) {

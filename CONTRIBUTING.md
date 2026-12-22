@@ -90,11 +90,33 @@ demo data. Two scripts do it:
 
 Use a fresh database: the seed refuses to run once setup is complete.
 
+The demo uses `.test` and `example` domains, which do not resolve, so two
+deliberate safety checks would refuse parts of it. The seed works around
+them without changing the app:
+
+- **Webhooks:** creating one resolves the target host (to refuse private
+  and unresolvable addresses). The seed tries the API first and, when that
+  is refused, inserts the webhook row directly with a plaintext secret; the
+  API encrypts it at its next start when `ENCRYPTION_KEY` is set. Delivery
+  history is inserted too, since deliveries to the demo hosts cannot happen.
+  It then rotates the healthy webhook's secret through the API.
+- **Invites:** inviting checks that the address's domain has MX records, so
+  the seed sends none. Members are registered through `/auth/register` and
+  added to the org directly through the members API instead.
+- **Domains** are marked verified (MX and TXT) in the database once the API
+  has recorded its first verification attempt.
+
 ```bash
 # 1. Infrastructure and an empty, migrated database (see "Getting started").
-#    The seed signs in more often than the default login rate limit allows.
+#    In .env (run-api sources it, so it wins over the command line), set
+#      BB_RATE_LIMIT_ENABLED=false          the seed signs in more often than
+#                                           the login limit allows
+#      BB_WORKERS_ANALYTICS_INTERVAL=30s    the cached platform overview
+#                                           (Settings, System) catches up soon
+#                                           after seeding, not within 5 minutes
+#    and put them back afterwards.
 make docker-infra && make migrate-up
-BB_RATE_LIMIT_ENABLED=false make run-api       # :8080
+make run-api                                   # :8080
 make run-smtp                                  # :2525  (separate terminal)
 # The setup wizard points outgoing mail at 127.0.0.1:1025 (MAILER_HOST /
 # MAILER_PORT); run any local SMTP sink there, e.g. Mailpit, so verification
@@ -113,7 +135,8 @@ node web/scripts/capture-screenshots.mjs home email  # or only some
 Every demo account uses the password `Demo-Passw0rd!` (local only; override
 with `SEED_PASSWORD` and `DEMO_PASSWORD`). Both scripts list their other
 settings (API and web URLs, SMTP address, output directory) at the top.
-Capture soon after seeding: inbox countdowns and "x minutes ago" labels are
+Wait half a minute after seeding for the platform overview, then capture
+soon after: inbox countdowns and "x minutes ago" labels are
 live, and the background DNS check marks the demo domains unverified again
 after a couple of hourly runs. The capture script reports any failed request
 or console error it saw; look at every image before committing it.

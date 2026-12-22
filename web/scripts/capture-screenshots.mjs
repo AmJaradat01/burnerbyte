@@ -179,9 +179,8 @@ async function main() {
   if (wanted("roles")) {
     await go(page, "/settings");
     await page.getByRole("tab", { name: /^Roles$/ }).click();
-    await settle(page, 600);
-    // Team roles: the custom "QA Engineer" role next to the built-in ones.
-    await page.getByRole("tab", { name: /Team Roles/ }).click();
+    // Org roles: the custom "Auditor" role next to the built-in ones, with
+    // each role's share of the permissions it can hold.
     await settle(page, 1200);
     await shot(page, "roles");
   }
