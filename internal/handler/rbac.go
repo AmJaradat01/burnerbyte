@@ -14,6 +14,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
 // RBAC is the shared role checker, set during initialization.
@@ -207,7 +208,15 @@ func writeInternalError(w http.ResponseWriter, err error) {
 // as a validation message (400). Use this instead of
 // writeError(w, http.StatusBadRequest, err.Error()).
 func writeServiceError(w http.ResponseWriter, err error) {
+	var lockedErr *service.LockedError
+	var blockedErr *service.AccountDeletionBlockedError
 	switch {
+	case errors.As(err, &lockedErr):
+		writeLocked(w, lockedErr)
+		return
+	case errors.As(err, &blockedErr):
+		writeDeletionBlocked(w, blockedErr)
+		return
 	case errors.Is(err, postgres.ErrNotFound), errors.Is(err, pgx.ErrNoRows):
 		// Sentinel-wrapping errors carry only service-authored text.
 		writeError(w, http.StatusNotFound, err.Error())

@@ -162,7 +162,7 @@ func TestSSOReauth_ReturnsToSettingsIntegration(t *testing.T) {
 		t.Fatalf("callback: got %d %q", rec.Code, loc)
 	}
 	// The session now counts as recently authenticated.
-	if err := svc.ConfirmIdentity(ctx, userID, sessionID, ""); err != nil {
+	if err := svc.ConfirmIdentity(ctx, userID, sessionID, "", "203.0.113.5"); err != nil {
 		t.Fatalf("after reauth: %v", err)
 	}
 }

@@ -28,7 +28,7 @@ type stubIdentity struct {
 	calls        int
 }
 
-func (s *stubIdentity) ConfirmIdentity(_ context.Context, _, sessionID uuid.UUID, password string) error {
+func (s *stubIdentity) ConfirmIdentity(_ context.Context, _, sessionID uuid.UUID, password, _ string) error {
 	s.calls++
 	s.gotSession = sessionID
 	if s.password != "" {

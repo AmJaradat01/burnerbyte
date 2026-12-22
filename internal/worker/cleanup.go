@@ -165,7 +165,10 @@ func emitInboxExpired(ctx context.Context, expired []domain.Inbox, dispatchBudge
 				"address": ib.FullAddress, "expired_at": ib.ExpiresAt,
 			})
 		}
-		if publisher != nil {
+		// The notification goes to the inbox's creator; an inbox whose
+		// creator's account was deleted (created_by cleared) has nobody to
+		// notify, and a notification row for the nil user would only fail.
+		if publisher != nil && ib.CreatedBy != uuid.Nil {
 			publisher.PublishInboxEvent(ctx, ib.ID, ib.CreatedBy, ib.OrgID, 0, "", "", ib.TeamID, -1, realtime.Message{
 				Type: "inbox.expired",
 				Data: map[string]any{"full_address": ib.FullAddress, "inbox_id": ib.ID},

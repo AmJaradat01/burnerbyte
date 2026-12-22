@@ -172,7 +172,7 @@ func NewSetupHandler(
 
 func (h *SetupHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Route("/setup", func(r chi.Router) {
-		r.Get("/status", h.Status)
+		r.With(rl.PublicLimiter).Get("/status", h.Status)
 		// Unauthenticated until setup completes, and the connectivity tests
 		// report distinguishable errors plus a round-trip time — enough to
 		// scan with. Rate-limited like the other public endpoints.

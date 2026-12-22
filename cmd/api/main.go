@@ -220,6 +220,8 @@ func main() {
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
 	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
+	// Deleting an account expires its inboxes; this drops their delivery keys.
+	authSvc.SetInboxKeyDeleter(redisInboxRepo)
 	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
 	domainSvc := service.NewDomainService(pool, domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
@@ -419,10 +421,12 @@ func main() {
 		setupHandler.Routes(r, rateLimiter)
 		authHandler.PublicRoutes(r, rateLimiter)
 		tryHandler.Routes(r, rateLimiter)
-		r.Get("/invites/{token}/preview", orgHandler.PreviewInvite)
+		// Unauthenticated reads get a per-IP budget of their own
+		// (rate_limit.public); several of them query the database.
+		r.With(rateLimiter.PublicLimiter).Get("/invites/{token}/preview", orgHandler.PreviewInvite)
 
 		// Roles (public — returns role definitions from DB)
-		r.Get("/roles", func(w http.ResponseWriter, r *http.Request) {
+		r.With(rateLimiter.PublicLimiter).Get("/roles", func(w http.ResponseWriter, r *http.Request) {
 			orgRoles, _ := roleRepo.ListRoles(r.Context(), "org")
 			teamRoles, _ := roleRepo.ListRoles(r.Context(), "team")
 			orgPerms, _ := roleRepo.ListPermissions(r.Context(), "org")
@@ -437,8 +441,8 @@ func main() {
 		})
 
 		// Docs (public)
-		r.Get("/docs", handler.SwaggerUI)
-		r.Get("/docs/openapi.json", handler.OpenAPISpec)
+		r.With(rateLimiter.PublicLimiter).Get("/docs", handler.SwaggerUI)
+		r.With(rateLimiter.PublicLimiter).Get("/docs/openapi.json", handler.OpenAPISpec)
 
 		// Authenticated routes
 		r.Group(func(r chi.Router) {

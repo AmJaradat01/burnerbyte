@@ -55,6 +55,11 @@ cd web && pnpm lint           # eslint
 cd web && pnpm typecheck      # tsc --noEmit
 ```
 
+Integration tests that need a real Redis (the Lua rate limiter, the lockout's
+`SET NX`, config-reload pub/sub) skip unless `TEST_REDIS_URL` is set, e.g.
+`TEST_REDIS_URL=redis://localhost:6379/0 make test`. They use keys of their
+own and never flush the server.
+
 `make web-test` runs all three. `pnpm typecheck` is not redundant with the
 build: `next build` only typechecks files in its build graph, so type errors
 confined to `*.test.tsx` pass both the build and lint.

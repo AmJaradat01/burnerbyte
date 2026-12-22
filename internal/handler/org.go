@@ -14,6 +14,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
@@ -22,7 +23,7 @@ import (
 // IdentityConfirmer checks that the caller of an irreversible action is the
 // account holder (see service.AuthService.ConfirmIdentity).
 type IdentityConfirmer interface {
-	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error
+	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password, ip string) error
 }
 
 // orgDeleter is the part of the org service DeleteOrg uses.
@@ -173,8 +174,12 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	uc := auth.GetUser(r.Context())
-	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password); err != nil {
+	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password, clientip.From(r)); err != nil {
+		var lockedErr *service.LockedError
 		switch {
+		case errors.As(err, &lockedErr):
+			auditReauthLocked(r, uc, "org_delete", lockedErr)
+			writeLocked(w, lockedErr)
 		case errors.Is(err, service.ErrPasswordRequired):
 			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
 		case errors.Is(err, service.ErrIncorrectPassword):

@@ -62,6 +62,7 @@ type AuthService struct {
 	ssoCodeStore      *auth.SSOCodeStore
 	ssoProviders      SSOProviderResolver
 	refreshGrace      refreshSuccessorStore
+	inboxKeys         RedisInboxDeleter
 }
 
 // refreshSuccessorStore remembers which refresh token replaced a rotated one
@@ -407,17 +408,8 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 		if lockErr != nil {
 			slog.Error("lockout record failed", "error", lockErr)
 		}
-		if res.AccountLocked && user != nil && s.mailer != nil {
-			policy := s.cfg.LockoutPolicy()
-			to := user.Email
-			bgtask.Go("lockout-email", func(ctx context.Context) {
-				if err := s.mailer.SendContext(ctx, to, "Account locked", "lockout.html", map[string]string{
-					"Attempts": fmt.Sprintf("%d", policy.MaxAttempts),
-					"Duration": policy.Duration.String(),
-				}); err != nil {
-					slog.Error("failed to send lockout email", "error", err)
-				}
-			})
+		if res.AccountLocked && user != nil {
+			s.sendLockoutEmail(user.Email)
 		}
 		return nil, nil, ErrInvalidCredentials
 	}
@@ -930,8 +922,11 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 		return nil, fmt.Errorf("account uses SSO — no password to change")
 	}
 
-	if !auth.CheckPassword(*user.PasswordHash, input.CurrentPassword) {
-		return nil, fmt.Errorf("current password is incorrect")
+	if err := s.verifyCurrentPassword(ctx, user, input.CurrentPassword, ip); err != nil {
+		if errors.Is(err, ErrIncorrectPassword) {
+			return nil, ErrCurrentPasswordIncorrect
+		}
+		return nil, err
 	}
 
 	if err := auth.ValidatePassword(input.NewPassword, s.cfg.PasswordPolicy()); err != nil {
@@ -982,6 +977,63 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 	return s.createSessionDirect(ctx, s.sessionRepo, user, ip, userAgent, nil)
 }
 
+// sendLockoutEmail tells the account holder that failed password attempts
+// locked their account. Sent once per lock period (Lockout.RecordFailure
+// reports AccountLocked only on the failure that trips the lock).
+func (s *AuthService) sendLockoutEmail(to string) {
+	if s.mailer == nil {
+		return
+	}
+	policy := s.cfg.LockoutPolicy()
+	bgtask.Go("lockout-email", func(ctx context.Context) {
+		if err := s.mailer.SendContext(ctx, to, "Account locked", "lockout.html", map[string]string{
+			"Attempts": fmt.Sprintf("%d", policy.MaxAttempts),
+			"Duration": policy.Duration.String(),
+		}); err != nil {
+			slog.Error("failed to send lockout email", "error", err)
+		}
+	})
+}
+
+// verifyCurrentPassword checks a password the signed-in account holder typed
+// to confirm a sensitive action (changing the password, deleting the account
+// or an organization).
+//
+// It goes through the same lockout as sign-in, keyed on the account's address
+// and the client IP: a stolen access token must not turn these endpoints into
+// an unthrottled password oracle. Failures here count toward the same per-IP
+// and account-wide limits as failed sign-ins (and send the same "account
+// locked" email when they trip the account-wide one); a correct password
+// clears this IP's failures exactly as a successful sign-in does.
+//
+// While locked it returns *LockedError without checking the password, so a
+// guess made during the lock reveals nothing. Otherwise a wrong password
+// returns ErrIncorrectPassword.
+func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.User, password, ip string) error {
+	ip = stripPort(ip)
+	locked, retryAfter, err := s.lockout.Check(ctx, user.Email, ip)
+	if err != nil {
+		slog.Error("lockout check failed", "error", err)
+	}
+	if locked {
+		return &LockedError{RetryAfter: retryAfter}
+	}
+	if user.PasswordHash == nil || !auth.CheckPassword(*user.PasswordHash, password) {
+		res, lockErr := s.lockout.RecordFailure(ctx, user.Email, ip)
+		if lockErr != nil {
+			slog.Error("lockout record failed", "error", lockErr)
+		}
+		if res.AccountLocked {
+			s.sendLockoutEmail(user.Email)
+		}
+		return ErrIncorrectPassword
+	}
+	if err := s.lockout.RecordSuccess(ctx, user.Email, ip); err != nil {
+		slog.Warn("lockout success record failed", "error", err)
+	}
+	return nil
+}
+
 // IsPasswordChangeBlocked returns true when the user belongs to an org that enforces SSO.
 func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.UUID) bool {
 	var enforced bool
@@ -995,14 +1047,17 @@ func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.U
 
 // Errors returned by ConfirmIdentity, DeleteAccount and ConfirmSSOReauth.
 var (
-	ErrPasswordRequired     = errors.New("password is required")
-	ErrIncorrectPassword    = errors.New("incorrect password")
-	ErrDeleteEmailMismatch  = errors.New("type your account's email address to confirm")
-	ErrReauthRequired       = errors.New("sign in again to confirm it's you, then retry")
-	ErrReauthWrongIdentity  = errors.New("the identity you signed in with is not linked to this account")
-	ErrReauthNotFresh       = errors.New("the identity provider did not re-authenticate you")
-	ErrReauthSessionGone    = errors.New("the session to re-authenticate has ended")
-	ErrSSOIdentityNotLinked = errors.New("no identity from this provider is linked to your account")
+	ErrPasswordRequired  = errors.New("password is required")
+	ErrIncorrectPassword = errors.New("incorrect password")
+	// ErrCurrentPasswordIncorrect is ChangePassword's answer to a wrong
+	// current password.
+	ErrCurrentPasswordIncorrect = errors.New("current password is incorrect")
+	ErrDeleteEmailMismatch      = errors.New("type your account's email address to confirm")
+	ErrReauthRequired           = errors.New("sign in again to confirm it's you, then retry")
+	ErrReauthWrongIdentity      = errors.New("the identity you signed in with is not linked to this account")
+	ErrReauthNotFresh           = errors.New("the identity provider did not re-authenticate you")
+	ErrReauthSessionGone        = errors.New("the session to re-authenticate has ended")
+	ErrSSOIdentityNotLinked     = errors.New("no identity from this provider is linked to your account")
 )
 
 // ConfirmIdentity checks that the caller of an irreversible action (deleting
@@ -1015,23 +1070,24 @@ var (
 // proven their identity on the session making the request (a sign-in, or a
 // re-authentication with their identity provider through ConfirmSSOReauth)
 // within security.reauth_max_age, else ErrReauthRequired.
-func (s *AuthService) ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error {
+//
+// The password check goes through the sign-in lockout (see
+// verifyCurrentPassword): while it is locked the answer is *LockedError.
+// ip is the client address the lockout is keyed on.
+func (s *AuthService) ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password, ip string) error {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
 	}
-	return s.confirmIdentity(ctx, user, sessionID, password)
+	return s.confirmIdentity(ctx, user, sessionID, password, ip)
 }
 
-func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, sessionID uuid.UUID, password string) error {
+func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, sessionID uuid.UUID, password, ip string) error {
 	if user.PasswordHash != nil {
 		if password == "" {
 			return ErrPasswordRequired
 		}
-		if !auth.CheckPassword(*user.PasswordHash, password) {
-			return ErrIncorrectPassword
-		}
-		return nil
+		return s.verifyCurrentPassword(ctx, user, password, ip)
 	}
 	if !s.recentlyAuthenticated(ctx, user.ID, sessionID) {
 		return ErrReauthRequired
@@ -1044,7 +1100,11 @@ func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, se
 // The caller confirms with ConfirmIdentity. Accounts without a password
 // additionally type their email address, so a stray click on a recently
 // signed-in session is not enough to destroy the account.
-func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.UUID, input domain.DeleteAccountInput) error {
+//
+// The account is then removed through deleteUserAccount, which refuses while
+// the user is the last owner of an organization, the last lead of a team or
+// the last system admin (*AccountDeletionBlockedError).
+func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.UUID, input domain.DeleteAccountInput, ip string) error {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return err
@@ -1053,12 +1113,15 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID, sessionID uuid.
 	if user.PasswordHash == nil && domain.NormalizeEmail(input.ConfirmEmail) != domain.NormalizeEmail(user.Email) {
 		return ErrDeleteEmailMismatch
 	}
-	if err := s.confirmIdentity(ctx, user, sessionID, input.Password); err != nil {
+	if err := s.confirmIdentity(ctx, user, sessionID, input.Password, ip); err != nil {
 		return err
 	}
 
+	if err := s.deleteUserAccount(ctx, userID); err != nil {
+		return err
+	}
 	slog.Info("account deleted", "user_id", userID, "email", user.Email)
-	return s.userRepo.Delete(ctx, userID)
+	return nil
 }
 
 // recentlyAuthenticated reports whether the user proved their identity on
@@ -1731,8 +1794,13 @@ func (s *AuthService) ListAllUsers(ctx context.Context, page, perPage int) ([]do
 	return s.userRepo.ListAll(ctx, page, perPage)
 }
 
+// DeleteUser is a system admin's deletion of another account. It runs the
+// same guarded flow as self-deletion (deleteUserAccount).
 func (s *AuthService) DeleteUser(ctx context.Context, userID uuid.UUID) error {
-	return s.userRepo.Delete(ctx, userID)
+	if _, err := s.userRepo.GetByID(ctx, userID); err != nil {
+		return err
+	}
+	return s.deleteUserAccount(ctx, userID)
 }
 
 // resolveSessionLimit returns the effective max sessions for a user.
@@ -2263,17 +2331,19 @@ func (s *AuthService) GetPendingSessions(ctx context.Context, token string) ([]d
 	return sessions, limit, nil
 }
 
-// LockedError indicates the account is locked.
 // ErrInvalidCredentials is the single answer for every failed password
 // sign-in, whether or not the address has an account.
 var ErrInvalidCredentials = errors.New("invalid email or password")
 
+// LockedError means password attempts for the account are refused from this
+// client for RetryAfter (see auth.Lockout). Sign-in and the password
+// re-verification of sensitive actions share it.
 type LockedError struct {
 	RetryAfter time.Duration
 }
 
 func (e *LockedError) Error() string {
-	return fmt.Sprintf("too many failed sign-in attempts, retry after %s", e.RetryAfter.Round(time.Second))
+	return fmt.Sprintf("too many failed password attempts, retry after %s", e.RetryAfter.Round(time.Second))
 }
 
 // SessionLimitError is returned by Login() when the session limit is reached

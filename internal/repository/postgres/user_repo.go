@@ -164,3 +164,106 @@ func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
+
+// AccountOrgRef names an organization in an account-deletion blocker.
+type AccountOrgRef struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// AccountTeamRef names a team (and its organization) in an account-deletion
+// blocker.
+type AccountTeamRef struct {
+	ID      uuid.UUID `json:"id"`
+	Name    string    `json:"name"`
+	OrgID   uuid.UUID `json:"org_id"`
+	OrgName string    `json:"org_name"`
+}
+
+// OrgIDsWithRole lists, in id order, the organizations in which the user
+// holds role. The order lets callers take per-org advisory locks in a
+// consistent sequence.
+func (r *UserRepo) OrgIDsWithRole(ctx context.Context, userID uuid.UUID, role string) ([]uuid.UUID, error) {
+	return r.ids(ctx, `SELECT org_id FROM org_memberships WHERE user_id = $1 AND role = $2 ORDER BY org_id`, userID, role)
+}
+
+// TeamIDsWithRole lists, in id order, the teams in which the user holds role.
+func (r *UserRepo) TeamIDsWithRole(ctx context.Context, userID uuid.UUID, role string) ([]uuid.UUID, error) {
+	return r.ids(ctx, `SELECT team_id FROM team_memberships WHERE user_id = $1 AND role = $2 ORDER BY team_id`, userID, role)
+}
+
+func (r *UserRepo) ids(ctx context.Context, sql string, args ...any) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// OrgsWhereSoleHolder lists the organizations in which the user is the only
+// member holding role (e.g. the last owner), by name.
+func (r *UserRepo) OrgsWhereSoleHolder(ctx context.Context, userID uuid.UUID, role string) ([]AccountOrgRef, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT o.id, o.name
+		 FROM org_memberships m JOIN organizations o ON o.id = m.org_id
+		 WHERE m.user_id = $1 AND m.role = $2
+		   AND NOT EXISTS (SELECT 1 FROM org_memberships m2
+		                   WHERE m2.org_id = m.org_id AND m2.role = $2 AND m2.user_id <> $1)
+		 ORDER BY o.name, o.id`, userID, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AccountOrgRef{}
+	for rows.Next() {
+		var o AccountOrgRef
+		if err := rows.Scan(&o.ID, &o.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// TeamsWhereSoleHolder lists the teams in which the user is the only member
+// holding role (e.g. the last lead), by organization and team name.
+func (r *UserRepo) TeamsWhereSoleHolder(ctx context.Context, userID uuid.UUID, role string) ([]AccountTeamRef, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT t.id, t.name, o.id, o.name
+		 FROM team_memberships tm
+		 JOIN teams t ON t.id = tm.team_id
+		 JOIN organizations o ON o.id = t.org_id
+		 WHERE tm.user_id = $1 AND tm.role = $2
+		   AND NOT EXISTS (SELECT 1 FROM team_memberships tm2
+		                   WHERE tm2.team_id = tm.team_id AND tm2.role = $2 AND tm2.user_id <> $1)
+		 ORDER BY o.name, t.name, t.id`, userID, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AccountTeamRef{}
+	for rows.Next() {
+		var t AccountTeamRef
+		if err := rows.Scan(&t.ID, &t.Name, &t.OrgID, &t.OrgName); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// CountSystemAdmins returns how many accounts are system admins.
+func (r *UserRepo) CountSystemAdmins(ctx context.Context) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM users WHERE is_system_admin = TRUE`).Scan(&n)
+	return n, err
+}

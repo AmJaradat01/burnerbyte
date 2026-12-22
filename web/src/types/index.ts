@@ -277,6 +277,27 @@ export interface DeactivateMemberResponse {
   sessions_status: SessionsStatus;
 }
 
+/** What must be handed over before an account can be deleted: the 409
+ *  (code "account_deletion_blocked") answer of DELETE /auth/me and
+ *  DELETE /admin/users/{userId}. */
+export interface AccountDeletionBlockers {
+  /** Organizations the account is the last owner of. */
+  orgs: { id: string; name: string }[];
+  /** Teams the account is the last lead of. */
+  teams: { id: string; name: string; org_id: string; org_name: string }[];
+  /** The account is the only system admin. */
+  last_system_admin: boolean;
+}
+
+/** 423 (code "locked") answer to a password attempt refused by the lockout:
+ *  sign-in, password change, account or organization deletion. */
+export interface LockedErrorBody {
+  error: string;
+  code: "locked";
+  /** Seconds until attempts are accepted again. */
+  retry_after: number;
+}
+
 /** Body of PATCH /admin/users/{userId}: omit a field to leave it alone;
  *  null clears an override back to the platform default. */
 export interface AdminUserPatch {

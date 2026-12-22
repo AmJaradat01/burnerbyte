@@ -459,3 +459,17 @@ func TestExpireInboxes_DeleteError(t *testing.T) {
 		t.Fatal("want the delete error")
 	}
 }
+
+// An inbox whose creator's account was deleted still gets its webhook and
+// audit entry, but no notification: there is nobody to notify.
+func TestEmitInboxExpired_DeletedCreator(t *testing.T) {
+	orphan := domain.Inbox{ID: uuid.New(), CreatedBy: uuid.Nil, OrgID: uuid.New(), TeamID: uuid.New(), FullAddress: "c@example.com", ExpiresAt: time.Now()}
+	disp, aud, pub := &fakeDispatcher{}, &fakeAudit{}, &fakePublisher{}
+	emitInboxExpired(context.Background(), []domain.Inbox{orphan}, disp, aud, pub)
+	if len(disp.calls) != 1 || len(aud.calls) != 1 {
+		t.Fatalf("webhook/audit must still fire: %d/%d", len(disp.calls), len(aud.calls))
+	}
+	if len(pub.calls) != 0 {
+		t.Fatalf("no notification for a deleted creator, got %d", len(pub.calls))
+	}
+}
