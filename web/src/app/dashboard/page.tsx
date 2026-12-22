@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
 import { ChartTooltip } from "../analytics/chart-tooltip";
-import { computeTrend } from "../analytics/page";
+import { computeTrend } from "@/lib/trend";
 import type { AnalyticsStats, AuditEntry, EmailsPerDay, PaginatedResponse, SystemStats, User } from "@/types";
 import { createReconnectingSocket, type SocketStatus } from "@/lib/reconnecting-socket";
 import { canStreamPlatformStats, parseAdminStatsMessage } from "@/lib/admin-stats";
@@ -161,7 +161,9 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
   const chartData = chart?.data ?? [];
   const chartAvg = chartData.length > 0 ? Math.round(chartData.reduce((s, d) => s + d.count, 0) / chartData.length) : 0;
 
-  const emailTrend = computeTrend(chartWeek?.data ?? []);
+  // Week over week from the 30-day series, so both sides cover the same
+  // weekdays; the 7-day inbox series falls back to equal halves.
+  const emailTrend = computeTrend(chartData, 7);
   const inboxTrend = computeTrend(insights?.inboxes_per_day ?? []);
 
   const topSenders = stats?.top_sender_domains?.slice(0, 5);

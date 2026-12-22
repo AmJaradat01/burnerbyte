@@ -80,14 +80,45 @@ describe("api request / token refresh", () => {
     // Hard refresh: the access token is gone, the cookie + hint persist.
     setAccessToken(null);
     setSessionHint(true);
-    mockFetchSequence([
-      { status: 401 },
+    const fetchMock = mockFetchSequence([
       { json: { access_token: "boot-at" } },
       { json: { user: "x" } },
     ]);
     const out = await api.get<{ user: string }>("/auth/me");
     expect(out).toEqual({ user: "x" });
     expect(getAccessToken()).toBe("boot-at");
+    // The refresh goes first, so the request is never sent without a token
+    // (an expected 401 the browser would log on every page load).
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/refresh");
+    expect(authHeader(fetchMock.mock.calls[1])).toBe("Bearer boot-at");
+  });
+
+  it("signs out after one refused refresh when bootstrapping", async () => {
+    setAccessToken(null);
+    setSessionHint(true);
+    window.history.pushState({}, "", "/login"); // public path -> no navigation attempt
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    const fetchMock = mockFetchSequence([
+      { status: 401 }, // refresh refused: the session is gone
+      { status: 401 }, // the request itself, now without a session hint
+    ]);
+    await expect(api.get("/auth/me")).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(2); // no second refresh
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/refresh");
+    expect(hasSession()).toBe(false);
+    expect(expired).toHaveBeenCalledOnce();
+    off();
+  });
+
+  it("does not refresh first for a credential endpoint", async () => {
+    setAccessToken(null);
+    setSessionHint(true);
+    const fetchMock = mockFetchSequence([{ json: { access_token: "a" } }]);
+    await api.post("/auth/login", { email: "a@example.com", password: "x" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/login");
   });
 
   it("does not attempt a refresh without any session signal", async () => {

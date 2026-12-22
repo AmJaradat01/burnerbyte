@@ -129,6 +129,16 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     url += `?${qs}`;
   }
 
+  // After a page load the access token is gone (it lives in memory only) while
+  // the refresh cookie persists. When a session plausibly exists, refresh
+  // before the first request instead of sending it without a token: the
+  // server would answer an expected 401, which the browser logs as an error
+  // on every load. A refused refresh clears the session hint, so the request
+  // below then goes out unauthenticated and the usual 401 path signs out.
+  if (!_accessToken && !_retry && !isCredentialEndpoint(path) && hasSession()) {
+    if ((await tryRefresh()) === "signed-out") clearSessionState();
+  }
+
   const token = _accessToken;
   const headers: Record<string, string> = {
     ...(init.headers as Record<string, string>),

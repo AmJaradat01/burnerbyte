@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeTrend } from "./page";
+import { computeTrend } from "./trend";
 
 describe("computeTrend", () => {
   it("returns null for empty array", () => {
@@ -49,12 +49,37 @@ describe("computeTrend", () => {
     expect(computeTrend(data)).toBeCloseTo(-100);
   });
 
-  it("handles odd-length arrays by splitting at midpoint", () => {
-    // 5 elements: midpoint = 2, first half = [0..2), second half = [2..5)
-    // First half: [10, 10] = 20, Second half: [20, 20, 20] = 60
-    // ((60 - 20) / 20) * 100 = 200%
-    const data = [{ count: 10 }, { count: 10 }, { count: 20 }, { count: 20 }, { count: 20 }];
-    expect(computeTrend(data)).toBeCloseTo(200);
+  it("compares equal halves of an odd-length series, leaving out the oldest point", () => {
+    // 5 points: last 2 = [20, 20] = 40 against the 2 before = [10, 20] = 30
+    // ((40 - 30) / 30) * 100 = 33.3%; the first point is not counted
+    const data = [{ count: 1000 }, { count: 10 }, { count: 20 }, { count: 20 }, { count: 20 }];
+    expect(computeTrend(data)).toBeCloseTo(33.33, 1);
+  });
+
+  it("splits a 7-point series 3 against 3", () => {
+    // [x, 3, 3, 3, 6, 6, 6]: 18 against 9 = +100%
+    const data = [5, 3, 3, 3, 6, 6, 6].map((count) => ({ count }));
+    expect(computeTrend(data)).toBeCloseTo(100);
+  });
+
+  it("compares the last window with the one before it when there is enough data", () => {
+    // 30 days: week-over-week compares the last 7 with the 7 before, so the
+    // older days (and their weekday mix) do not matter.
+    const older = Array.from({ length: 16 }, () => ({ count: 1 }));
+    const lastWeek = [10, 10, 10, 10, 10, 2, 2].map((count) => ({ count }));
+    const thisWeek = [11, 11, 11, 11, 11, 3, 3].map((count) => ({ count }));
+    // 61 against 54
+    expect(computeTrend([...older, ...lastWeek, ...thisWeek], 7)).toBeCloseTo((7 / 54) * 100);
+  });
+
+  it("falls back to equal halves when the series is shorter than two windows", () => {
+    const data = [4, 4, 4, 8, 8, 8].map((count) => ({ count }));
+    expect(computeTrend(data, 7)).toBeCloseTo(100);
+  });
+
+  it("ignores a non-positive window", () => {
+    const data = [{ count: 10 }, { count: 10 }, { count: 15 }, { count: 15 }];
+    expect(computeTrend(data, 0)).toBeCloseTo(50);
   });
 
   it("handles two element array", () => {

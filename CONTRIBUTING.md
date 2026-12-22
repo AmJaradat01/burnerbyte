@@ -68,6 +68,79 @@ Go tests include [`rapid`](https://github.com/flyingmutant/rapid) property
 tests. When one fails it writes a reproduction file under `testdata/rapid/`;
 those are local debugging artifacts and are not committed.
 
+### Product screenshots
+
+The images in `web/public/screenshots/` (used by the README, by file name)
+are captured from a running stack filled with fictional
+demo data. Two scripts do it:
+
+- `scripts/seed-demo.mjs` fills an empty install with an organization
+  "Acme": six members across four teams, a custom org role and a custom team
+  role, three domains, inboxes with received mail (plain text, HTML, a PDF
+  attachment) sent through smtpd, two webhooks (one healthy with a secret
+  rotation in progress, one in a failure streak), API keys, sign-ins from
+  several devices and 30 days of analytics history. What a local stack cannot
+  produce on its own (DNS verification of the demo domains, past analytics
+  and webhook deliveries) it writes to the database with `psql`.
+- `web/scripts/capture-screenshots.mjs` signs in as the seeded owner and
+  saves each screen at 1440x900, device scale factor 2 (2880x1800 PNGs).
+  It needs [Playwright](https://playwright.dev) with Chromium, which is not
+  a dependency of the web app (`npm i -g playwright && npx playwright install
+  chromium`).
+
+Use a fresh database: the seed refuses to run once setup is complete.
+
+The demo uses `.test` and `example` domains, which do not resolve, so two
+deliberate safety checks would refuse parts of it. The seed works around
+them without changing the app:
+
+- **Webhooks:** creating one resolves the target host (to refuse private
+  and unresolvable addresses). The seed tries the API first and, when that
+  is refused, inserts the webhook row directly with a plaintext secret; the
+  API encrypts it at its next start when `ENCRYPTION_KEY` is set. Delivery
+  history is inserted too, since deliveries to the demo hosts cannot happen.
+  It then rotates the healthy webhook's secret through the API.
+- **Invites:** inviting checks that the address's domain has MX records, so
+  the seed sends none. Members are registered through `/auth/register` and
+  added to the org directly through the members API instead.
+- **Domains** are marked verified (MX and TXT) in the database once the API
+  has recorded its first verification attempt.
+
+```bash
+# 1. Infrastructure and an empty, migrated database (see "Getting started").
+#    In .env (run-api sources it, so it wins over the command line), set
+#      BB_RATE_LIMIT_ENABLED=false          the seed signs in more often than
+#                                           the login limit allows
+#      BB_WORKERS_ANALYTICS_INTERVAL=30s    the cached platform overview
+#                                           (Settings, System) catches up soon
+#                                           after seeding, not within 5 minutes
+#    and put them back afterwards.
+make docker-infra && make migrate-up
+make run-api                                   # :8080
+make run-smtp                                  # :2525  (separate terminal)
+# The setup wizard points outgoing mail at 127.0.0.1:1025 (MAILER_HOST /
+# MAILER_PORT); run any local SMTP sink there, e.g. Mailpit, so verification
+# mails have somewhere to go.
+
+# 2. A production build of the web app (no dev overlay).
+cd web && pnpm install && pnpm build && pnpm start   # :3000  (separate terminal)
+
+# 3. Seed, then capture (from the repository root).
+set -a && . ./.env && set +a
+node scripts/seed-demo.mjs
+node web/scripts/capture-screenshots.mjs             # all shots
+node web/scripts/capture-screenshots.mjs home email  # or only some
+```
+
+Every demo account uses the password `Demo-Passw0rd!` (local only; override
+with `SEED_PASSWORD` and `DEMO_PASSWORD`). Both scripts list their other
+settings (API and web URLs, SMTP address, output directory) at the top.
+Wait half a minute after seeding for the platform overview, then capture
+soon after: inbox countdowns and "x minutes ago" labels are
+live, and the background DNS check marks the demo domains unverified again
+after a couple of hourly runs. The capture script reports any failed request
+or console error it saw; look at every image before committing it.
+
 ## Proposing a change
 
 External contributors work through a fork:

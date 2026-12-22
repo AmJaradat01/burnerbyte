@@ -7,6 +7,7 @@ import {
   type PermissionInfo,
 } from "@/hooks/use-roles";
 import { api } from "@/lib/api";
+import { grantablePermissions, permissionCoverage } from "@/lib/role-permissions";
 import {
   Card,
   CardContent,
@@ -114,8 +115,12 @@ export function RolesTab() {
   const [editingRole, setEditingRole] = useState<RoleInfo | null>(null);
   const [compareScope, setCompareScope] = useState<"org" | "team" | null>(null);
 
+  const orgGrantable = useMemo(
+    () => grantablePermissions("org", orgPermissions, teamPermissions),
+    [orgPermissions, teamPermissions],
+  );
   const allPermissions =
-    editingRole?.scope === "org" ? orgPermissions : teamPermissions;
+    editingRole?.scope === "org" ? orgGrantable : teamPermissions;
 
   const deleteRole = async (role: RoleInfo) => {
     try {
@@ -208,7 +213,7 @@ export function RolesTab() {
               <RoleCard
                 key={role.id}
                 role={role}
-                totalPermissions={orgPermissions.length}
+                grantable={orgGrantable}
                 onEdit={() => setEditingRole(role)}
                 onDelete={() => deleteRole(role)}
               />
@@ -236,7 +241,7 @@ export function RolesTab() {
               <RoleCard
                 key={role.id}
                 role={role}
-                totalPermissions={teamPermissions.length}
+                grantable={teamPermissions}
                 onEdit={() => setEditingRole(role)}
                 onDelete={() => deleteRole(role)}
               />
@@ -267,7 +272,7 @@ export function RolesTab() {
           scope={compareScope}
           roles={compareScope === "org" ? orgRoles : teamRoles}
           permissions={
-            compareScope === "org" ? orgPermissions : teamPermissions
+            compareScope === "org" ? orgGrantable : teamPermissions
           }
           open={!!compareScope}
           onOpenChange={(open) => {
@@ -285,17 +290,17 @@ export function RolesTab() {
 
 function RoleCard({
   role,
-  totalPermissions,
+  grantable,
   onEdit,
   onDelete,
 }: {
   role: RoleInfo;
-  totalPermissions: number;
+  grantable: PermissionInfo[];
   onEdit: () => void;
   onDelete: () => void;
 }) {
-  const permCount = role.permissions?.length ?? 0;
-  const permPercent = totalPermissions > 0 ? Math.round((permCount / totalPermissions) * 100) : 0;
+  const { granted: permCount, total: totalPermissions, percent: permPercent } =
+    permissionCoverage(role.permissions, grantable);
 
   return (
     <Card className="flex flex-col transition-colors duration-150 hover:border-primary/30">
@@ -577,7 +582,10 @@ function CreateRoleDialog({
   const [selectedPerms, setSelectedPerms] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
 
-  const permissions = scope === "org" ? orgPermissions : teamPermissions;
+  const permissions = useMemo(
+    () => grantablePermissions(scope, orgPermissions, teamPermissions),
+    [scope, orgPermissions, teamPermissions],
+  );
 
   const togglePerm = useCallback((key: string) => {
     setSelectedPerms((prev) => {
