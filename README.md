@@ -107,6 +107,13 @@ The generated defaults are safe to expose; what remains is deployment-specific:
   into a real deployment — delete those lines and let them be generated. The
   API logs a warning at startup while Postgres, Redis or MinIO use a published
   default password.
+- **Upgrading from 1.27 or earlier.** 1.28 runs PostgreSQL 19 instead of 16,
+  in a new `postgres-data` volume. Run `scripts/upgrade-postgres.sh` once before
+  `docker compose up`: it dumps the old database, restores it into
+  PostgreSQL 19, checks every table's row count and leaves the old volume
+  untouched for a rollback. Until then `docker compose up` stops at the
+  `postgres-preflight` job and says why. [UPGRADING.md](UPGRADING.md) has the
+  details, the rollback and the Redis 8 notes.
 - **Upgrading from a release before generated secrets.** The first `up` after
   upgrading generates new Postgres/Redis/MinIO passwords and applies them to the
   existing volumes. It does *not* generate an encryption key for an existing
@@ -346,10 +353,12 @@ lifetime number of failed deliveries and is never reset.
 ## Tech stack
 
 - **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
-- **Frontend** — Next.js 16.1, React 19.2, Tailwind CSS 4, shadcn/ui, Zustand,
-  TanStack Query, Recharts, next-intl
+- **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
+  Zustand, TanStack Query, Recharts, next-intl
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
-- **Storage** — PostgreSQL 16, Redis 7, MinIO or any S3-compatible store
+- **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
+  Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
+  MinIO or any S3-compatible store
 - **Tests** — Go `testing` with `rapid` property tests; Vitest and Testing
   Library on the frontend
 
@@ -428,6 +437,9 @@ image after changing it.
 **When you change behaviour, update the docs in the other repo in the same
 change.** They are no longer in this tree, which makes that a habit rather than
 something the diff reminds you of.
+
+Steps for upgrading between releases that need more than a rebuild are in
+[UPGRADING.md](UPGRADING.md).
 
 Design documentation lives in [`PRODUCT.md`](PRODUCT.md) (users, principles) and
 [`DESIGN.md`](DESIGN.md) (palette, typography, components).
