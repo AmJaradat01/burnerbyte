@@ -133,8 +133,14 @@ function OrgAnalytics({ orgId }: { orgId: string }) {
     <div className="space-y-6">
       {stats && (
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-4">
-          <MetricCard label="Total Emails" value={stats.total_emails.toLocaleString()} trend={computeTrend(timeSeries?.data ?? [])} />
-          <MetricCard label="Total Inboxes" value={stats.total_inboxes.toLocaleString()} trend={computeTrend(insights?.inboxes_per_day ?? [])} />
+          {/* For an org, total_emails is the same all-time counter as
+              total_emails_received, so it is shown once. Active Inboxes is
+              the live count; Total Inboxes counts the inbox rows kept; the creation
+              trend sits on Inboxes Created. */}
+          <MetricCard label="Emails Received" value={stats.total_emails_received.toLocaleString()} trend={computeTrend(timeSeries?.data ?? [])} />
+          <MetricCard label="Inboxes Created" value={stats.total_inboxes_created.toLocaleString()} trend={computeTrend(insights?.inboxes_per_day ?? [])} />
+          <MetricCard label="Active Inboxes" value={stats.active_inboxes.toLocaleString()} trend={null} />
+          <MetricCard label="Total Inboxes" value={stats.total_inboxes.toLocaleString()} trend={null} />
           <MetricCard label="Total Domains" value={stats.total_domains.toLocaleString()} trend={null} />
           {/* The org's storage figure is the all-time counter (it survives inbox
               expiry), the same number the dashboard shows; storage_used_bytes
@@ -142,8 +148,6 @@ function OrgAnalytics({ orgId }: { orgId: string }) {
           <MetricCard label="Storage" value={formatBytes(stats.storage_used_bytes)} trend={null} />
           <MetricCard label="Members" value={stats.total_members.toLocaleString()} trend={null} />
           <MetricCard label="Teams" value={stats.total_teams.toLocaleString()} trend={null} />
-          <MetricCard label="Emails Received" value={stats.total_emails_received.toLocaleString()} trend={null} />
-          <MetricCard label="Inboxes Created" value={stats.total_inboxes_created.toLocaleString()} trend={null} />
         </div>
       )}
 
