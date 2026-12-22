@@ -2,8 +2,23 @@
 -- secret already encrypted here cannot be decrypted in SQL (the key lives in
 -- the application), so those webhooks would sign every delivery with the
 -- ciphertext and fail at their receivers until auto-disabled. Deactivate
--- them now with a reason instead; recreate them (or re-activate them after
--- upgrading again) to resume deliveries.
+-- them now with a reason instead; recreate them, or re-activate them after
+-- upgrading again, to resume deliveries.
+--
+-- secret_encrypted is deliberately kept. It is the only record of which
+-- `secret` values are ciphertext, and the older release ignores the extra
+-- column: its INSERTs leave it at FALSE, which is right for the plaintext
+-- secrets it writes, and it never rewrites the secret of an existing
+-- webhook. When 000059 runs up again, ADD COLUMN IF NOT EXISTS keeps the
+-- flags as they are, so the re-activated webhooks sign with the decrypted
+-- secret again. Dropping the column (as this file did up to v1.27.1) made
+-- the next up treat every ciphertext as a plaintext secret; the application
+-- now recognises such rows and repairs their flag (see
+-- WebhookRepo.EncryptPlaintextSecrets).
+--
+-- The rotation columns go: the previous secret only matters during its
+-- overlap window, and nothing in the older release would keep it in step
+-- with `secret`.
 DO $$
 DECLARE
     n INT;
@@ -27,5 +42,4 @@ ALTER TABLE webhooks
     DROP COLUMN IF EXISTS secret_rotated_at,
     DROP COLUMN IF EXISTS previous_secret_expires_at,
     DROP COLUMN IF EXISTS previous_secret_encrypted,
-    DROP COLUMN IF EXISTS previous_secret,
-    DROP COLUMN IF EXISTS secret_encrypted;
+    DROP COLUMN IF EXISTS previous_secret;
