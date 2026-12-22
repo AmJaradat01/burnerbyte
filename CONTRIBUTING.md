@@ -171,6 +171,14 @@ git push origin main develop vX.Y.Z
 
 `feat:` changes take a minor bump; `fix:`, `test:` and `docs:` take a patch.
 
+Pushing the tag is optional. When `main` receives a merge commit whose subject
+is `Merge branch 'release/X.Y.Z'` or `Merge branch 'hotfix/X.Y.Z'`, the
+[Release workflow](.github/workflows/release.yml) creates the annotated tag
+`vX.Y.Z` on it (if it does not exist yet) and publishes a GitHub release
+titled `vX.Y.Z — <title>`, taking the title and the notes from the
+`## vX.Y.Z (...) — <title>` section of CHANGELOG.md. A tag pushed together
+with `main` is kept as it is, and only the release is published.
+
 Pass the real message to `-m`. git-flow appends the tag name, so
 `-m "v1.4.0 - Thing"` produces the tag message `v1.4.0 - Thing v1.4.0`,
 which is the convention this repository already uses — there is no need to
