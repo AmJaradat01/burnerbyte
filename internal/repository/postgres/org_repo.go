@@ -358,11 +358,6 @@ func (r *OrgRepo) GetInviteByID(ctx context.Context, id uuid.UUID) (*domain.Invi
 	return &inv, nil
 }
 
-func (r *OrgRepo) DeletePendingInviteByEmail(ctx context.Context, orgID uuid.UUID, email string) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM invites WHERE org_id = $1 AND email = $2 AND accepted_at IS NULL`, orgID, email)
-	return err
-}
-
 func (r *OrgRepo) ListPendingInvites(ctx context.Context, orgID uuid.UUID) ([]domain.Invite, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT id, org_id, team_id, email, org_role, team_role, invited_by, expires_at, created_at, allowed_auth
@@ -515,27 +510,65 @@ func (r *OrgRepo) GetInviteTeamAssignments(ctx context.Context, inviteID uuid.UU
 	return assignments, nil
 }
 
-func (r *OrgRepo) GetPendingInviteByEmail(ctx context.Context, email string) (*domain.Invite, error) {
-	var inv domain.Invite
-	var allowedAuth []byte
-	err := r.db.QueryRow(ctx,
-		`SELECT id, org_id, team_id, email, org_role, team_role, token_hash, invited_by, accepted_at, expires_at, created_at, allowed_auth
+// ListPendingInvitesByEmail returns every pending (unaccepted, unexpired)
+// invite for the address, across all organizations, newest first. An
+// address can be invited to several orgs at once; callers must consider
+// each, not just the newest.
+func (r *OrgRepo) ListPendingInvitesByEmail(ctx context.Context, email string) ([]domain.Invite, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT id, org_id, team_id, email, org_role, team_role, invited_by, expires_at, created_at, allowed_auth
 		 FROM invites
 		 WHERE LOWER(email) = $1 AND accepted_at IS NULL AND expires_at > NOW()
-		 ORDER BY created_at DESC
-		 LIMIT 1`, domain.NormalizeEmail(email)).
-		Scan(&inv.ID, &inv.OrgID, &inv.TeamID, &inv.Email, &inv.OrgRole, &inv.TeamRole,
-			&inv.Token, &inv.InvitedBy, &inv.AcceptedAt, &inv.ExpiresAt, &inv.CreatedAt, &allowedAuth)
+		 ORDER BY created_at DESC`, domain.NormalizeEmail(email))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
+		return nil, fmt.Errorf("list pending invites by email: %w", err)
+	}
+	defer rows.Close()
+	var invites []domain.Invite
+	for rows.Next() {
+		var inv domain.Invite
+		var allowedAuth []byte
+		if err := rows.Scan(&inv.ID, &inv.OrgID, &inv.TeamID, &inv.Email, &inv.OrgRole, &inv.TeamRole, &inv.InvitedBy, &inv.ExpiresAt, &inv.CreatedAt, &allowedAuth); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("get pending invite by email: %w", err)
+		if len(allowedAuth) > 0 {
+			_ = json.Unmarshal(allowedAuth, &inv.AllowedAuth)
+		}
+		invites = append(invites, inv)
 	}
-	if len(allowedAuth) > 0 {
-		_ = json.Unmarshal(allowedAuth, &inv.AllowedAuth)
+	return invites, rows.Err()
+}
+
+// HasPendingInvite reports whether the address has a pending (unaccepted,
+// unexpired) invite to this org.
+func (r *OrgRepo) HasPendingInvite(ctx context.Context, orgID uuid.UUID, email string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM invites
+		  WHERE org_id = $1 AND LOWER(email) = $2 AND accepted_at IS NULL AND expires_at > NOW())`,
+		orgID, domain.NormalizeEmail(email)).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check pending invite: %w", err)
 	}
-	return &inv, nil
+	return exists, nil
+}
+
+// DeleteExpiredInvitesByEmail removes the address's expired, never accepted
+// invites to this org. A pending invite is never touched here.
+func (r *OrgRepo) DeleteExpiredInvitesByEmail(ctx context.Context, orgID uuid.UUID, email string) error {
+	_, err := r.db.Exec(ctx,
+		`DELETE FROM invites WHERE org_id = $1 AND LOWER(email) = $2 AND accepted_at IS NULL AND expires_at <= NOW()`,
+		orgID, domain.NormalizeEmail(email))
+	return err
+}
+
+// LockInviteAddress serialises invite creation for one address in one org
+// until the surrounding transaction ends, so two concurrent invites cannot
+// both pass the pending-invite check. Must run inside a transaction.
+func (r *OrgRepo) LockInviteAddress(ctx context.Context, orgID uuid.UUID, email string) error {
+	_, err := r.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"invite:"+orgID.String()+":"+domain.NormalizeEmail(email))
+	return err
 }
 
 func (r *OrgRepo) FindPendingInvitesWithTeamAssignment(ctx context.Context, teamID uuid.UUID) ([]domain.Invite, error) {

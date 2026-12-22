@@ -123,6 +123,17 @@ describe("AppShell routing", () => {
     expect(screen.getByTestId("sidebar")).toBeInTheDocument();
   });
 
+  it("renders a minimal shell without management navigation while the role cannot be loaded", async () => {
+    setPath("/");
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });
+    useOrgStore.setState({ currentOrg: { id: "o1" } as never, currentRole: null, permissions: [], teamPermissions: {}, roleLoaded: false, roleError: true });
+    renderWithClient(<AppShell><p>home</p></AppShell>);
+    expect(await screen.findByText("home")).toBeInTheDocument();
+    expect(screen.getByTestId("top-nav")).toBeInTheDocument();
+    expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+    expect(screen.getByText(/could not load your permissions/i)).toBeInTheDocument();
+  });
+
   it("keeps the top navigation for a user with no management page", async () => {
     setPath("/profile");
     useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });

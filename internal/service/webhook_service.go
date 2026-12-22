@@ -18,11 +18,43 @@ import (
 )
 
 type WebhookService struct {
-	webhookRepo *postgres.WebhookRepo
+	webhookRepo  *postgres.WebhookRepo
+	disableAfter int
 }
 
 func NewWebhookService(webhookRepo *postgres.WebhookRepo) *WebhookService {
 	return &WebhookService{webhookRepo: webhookRepo}
+}
+
+// SetDisableAfter records the consecutive-failure threshold the dispatcher
+// applies (defaults.webhook_disable_after), so responses can report it next
+// to consecutive_failures. 0 or less means webhooks are never auto-disabled.
+func (s *WebhookService) SetDisableAfter(n int) {
+	if n < 0 {
+		n = 0
+	}
+	s.disableAfter = n
+}
+
+// MaxSecretOverlap caps a rotation's overlap window.
+const MaxSecretOverlap = 7 * 24 * time.Hour
+
+// newWebhookSecret returns a random 32-byte signing secret, hex-encoded.
+func newWebhookSecret() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate webhook secret: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// present prepares a webhook for a response: it never carries the secret
+// (create and rotate-secret put it back explicitly) and reports the
+// auto-disable threshold.
+func (s *WebhookService) present(w *domain.Webhook) {
+	w.Secret = ""
+	w.PreviousSecret = ""
+	w.DisableAfter = s.disableAfter
 }
 
 var validEvents = map[string]bool{
@@ -37,11 +69,10 @@ func (s *WebhookService) Create(ctx context.Context, teamID, userID uuid.UUID, i
 		return nil, err
 	}
 
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return nil, fmt.Errorf("generate webhook secret: %w", err)
+	secret, err := newWebhookSecret()
+	if err != nil {
+		return nil, err
 	}
-	secret := hex.EncodeToString(b)
 
 	w := &domain.Webhook{
 		ID: uuid.New(), TeamID: teamID, CreatedBy: userID,
@@ -50,6 +81,7 @@ func (s *WebhookService) Create(ctx context.Context, teamID, userID uuid.UUID, i
 	if err := s.webhookRepo.Create(ctx, w); err != nil {
 		return nil, err
 	}
+	w.DisableAfter = s.disableAfter
 	return w, nil
 }
 
@@ -63,7 +95,7 @@ func (s *WebhookService) List(ctx context.Context, teamID uuid.UUID, page, perPa
 		return nil, 0, err
 	}
 	for i := range webhooks {
-		webhooks[i].Secret = ""
+		s.present(&webhooks[i])
 	}
 	return webhooks, total, nil
 }
@@ -76,7 +108,7 @@ func (s *WebhookService) GetByID(ctx context.Context, teamID, id uuid.UUID) (*do
 	if w.TeamID != teamID {
 		return nil, notFound("webhook not found")
 	}
-	w.Secret = ""
+	s.present(w)
 	return w, nil
 }
 
@@ -108,8 +140,73 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 	if err := s.webhookRepo.Update(ctx, w); err != nil {
 		return nil, err
 	}
-	w.Secret = ""
-	return w, nil
+	// Re-read: re-activation resets the failure streak and disable reason
+	// in SQL, and the response must show the stored state.
+	fresh, err := s.webhookRepo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.present(fresh)
+	return fresh, nil
+}
+
+// ParseSecretOverlap parses a rotation's overlap window: "" or "0" for none,
+// otherwise a Go duration between 1m and MaxSecretOverlap.
+func ParseSecretOverlap(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid overlap: use a duration such as 24h")
+	}
+	if d == 0 {
+		return 0, nil
+	}
+	if d < time.Minute || d > MaxSecretOverlap {
+		return 0, fmt.Errorf("overlap must be between 1m and %s", MaxSecretOverlap)
+	}
+	return d, nil
+}
+
+// RotateSecret replaces the webhook's signing secret and returns the webhook
+// with the new secret, which is shown this once. During overlap the old
+// secret also signs every delivery, so receivers can switch without
+// rejecting events; 0 retires it at once.
+func (s *WebhookService) RotateSecret(ctx context.Context, teamID, id uuid.UUID, overlap time.Duration) (*domain.Webhook, error) {
+	if overlap < 0 || overlap > MaxSecretOverlap {
+		return nil, fmt.Errorf("overlap must be between 0 and %s", MaxSecretOverlap)
+	}
+	w, err := s.webhookRepo.GetByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("webhook not found")
+		}
+		return nil, err
+	}
+	if w.TeamID != teamID {
+		return nil, notFound("webhook not found")
+	}
+	if w.SecretUnavailable && overlap > 0 {
+		// The old secret cannot sign anything, so an overlap would not help
+		// receivers; refuse rather than pretend.
+		return nil, fmt.Errorf("the current secret cannot be decrypted, so it cannot overlap with the new one; rotate without an overlap")
+	}
+	secret, err := newWebhookSecret()
+	if err != nil {
+		return nil, err
+	}
+	rotated, err := s.webhookRepo.RotateSecret(ctx, id, secret, overlap)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			return nil, notFound("webhook not found")
+		}
+		return nil, err
+	}
+	s.present(rotated)
+	rotated.Secret = secret
+	return rotated, nil
 }
 
 func (s *WebhookService) Delete(ctx context.Context, teamID, id uuid.UUID) error {

@@ -10,10 +10,18 @@
 //   - X-BurnerByte-Timestamp:    Unix seconds at which this attempt was signed.
 //   - X-BurnerByte-Signature-V1: "v1=" + hex(HMAC-SHA256(secret, timestamp + "." + body)).
 //     Verify it with a constant-time compare and reject timestamps outside a
-//     tolerance window (e.g. 5 minutes) to defeat replay.
-//   - X-BurnerByte-Signature:    legacy hex(HMAC-SHA256(secret, body)), kept
-//     for existing receivers. It does not cover the timestamp, so it does not
-//     protect against replay; migrate to the V1 header.
+//     tolerance window (e.g. 5 minutes) to defeat replay. While a secret
+//     rotation's overlap window is open the header is a comma-separated list,
+//     "v1=<new>,v1=<previous>": a receiver accepts the request when any v1
+//     entry matches the secret it holds (see VerifyV1).
+//   - X-BurnerByte-Signature:    legacy hex(HMAC-SHA256(secret, body)) with the
+//     current secret only, kept for existing receivers. It does not cover the
+//     timestamp, so it does not protect against replay; migrate to the V1
+//     header.
+//
+// A webhook whose stored secret cannot be decrypted (encryption.key missing
+// or changed) is skipped with an error log; that is a configuration problem,
+// not the endpoint's, so it does not count towards auto-disabling.
 //
 // Any 2xx response is success. Redirects are NOT followed: a 3xx counts as a
 // failed attempt. Endpoints must answer directly — following a redirect
@@ -44,6 +52,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -230,6 +239,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event strin
 	}
 
 	for _, wh := range webhooks {
+		if wh.SecretUnavailable || wh.Secret == "" {
+			slog.Error("webhook delivery skipped: signing secret cannot be decrypted; restore encryption.key or rotate the secret",
+				"webhook_id", wh.ID, "team_id", wh.TeamID, "event", event)
+			continue
+		}
 		d.enqueue(delivery{wh: wh, event: event, body: body})
 	}
 }
@@ -406,14 +420,19 @@ func (d *Dispatcher) attempt(ctx context.Context, wh domain.Webhook, event, deli
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("build request: %w", err)
 	}
-	ts := strconv.FormatInt(d.now().Unix(), 10)
+	now := d.now()
+	ts := strconv.FormatInt(now.Unix(), 10)
+	secrets := []string{wh.Secret}
+	if wh.PreviousSecret != "" && wh.PreviousSecretExpiresAt != nil && now.Before(*wh.PreviousSecretExpiresAt) {
+		secrets = append(secrets, wh.PreviousSecret)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "BurnerByte-Webhook/1")
 	req.Header.Set(HeaderEvent, event)
 	req.Header.Set(HeaderDeliveryID, deliveryID)
 	req.Header.Set(HeaderTimestamp, ts)
 	req.Header.Set(HeaderSignature, sign(body, wh.Secret))
-	req.Header.Set(HeaderSignatureV1, "v1="+SignV1(ts, body, wh.Secret))
+	req.Header.Set(HeaderSignatureV1, SignatureV1Header(ts, body, secrets...))
 
 	resp, err := d.client.Do(req)
 	elapsed := int(time.Since(start).Milliseconds())
@@ -445,9 +464,27 @@ func SignV1(timestamp string, body []byte, secret string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// SignatureV1Header builds the X-BurnerByte-Signature-V1 value: one
+// "v1=<hex>" entry per secret, comma-separated, current secret first.
+func SignatureV1Header(timestamp string, body []byte, secrets ...string) string {
+	var b strings.Builder
+	for i, secret := range secrets {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString("v1=")
+		b.WriteString(SignV1(timestamp, body, secret))
+	}
+	return b.String()
+}
+
 // VerifyV1 checks an X-BurnerByte-Signature-V1 header value against the
 // timestamp header and body, rejecting timestamps further than tolerance
-// from now. Provided as the reference implementation for receivers.
+// from now. The header may carry several comma-separated "v1=" entries
+// (during a secret rotation's overlap window); the request is accepted when
+// any of them matches secret. Entries with another scheme are ignored, so
+// future signature versions can be added alongside. Provided as the
+// reference implementation for receivers.
 func VerifyV1(header, timestamp string, body []byte, secret string, tolerance time.Duration, now time.Time) bool {
 	ts, err := strconv.ParseInt(timestamp, 10, 64)
 	if err != nil {
@@ -460,9 +497,18 @@ func VerifyV1(header, timestamp string, body []byte, secret string, tolerance ti
 		}
 	}
 	const prefix = "v1="
-	if len(header) <= len(prefix) || header[:len(prefix)] != prefix {
-		return false
+	want := []byte(SignV1(timestamp, body, secret))
+	ok := false
+	for _, entry := range strings.Split(header, ",") {
+		entry = strings.TrimSpace(entry)
+		if len(entry) <= len(prefix) || entry[:len(prefix)] != prefix {
+			continue
+		}
+		// Check every entry, so the time taken does not depend on which
+		// one matched.
+		if hmac.Equal([]byte(entry[len(prefix):]), want) {
+			ok = true
+		}
 	}
-	want := SignV1(timestamp, body, secret)
-	return hmac.Equal([]byte(header[len(prefix):]), []byte(want))
+	return ok
 }

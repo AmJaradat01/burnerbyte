@@ -192,11 +192,12 @@ skips the installer entirely.
   cached aggregation worker
 - Prometheus metrics at `/metrics`, restricted to loopback and private addresses
 - Rate limiting, account lockout, and a configurable password policy
-- AES-256-GCM encryption at rest for SSO, SMTP and storage credentials
+- AES-256-GCM encryption at rest for SSO, SMTP and storage credentials and
+  webhook signing secrets
 - Runtime configuration from the database with hot reload across processes via
   Redis pub/sub — no restart to change mailer, storage, SSO or platform settings
 - Seven background workers: `cleanup`, `reconciler`, `dns_recheck`,
-  `webhook_retry`, `analytics`, `invite_expiry`, `admin_stats`
+  `webhook_maintenance`, `analytics`, `invite_expiry`, `admin_stats`
 - Optional public demo mode (`/try`), disabled by default
 
 **Interface**
@@ -231,7 +232,7 @@ which are served at the root. 162 operations across 122 paths, in these groups:
 | Inboxes | `/inboxes`, `/inboxes/{id}`, `/inboxes/{id}/extend` |
 | Emails | `/inboxes/{id}/emails` (`?q=` searches), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}` |
 | Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
-| Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats` |
+| Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
 | Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights}` |
 | Audit | `/orgs/{orgId}/audit`, `/orgs/{orgId}/audit/export` |
@@ -256,29 +257,48 @@ headers:
 | `X-BurnerByte-Event` | Event name, e.g. `email.received` |
 | `X-BurnerByte-Delivery-ID` | Same value on every retry of one delivery; use it to de-duplicate |
 | `X-BurnerByte-Timestamp` | Unix seconds at which this attempt was signed |
-| `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret |
-| `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
+| `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret. During a secret rotation's overlap window: a comma-separated list, `v1=<new>,v1=<old>` |
+| `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only, with the current secret. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
 
 To verify: recompute `HMAC-SHA256(secret, X-BurnerByte-Timestamp + "." + raw_body)`,
-compare it in constant time with the hex after `v1=`, and reject the request
-if the timestamp is more than a few minutes from your clock. Use the raw
-request bytes, not re-serialised JSON.
+compare it in constant time with the hex after each `v1=` entry, accept the
+request if any entry matches, and reject it if the timestamp is more than a
+few minutes from your clock. Use the raw request bytes, not re-serialised
+JSON.
 
 ```python
 import hmac, hashlib, time
 def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> bool:
-    if abs(time.time() - int(ts)) > tolerance or not header.startswith("v1="):
+    if abs(time.time() - int(ts)) > tolerance:
         return False
     want = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(want, header[3:])
+    sigs = [e.strip()[3:] for e in header.split(",") if e.strip().startswith("v1=")]
+    return any(hmac.compare_digest(want, s) for s in sigs)
 ```
+
+**Rotating the secret.** `POST /api/v1/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret`
+(same permission as managing the webhook, `team.webhooks.manage`) returns the
+new secret once. With `{"overlap": "24h"}` (1m to 168h) the old secret keeps
+signing next to the new one until `previous_secret_expires_at`, so a receiver
+that accepts any matching `v1=` entry can switch secrets inside the window
+without rejecting an event. Without an overlap the old secret stops at once.
+A receiver that compares the whole header against a single signature rejects
+deliveries during an overlap; rotate such a receiver without one.
+
+**Storage.** Signing secrets are encrypted at rest with `encryption.key`, like
+SSO, SMTP and storage secrets; without a key they are stored in plaintext and
+the API warns at startup. Secrets stored before a key was set are encrypted in
+place at startup and by the `webhook_maintenance` worker, without changing
+their value. The smtpd process needs the same key to sign deliveries.
 
 Any `2xx` is success. Redirects are not followed — a `3xx` counts as a failed
 attempt — so the configured URL must answer directly. A delivery makes
 `1 + defaults.webhook_max_retries` attempts (backoff 1s, 5s, 25s, then 25s);
 after `defaults.webhook_disable_after` consecutive failed deliveries (default
 20) the webhook is deactivated and `disabled_reason` records why.
-Re-activating it resets the counter.
+`consecutive_failures` and `disable_after` on the webhook show how close it
+is; a success or re-activating it resets the streak. `failure_count` is the
+lifetime number of failed deliveries and is never reset.
 
 ## Frontend routes
 

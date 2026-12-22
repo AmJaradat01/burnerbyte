@@ -44,6 +44,13 @@ type OrgMembership struct {
 	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
 }
 
+// MyOrgMembership is the caller's own membership with the permission keys its
+// role holds (GET /orgs/{orgId}/members/me).
+type MyOrgMembership struct {
+	OrgMembership
+	Permissions []string `json:"permissions"`
+}
+
 type CreateOrgInput struct {
 	Name string `json:"name"`
 }

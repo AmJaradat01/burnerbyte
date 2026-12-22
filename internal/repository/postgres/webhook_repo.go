@@ -5,28 +5,124 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 )
 
+// ErrWebhookSecretUnavailable is returned when a stored signing secret is
+// encrypted and cannot be decrypted: no encryption key is configured, or it
+// is not the key the secret was encrypted with.
+var ErrWebhookSecretUnavailable = errors.New("webhook signing secret cannot be decrypted")
+
+// WebhookRepo stores webhooks. Signing secrets are encrypted at rest with the
+// same Encryptor (encryption.key) as SSO, SMTP and storage secrets. With no
+// key configured they are stored in plaintext, as those are; the caller logs
+// the warning. secret_encrypted / previous_secret_encrypted record the form
+// of each stored value, so plaintext rows written before a key was set (or
+// by an older release) keep working and are encrypted in place by
+// EncryptPlaintextSecrets.
 type WebhookRepo struct {
-	db database.DBTX
+	db        database.DBTX
+	encryptor *appcrypto.Encryptor
 }
 
 func NewWebhookRepo(db database.DBTX) *WebhookRepo {
 	return &WebhookRepo{db: db}
 }
 
+// WithEncryptor enables encryption of signing secrets at rest. nil keeps
+// them in plaintext.
+func (r *WebhookRepo) WithEncryptor(enc *appcrypto.Encryptor) *WebhookRepo {
+	r.encryptor = enc
+	return r
+}
+
+// sealSecret returns the stored form of a plaintext secret and whether it is
+// encrypted.
+func (r *WebhookRepo) sealSecret(plaintext string) (string, bool, error) {
+	if r.encryptor == nil {
+		return plaintext, false, nil
+	}
+	enc, err := r.encryptor.Encrypt(plaintext)
+	if err != nil {
+		return "", false, fmt.Errorf("encrypt webhook secret: %w", err)
+	}
+	return enc, true, nil
+}
+
+// openSecret returns the plaintext of a stored secret.
+func (r *WebhookRepo) openSecret(stored string, encrypted bool) (string, error) {
+	if !encrypted {
+		return stored, nil
+	}
+	if r.encryptor == nil {
+		return "", ErrWebhookSecretUnavailable
+	}
+	plain, err := r.encryptor.Decrypt(stored)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrWebhookSecretUnavailable, err)
+	}
+	return plain, nil
+}
+
+// webhookColumns is the column list every webhook read selects, in the order
+// scanWebhook expects. The previous secret is returned only while its
+// overlap window is open.
+const webhookColumns = `id, team_id, created_by, url, secret, secret_encrypted,
+	CASE WHEN previous_secret_expires_at > NOW() THEN previous_secret END,
+	previous_secret_encrypted,
+	CASE WHEN previous_secret_expires_at > NOW() THEN previous_secret_expires_at END,
+	secret_rotated_at, events, active, last_status, last_attempt_at, failure_count,
+	consecutive_failures, disabled_reason, disabled_at, created_at, updated_at`
+
+// scanWebhook reads one row selected with webhookColumns and decrypts its
+// secrets. A secret that cannot be decrypted does not fail the read (the
+// webhook can still be listed, edited, deleted and rotated): Secret is left
+// empty and SecretUnavailable set, and the dispatcher skips it.
+func (r *WebhookRepo) scanWebhook(row pgx.Row) (*domain.Webhook, error) {
+	var w domain.Webhook
+	var events []byte
+	var secret string
+	var secretEnc, prevEnc bool
+	var prev *string
+	if err := row.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &secret, &secretEnc,
+		&prev, &prevEnc, &w.PreviousSecretExpiresAt, &w.SecretRotatedAt, &events, &w.Active,
+		&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures,
+		&w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(events, &w.Events)
+	plain, err := r.openSecret(secret, secretEnc)
+	if err != nil {
+		w.SecretUnavailable = true
+	} else {
+		w.Secret = plain
+	}
+	if prev != nil {
+		// An unreadable previous secret only loses the overlap signature.
+		if p, err := r.openSecret(*prev, prevEnc); err == nil {
+			w.PreviousSecret = p
+		}
+	}
+	return &w, nil
+}
+
 func (r *WebhookRepo) Create(ctx context.Context, w *domain.Webhook) error {
 	events, _ := json.Marshal(w.Events)
-	_, err := r.db.Exec(ctx,
-		`INSERT INTO webhooks (id, team_id, created_by, url, secret, events, active)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		w.ID, w.TeamID, w.CreatedBy, w.URL, w.Secret, events, w.Active)
+	stored, encrypted, err := r.sealSecret(w.Secret)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(ctx,
+		`INSERT INTO webhooks (id, team_id, created_by, url, secret, secret_encrypted, events, active)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		w.ID, w.TeamID, w.CreatedBy, w.URL, stored, encrypted, events, w.Active)
 	if err != nil {
 		return fmt.Errorf("create webhook: %w", err)
 	}
@@ -34,22 +130,32 @@ func (r *WebhookRepo) Create(ctx context.Context, w *domain.Webhook) error {
 }
 
 func (r *WebhookRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Webhook, error) {
-	var w domain.Webhook
-	var events []byte
-	err := r.db.QueryRow(ctx,
-		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
-		 FROM webhooks WHERE id = $1`, id).
-		Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt)
+	w, err := r.scanWebhook(r.db.QueryRow(ctx,
+		`SELECT `+webhookColumns+` FROM webhooks WHERE id = $1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	_ = json.Unmarshal(events, &w.Events)
-	return &w, nil
+	return w, nil
+}
+
+func (r *WebhookRepo) queryWebhooks(ctx context.Context, sql string, args ...any) ([]domain.Webhook, error) {
+	rows, err := r.db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var webhooks []domain.Webhook
+	for rows.Next() {
+		w, err := r.scanWebhook(rows)
+		if err != nil {
+			return nil, err
+		}
+		webhooks = append(webhooks, *w)
+	}
+	return webhooks, rows.Err()
 }
 
 func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, perPage int) ([]domain.Webhook, int, error) {
@@ -58,50 +164,19 @@ func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, pe
 		return nil, 0, err
 	}
 	offset := (page - 1) * perPage
-	rows, err := r.db.Query(ctx,
-		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
-		 FROM webhooks WHERE team_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, teamID, perPage, offset)
+	webhooks, err := r.queryWebhooks(ctx,
+		`SELECT `+webhookColumns+` FROM webhooks WHERE team_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+		teamID, perPage, offset)
 	if err != nil {
 		return nil, 0, err
-	}
-	defer rows.Close()
-	var webhooks []domain.Webhook
-	for rows.Next() {
-		var w domain.Webhook
-		var events []byte
-		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, 0, err
-		}
-		_ = json.Unmarshal(events, &w.Events)
-		webhooks = append(webhooks, w)
 	}
 	return webhooks, total, nil
 }
 
 func (r *WebhookRepo) ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.UUID, event string) ([]domain.Webhook, error) {
-	rows, err := r.db.Query(ctx,
-		`SELECT id, team_id, created_by, url, secret, events, active, last_status,
-		        last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
-		 FROM webhooks WHERE team_id = $1 AND active = TRUE AND events @> $2::jsonb`,
+	return r.queryWebhooks(ctx,
+		`SELECT `+webhookColumns+` FROM webhooks WHERE team_id = $1 AND active = TRUE AND events @> $2::jsonb`,
 		teamID, fmt.Sprintf(`["%s"]`, event))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var webhooks []domain.Webhook
-	for rows.Next() {
-		var w domain.Webhook
-		var events []byte
-		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events, &w.Active,
-			&w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal(events, &w.Events)
-		webhooks = append(webhooks, w)
-	}
-	return webhooks, nil
 }
 
 func (r *WebhookRepo) Update(ctx context.Context, w *domain.Webhook) error {
@@ -119,19 +194,126 @@ func (r *WebhookRepo) Update(ctx context.Context, w *domain.Webhook) error {
 	return err
 }
 
-func (r *WebhookRepo) UpdateDeliveryStatus(ctx context.Context, id uuid.UUID, status int, failureCount int) error {
-	_, err := r.db.Exec(ctx,
-		`UPDATE webhooks SET last_status=$1, last_attempt_at=NOW(), failure_count=$2 WHERE id=$3`,
-		status, failureCount, id)
-	return err
+// RotateSecret replaces the signing secret with newSecret. With overlap > 0
+// the replaced secret is kept, in its stored form, until NOW() + overlap, and
+// deliveries in that window are signed with both; otherwise it is dropped at
+// once (as is any earlier rotation's previous secret). Returns the updated
+// webhook with the new secret in plaintext.
+func (r *WebhookRepo) RotateSecret(ctx context.Context, id uuid.UUID, newSecret string, overlap time.Duration) (*domain.Webhook, error) {
+	stored, encrypted, err := r.sealSecret(newSecret)
+	if err != nil {
+		return nil, err
+	}
+	if overlap < 0 {
+		overlap = 0
+	}
+	w, err := r.scanWebhook(r.db.QueryRow(ctx,
+		`UPDATE webhooks
+		    SET previous_secret            = CASE WHEN $4 > 0 THEN secret END,
+		        previous_secret_encrypted  = CASE WHEN $4 > 0 THEN secret_encrypted ELSE FALSE END,
+		        previous_secret_expires_at = CASE WHEN $4 > 0 THEN NOW() + make_interval(secs => $4) END,
+		        secret                     = $2,
+		        secret_encrypted           = $3,
+		        secret_rotated_at          = NOW(),
+		        updated_at                 = NOW()
+		  WHERE id = $1
+		RETURNING `+webhookColumns,
+		id, stored, encrypted, overlap.Seconds()))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("rotate webhook secret: %w", err)
+	}
+	return w, nil
+}
+
+// EncryptPlaintextSecrets encrypts, in place, every current and previous
+// signing secret still stored in plaintext. It is idempotent and safe to run
+// concurrently (from several replicas, or next to a rotation): each row is
+// updated only if it still holds the plaintext value that was read. The
+// secret's value does not change, so receivers keep verifying. A no-op
+// without an encryptor. Returns how many values were encrypted.
+func (r *WebhookRepo) EncryptPlaintextSecrets(ctx context.Context) (int, error) {
+	if r.encryptor == nil {
+		return 0, nil
+	}
+	type pending struct {
+		id       uuid.UUID
+		value    string
+		previous bool
+	}
+	rows, err := r.db.Query(ctx,
+		`SELECT id, secret, FALSE FROM webhooks WHERE NOT secret_encrypted
+		 UNION ALL
+		 SELECT id, previous_secret, TRUE FROM webhooks WHERE previous_secret IS NOT NULL AND NOT previous_secret_encrypted`)
+	if err != nil {
+		return 0, fmt.Errorf("list plaintext webhook secrets: %w", err)
+	}
+	var todo []pending
+	for rows.Next() {
+		var p pending
+		if err := rows.Scan(&p.id, &p.value, &p.previous); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		todo = append(todo, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	n := 0
+	for _, p := range todo {
+		enc, err := r.encryptor.Encrypt(p.value)
+		if err != nil {
+			return n, fmt.Errorf("encrypt webhook secret: %w", err)
+		}
+		q := `UPDATE webhooks SET secret = $2, secret_encrypted = TRUE
+		       WHERE id = $1 AND NOT secret_encrypted AND secret = $3`
+		if p.previous {
+			q = `UPDATE webhooks SET previous_secret = $2, previous_secret_encrypted = TRUE
+			      WHERE id = $1 AND NOT previous_secret_encrypted AND previous_secret = $3`
+		}
+		tag, err := r.db.Exec(ctx, q, p.id, enc, p.value)
+		if err != nil {
+			return n, fmt.Errorf("store encrypted webhook secret: %w", err)
+		}
+		n += int(tag.RowsAffected())
+	}
+	return n, nil
+}
+
+// CountEncryptedSecrets returns how many webhooks hold an encrypted signing
+// secret. Used at startup to warn when no key is configured to read them.
+func (r *WebhookRepo) CountEncryptedSecrets(ctx context.Context) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM webhooks WHERE secret_encrypted`).Scan(&n)
+	return n, err
+}
+
+// ClearExpiredPreviousSecrets drops previous signing secrets whose overlap
+// window has ended. Reads already ignore them; this removes them from the
+// table. Returns how many were cleared.
+func (r *WebhookRepo) ClearExpiredPreviousSecrets(ctx context.Context) (int64, error) {
+	tag, err := r.db.Exec(ctx,
+		`UPDATE webhooks
+		    SET previous_secret = NULL, previous_secret_encrypted = FALSE, previous_secret_expires_at = NULL
+		  WHERE previous_secret_expires_at IS NOT NULL AND previous_secret_expires_at <= NOW()`)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // RecordDeliverySuccess marks a successful delivery: it stores the status
-// and resets the consecutive-failure streak.
+// and resets the consecutive-failure streak. failure_count is a lifetime
+// total and is left alone.
 func (r *WebhookRepo) RecordDeliverySuccess(ctx context.Context, id uuid.UUID, status int) error {
 	_, err := r.db.Exec(ctx,
 		`UPDATE webhooks
-		    SET last_status = $2, last_attempt_at = NOW(), failure_count = 0, consecutive_failures = 0
+		    SET last_status = $2, last_attempt_at = NOW(), consecutive_failures = 0
 		  WHERE id = $1`, id, status)
 	return err
 }
@@ -200,33 +382,6 @@ func (r *WebhookRepo) ListDeliveryLogs(ctx context.Context, webhookID uuid.UUID,
 		logs = append(logs, l)
 	}
 	return logs, total, nil
-}
-
-func (r *WebhookRepo) ListFailedRetryable(ctx context.Context) ([]domain.Webhook, error) {
-	rows, err := r.db.Query(ctx,
-		`SELECT id, team_id, created_by, url, secret, events, active, last_status, last_attempt_at, failure_count, consecutive_failures, disabled_reason, disabled_at, created_at, updated_at
-		 FROM webhooks WHERE active = TRUE AND failure_count > 0 AND failure_count < 3`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var webhooks []domain.Webhook
-	for rows.Next() {
-		var w domain.Webhook
-		var events []byte
-		if err := rows.Scan(&w.ID, &w.TeamID, &w.CreatedBy, &w.URL, &w.Secret, &events,
-			&w.Active, &w.LastStatus, &w.LastAttemptAt, &w.FailureCount, &w.ConsecutiveFailures, &w.DisabledReason, &w.DisabledAt, &w.CreatedAt, &w.UpdatedAt); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal(events, &w.Events)
-		webhooks = append(webhooks, w)
-	}
-	return webhooks, nil
-}
-
-func (r *WebhookRepo) ResetFailureCount(ctx context.Context, id uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `UPDATE webhooks SET failure_count = 0 WHERE id = $1`, id)
-	return err
 }
 
 func (r *WebhookRepo) GetWebhookStats(ctx context.Context, webhookID uuid.UUID) (*domain.WebhookStats, error) {

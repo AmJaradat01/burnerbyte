@@ -147,14 +147,18 @@ func main() {
 			os.Exit(1)
 		}
 		sysConfigRepo.WithEncryptor(enc)
-		slog.Info("encryption enabled for sensitive config values")
+		webhookRepo.WithEncryptor(enc)
+		slog.Info("encryption enabled for sensitive config values and webhook signing secrets")
 	} else {
 		// No key: the repos fall back to storing secrets verbatim. The column is
 		// named *_encrypted but would hold plaintext, so warn loudly — operators
 		// shouldn't discover unprotected OAuth/SMTP/storage credentials only after
 		// a database leak.
-		slog.Warn("encryption key not set: SSO client secrets and other sensitive configuration (SMTP, object-storage credentials) are stored UNENCRYPTED in the database; set encryption.key to a 32-byte hex value (64 hex chars) to protect them at rest")
+		slog.Warn("encryption key not set: SSO client secrets, webhook signing secrets and other sensitive configuration (SMTP, object-storage credentials) are stored UNENCRYPTED in the database; set encryption.key to a 32-byte hex value (64 hex chars) to protect them at rest")
 	}
+	// Encrypt webhook signing secrets stored before a key was set (or warn
+	// about encrypted ones no key can read).
+	webhook.PrepareSecrets(ctx, webhookRepo, enc != nil)
 
 	// SSO repositories
 	ssoProviderRepo := postgres.NewSSOProviderRepo(pool, enc)
@@ -231,6 +235,7 @@ func main() {
 	}
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
+	webhookSvc.SetDisableAfter(cfg.Defaults.WebhookDisableAfter)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
 		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
 		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
@@ -514,6 +519,7 @@ func main() {
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks", webhookHandler.List)
 			r.Patch("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}", webhookHandler.Update)
 			r.Delete("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}", webhookHandler.Delete)
+			r.Post("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret", webhookHandler.RotateSecret)
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/deliveries", webhookHandler.ListDeliveryLogs)
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/stats", webhookHandler.WebhookStats)
 
@@ -959,7 +965,10 @@ func main() {
 	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname,
 		worker.WithDNSDowngradeThreshold(cfg.Workers.DNSDowngradeThreshold),
 		worker.WithDNSLookupTimeout(cfg.Workers.DNSLookupTimeout)))
-	wm.Add("webhook_retry", cfg.Workers.WebhookRetryInterval, worker.WebhookRetryJob(webhookRepo, webhookDispatcher))
+	// Encrypts leftover plaintext signing secrets and retires previous
+	// secrets after their rotation overlap. Runs on the interval of the old
+	// webhook_retry job, whose setting name is kept.
+	wm.Add("webhook_maintenance", cfg.Workers.WebhookRetryInterval, worker.WebhookMaintenanceJob(webhookRepo))
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))

@@ -5,6 +5,27 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Webhook signing secrets are encrypted at rest.** They were stored in plaintext, unlike SSO client secrets and the SMTP and storage credentials. With `ENCRYPTION_KEY` set they are now sealed with the same AES-256-GCM key, and existing plaintext secrets are encrypted in place at startup and again by the `webhook_maintenance` worker, so a database dump no longer lets anyone forge deliveries. Without a key they stay in plaintext and the startup warning now names them; a secret that cannot be decrypted (key removed or changed) is never sent unsigned: its webhook is skipped and logged. Migration 000059 adds the columns; rolling it back switches off webhooks whose secret is encrypted, since the older release cannot read it.
+- **Accepting an invite checks that invite's allowed sign-in methods.** `allowed_auth` was only enforced when an account was created, so an account created through one organization's invite (or before any invite) could join another organization whose invite excluded the way it signs in. `POST /invites/{token}/accept` now answers 400 unless the account has one of the allowed methods (a password, or a linked identity for the named SSO provider).
+- **The SMTP server reads encrypted settings.** `smtpd` never created the encryptor, so storage credentials saved from Settings with `ENCRYPTION_KEY` set could not be read by the process that stores attachments. It now uses the key like the API (and refuses to start with an invalid one).
+
+### Fixed
+- **Members whose role lacks `org.members.view` get their own permissions.** `GET /orgs/{orgId}/members/me` required that permission, so a custom role without it was answered 403 and the web app silently fell back to the built-in member role's permissions, showing or hiding the wrong navigation. The endpoint now needs only membership and returns the role's permission keys with it. If it fails, the app keeps the permissions it already had (or none, so no management navigation) and retries with backoff, showing a notice, instead of guessing.
+- **A pending invite is never replaced silently.** The pending-invite check looked at the newest invite for the address across all organizations, so with a newer invite elsewhere a bulk invite deleted this organization's pending invite and recreated it without its team assignments and sign-in methods. Lookups are per organization; a single invite to an address with a pending invite answers 409 (resend or revoke it instead), a bulk invite lists the row as `already_invited` and keeps the invite as it is, and only expired invites are removed. The check is repeated under a per-address lock, and each bulk row has its own savepoint, so one failing row no longer fails every row after it. The users tab explains each skip reason.
+- **Invite-only SSO sign-up considers every pending invite for the address.** Only the newest was checked, so someone invited to two organizations could be refused although the other invite allowed their provider.
+- **The webhook failure count means one thing.** `failure_count` was reset by every successful delivery and periodically by the `webhook_retry` job, so it was neither a lifetime total nor the streak that disables a webhook, and a dead endpoint could look healthy. It is now the number of failed deliveries since the webhook was created; the streak that counts toward automatic disabling is `consecutive_failures`, reset by a successful delivery.
+
+### Added
+- **Webhook secret rotation:** `POST /orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret` (`team.webhooks.manage`) returns a new secret once. With `{"overlap": "24h"}` (up to `168h`) deliveries are signed with both the new and the old secret until the overlap ends, as `X-BurnerByte-Signature-V1: t=…,v1=<new>,v1=<old>`; receivers accept the request when any `v1` entry matches. The webhooks page has a Rotate action with a confirmation, the overlap choice and a one-time display, and its verification panel shows a receiver that handles the list.
+- **The webhooks page shows the failure streak against the threshold** ("3 of 20 consecutive failures") and warns as a webhook nears automatic disabling. Webhooks in the API carry `disable_after`, the threshold in force, alongside `consecutive_failures`.
+- **Contract tests for request and response bodies.** The bodies of the SSO provider, org and org settings, team, admin user, webhook, invite and own-membership endpoints are component schemas in `openapi.json`; a Go test checks them against the types the handlers use, and a web test validates the bodies the app builds against them. See CONTRIBUTING.md.
+
+### Changed
+- **The `webhook_retry` worker is now `webhook_maintenance`.** The old job only reset failure counts (it re-sent nothing); the new one encrypts any plaintext signing secrets and clears expired rotation secrets, still on `workers.webhook_retry_interval`.
+
 ## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
 
 ### Security

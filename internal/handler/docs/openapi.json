@@ -205,6 +205,7 @@
       },
       "Webhook": {
         "type": "object",
+        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret.",
         "properties": {
           "id": {
             "type": "string",
@@ -214,23 +215,91 @@
             "type": "string",
             "format": "uuid"
           },
+          "created_by": {
+            "type": "string",
+            "format": "uuid"
+          },
           "url": {
             "type": "string"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Signing secret (64 hex chars). Returned once, by create and rotate-secret; stored encrypted when encryption.key is set."
           },
           "events": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
             }
           },
-          "is_active": {
+          "active": {
             "type": "boolean"
+          },
+          "last_status": {
+            "type": "integer"
+          },
+          "last_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failure_count": {
+            "type": "integer",
+            "description": "Lifetime number of deliveries that failed after every retry. Never reset; not a health signal."
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "description": "Deliveries that failed after every retry since the last success. Reaching disable_after deactivates the webhook."
+          },
+          "disable_after": {
+            "type": "integer",
+            "description": "Consecutive-failure threshold that deactivates the webhook (defaults.webhook_disable_after); 0 means never."
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "disabled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "secret_rotated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_secret_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "While set, deliveries are also signed with the secret replaced by the last rotation (a second v1= entry in X-BurnerByte-Signature-V1)."
+          },
+          "secret_unavailable": {
+            "type": "boolean",
+            "description": "The stored secret cannot be decrypted (encryption key missing or changed); deliveries are skipped until the key is restored or the secret is rotated."
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
-        }
+        },
+        "required": [
+          "id",
+          "team_id",
+          "url",
+          "events",
+          "active",
+          "failure_count",
+          "consecutive_failures",
+          "disable_after",
+          "created_at",
+          "updated_at"
+        ]
       },
       "APIKey": {
         "type": "object",
@@ -452,6 +521,517 @@
             "description": "ID of the session to revoke"
           }
         }
+      },
+      "MyMembership": {
+        "type": "object",
+        "description": "The caller's own membership in an organization, with the permission keys of its org role.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission keys held by the org role, sorted."
+          }
+        },
+        "required": [
+          "id",
+          "user_id",
+          "org_id",
+          "role",
+          "created_at",
+          "permissions"
+        ]
+      },
+      "CreateWebhookInput": {
+        "type": "object",
+        "required": [
+          "url",
+          "events"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "https URL; private and internal addresses are refused"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateWebhookInput": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
+            }
+          },
+          "active": {
+            "type": "boolean",
+            "description": "true re-activates the webhook and clears consecutive_failures and disabled_reason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RotateWebhookSecretInput": {
+        "type": "object",
+        "properties": {
+          "overlap": {
+            "type": "string",
+            "description": "How long the old secret keeps signing deliveries next to the new one, as a Go duration (1m to 168h). Empty or \"0\" retires it at once.",
+            "example": "24h"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SSOProviderInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Immutable after creation."
+          },
+          "provider_type": {
+            "type": "string",
+            "enum": [
+              "google",
+              "github",
+              "azure",
+              "okta",
+              "oidc"
+            ]
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Required on create. On update, empty or the masked value keeps the stored secret."
+          },
+          "redirect_url": {
+            "type": "string",
+            "description": "https (http://localhost allowed for development)."
+          },
+          "issuer_url": {
+            "type": "string",
+            "description": "Required (https) for okta and oidc."
+          },
+          "tenant_id": {
+            "type": "string",
+            "description": "Required for azure."
+          },
+          "auto_provision": {
+            "type": "boolean"
+          },
+          "default_org_role": {
+            "type": "string",
+            "default": "member"
+          },
+          "default_team_role": {
+            "type": "string",
+            "default": "member"
+          },
+          "default_team_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
+          },
+          "allowed_domains": {
+            "type": "string"
+          },
+          "claim_mappings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "claim_name": {
+                  "type": "string"
+                },
+                "claim_value": {
+                  "type": "string"
+                },
+                "org_role": {
+                  "type": "string",
+                  "default": "member"
+                },
+                "team_id": {
+                  "type": "string",
+                  "description": "A team ID, or \"\" for none."
+                },
+                "team_role": {
+                  "type": "string",
+                  "description": "Defaults to member when team_id is set; ignored without a team."
+                }
+              },
+              "required": [
+                "claim_name"
+              ]
+            }
+          },
+          "custom_claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "description": "Body of POST /admin/sso/providers and PUT /admin/sso/providers/{providerId}."
+      },
+      "OrgSettingsUpdate": {
+        "type": "object",
+        "description": "A merge: only the fields present change. max_* quotas may only be changed by system admins.",
+        "properties": {
+          "attachments_enabled": {
+            "type": "boolean"
+          },
+          "enforce_sso": {
+            "type": "boolean"
+          },
+          "default_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration. \"\" or \"inherit\" clears the override."
+          },
+          "max_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
+          },
+          "renewal_policy": {
+            "type": "string",
+            "enum": [
+              "original",
+              "default",
+              "fixed"
+            ]
+          },
+          "renewal_ttl": {
+            "type": "string",
+            "description": "Required while renewal_policy is fixed. \"\" clears it."
+          },
+          "max_domains": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_teams": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_inboxes_per_domain": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_attachment_size_mb": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "UpdateOrgInput": {
+        "type": "object",
+        "description": "Only the fields present change. An empty logo_url removes the logo.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "logo_url": {
+            "type": "string"
+          }
+        }
+      },
+      "TeamSettingsUpdate": {
+        "type": "object",
+        "description": "An explicit null removes the override (inherit the org setting).",
+        "properties": {
+          "attachments_enabled": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "true",
+              "false",
+              "inherit",
+              null
+            ],
+            "description": "\"inherit\" or null removes the override."
+          },
+          "max_inbox_ttl": {
+            "type": "string",
+            "nullable": true,
+            "description": "Go duration. \"\", \"inherit\" or null removes the override."
+          },
+          "default_inbox_ttl": {
+            "type": "string",
+            "nullable": true,
+            "description": "Go duration. \"\", \"inherit\" or null removes the override."
+          },
+          "max_inboxes_per_domain": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "description": "null removes the override."
+          }
+        }
+      },
+      "UpdateTeamInput": {
+        "type": "object",
+        "description": "Only the fields present change.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/TeamSettingsUpdate"
+          }
+        }
+      },
+      "AdminUserUpdate": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "is_system_admin": {
+            "type": "boolean"
+          },
+          "email_verified": {
+            "type": "boolean"
+          },
+          "auth_method_lock": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "sso",
+              "password",
+              "any",
+              "none",
+              "",
+              null
+            ],
+            "description": "Omit to leave unchanged. null, \"\", \"none\" or \"any\" clear the lock; \"sso\" or \"password\" set it (the user must be able to sign in that way)."
+          },
+          "max_sessions": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Omit to leave unchanged; null clears the per-user override (platform default applies)."
+          },
+          "timezone": {
+            "type": "string",
+            "nullable": true,
+            "description": "IANA zone, e.g. Europe/Berlin. Omit to leave unchanged; null or \"\" clears it (platform default)."
+          },
+          "date_format": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "YYYY-MM-DD",
+              "MM/DD/YYYY",
+              "DD/MM/YYYY",
+              "",
+              null
+            ],
+            "description": "Omit to leave unchanged; null or \"\" clears it."
+          },
+          "time_format": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "24h",
+              "12h",
+              "",
+              null
+            ],
+            "description": "Omit to leave unchanged; null or \"\" clears it."
+          }
+        },
+        "description": "Only the fields present change; null clears an override back to the platform default."
+      },
+      "InviteTeamAssignment": {
+        "type": "object",
+        "required": [
+          "team_id",
+          "team_role"
+        ],
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "team_role": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string",
+            "readOnly": true,
+            "description": "Filled in on reads; ignored in requests."
+          }
+        }
+      },
+      "InviteMemberInput": {
+        "type": "object",
+        "required": [
+          "email",
+          "org_role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "org_role": {
+            "type": "string"
+          },
+          "allowed_auth": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sign-in methods the invitee may use: \"any\", \"password\" or \"sso:<provider>\". Checked when the account is created and again when the invite is accepted. Defaults to any."
+          },
+          "team_assignments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteTeamAssignment"
+            }
+          },
+          "team_id": {
+            "type": "string",
+            "format": "uuid",
+            "deprecated": true,
+            "description": "Use team_assignments."
+          },
+          "team_role": {
+            "type": "string",
+            "deprecated": true,
+            "description": "Use team_assignments."
+          }
+        }
+      },
+      "BulkInviteMemberInput": {
+        "type": "object",
+        "required": [
+          "emails",
+          "org_role"
+        ],
+        "properties": {
+          "emails": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "org_role": {
+            "type": "string"
+          },
+          "allowed_auth": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sign-in methods the invitee may use: \"any\", \"password\" or \"sso:<provider>\". Checked when the account is created and again when the invite is accepted. Defaults to any."
+          },
+          "team_assignments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InviteTeamAssignment"
+            }
+          }
+        }
+      },
+      "BulkInviteResult": {
+        "type": "object",
+        "required": [
+          "created",
+          "skipped",
+          "failed"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "email",
+                "reason"
+              ],
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "already_member, already_invited (a pending invite to this org exists and is kept unchanged, with its team assignments; resend or revoke it), or duplicate_in_request."
+                }
+              }
+            }
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "email",
+                "reason"
+              ],
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Why the row could not be invited (invalid address, undeliverable domain, or a server error)."
+                }
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {
@@ -569,7 +1149,7 @@
           "Audit"
         ],
         "summary": "List platform-level audit events (system admin)",
-        "description": "Audit events that have no owning organization \u2014 registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
+        "description": "Audit events that have no owning organization — registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -841,100 +1421,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Immutable after creation."
-                  },
-                  "provider_type": {
-                    "type": "string",
-                    "enum": [
-                      "google",
-                      "github",
-                      "azure",
-                      "okta",
-                      "oidc"
-                    ]
-                  },
-                  "client_id": {
-                    "type": "string"
-                  },
-                  "client_secret": {
-                    "type": "string",
-                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
-                  },
-                  "redirect_url": {
-                    "type": "string",
-                    "description": "https (http://localhost allowed for development)."
-                  },
-                  "issuer_url": {
-                    "type": "string",
-                    "description": "Required (https) for okta and oidc."
-                  },
-                  "tenant_id": {
-                    "type": "string",
-                    "description": "Required for azure."
-                  },
-                  "auto_provision": {
-                    "type": "boolean"
-                  },
-                  "default_org_role": {
-                    "type": "string",
-                    "default": "member"
-                  },
-                  "default_team_role": {
-                    "type": "string",
-                    "default": "member"
-                  },
-                  "default_team_id": {
-                    "type": "string",
-                    "format": "uuid",
-                    "nullable": true,
-                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
-                  },
-                  "allowed_domains": {
-                    "type": "string"
-                  },
-                  "claim_mappings": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "claim_name": {
-                          "type": "string"
-                        },
-                        "claim_value": {
-                          "type": "string"
-                        },
-                        "org_role": {
-                          "type": "string",
-                          "default": "member"
-                        },
-                        "team_id": {
-                          "type": "string",
-                          "description": "A team ID, or \"\" for none."
-                        },
-                        "team_role": {
-                          "type": "string",
-                          "description": "Defaults to member when team_id is set; ignored without a team."
-                        }
-                      },
-                      "required": [
-                        "claim_name"
-                      ]
-                    }
-                  },
-                  "custom_claims": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "enabled": {
-                    "type": "boolean"
-                  }
-                }
+                "$ref": "#/components/schemas/SSOProviderInput"
               }
             }
           }
@@ -1021,100 +1508,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "description": "Immutable after creation."
-                  },
-                  "provider_type": {
-                    "type": "string",
-                    "enum": [
-                      "google",
-                      "github",
-                      "azure",
-                      "okta",
-                      "oidc"
-                    ]
-                  },
-                  "client_id": {
-                    "type": "string"
-                  },
-                  "client_secret": {
-                    "type": "string",
-                    "description": "Required on create. On update, empty or the masked value keeps the stored secret."
-                  },
-                  "redirect_url": {
-                    "type": "string",
-                    "description": "https (http://localhost allowed for development)."
-                  },
-                  "issuer_url": {
-                    "type": "string",
-                    "description": "Required (https) for okta and oidc."
-                  },
-                  "tenant_id": {
-                    "type": "string",
-                    "description": "Required for azure."
-                  },
-                  "auto_provision": {
-                    "type": "boolean"
-                  },
-                  "default_org_role": {
-                    "type": "string",
-                    "default": "member"
-                  },
-                  "default_team_role": {
-                    "type": "string",
-                    "default": "member"
-                  },
-                  "default_team_id": {
-                    "type": "string",
-                    "format": "uuid",
-                    "nullable": true,
-                    "description": "Team for auto-provisioned users. null or \"\" means none. The team must exist and not be archived."
-                  },
-                  "allowed_domains": {
-                    "type": "string"
-                  },
-                  "claim_mappings": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "claim_name": {
-                          "type": "string"
-                        },
-                        "claim_value": {
-                          "type": "string"
-                        },
-                        "org_role": {
-                          "type": "string",
-                          "default": "member"
-                        },
-                        "team_id": {
-                          "type": "string",
-                          "description": "A team ID, or \"\" for none."
-                        },
-                        "team_role": {
-                          "type": "string",
-                          "description": "Defaults to member when team_id is set; ignored without a team."
-                        }
-                      },
-                      "required": [
-                        "claim_name"
-                      ]
-                    }
-                  },
-                  "custom_claims": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "enabled": {
-                    "type": "boolean"
-                  }
-                }
+                "$ref": "#/components/schemas/SSOProviderInput"
               }
             }
           }
@@ -1332,66 +1726,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "display_name": {
-                    "type": "string"
-                  },
-                  "is_system_admin": {
-                    "type": "boolean"
-                  },
-                  "email_verified": {
-                    "type": "boolean"
-                  },
-                  "auth_method_lock": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "sso",
-                      "password",
-                      "any",
-                      "none",
-                      "",
-                      null
-                    ],
-                    "description": "Omit to leave unchanged. null, \"\", \"none\" or \"any\" clear the lock; \"sso\" or \"password\" set it (the user must be able to sign in that way)."
-                  },
-                  "max_sessions": {
-                    "type": "integer",
-                    "nullable": true,
-                    "minimum": 1,
-                    "maximum": 100,
-                    "description": "Omit to leave unchanged; null clears the per-user override (platform default applies)."
-                  },
-                  "timezone": {
-                    "type": "string",
-                    "nullable": true,
-                    "description": "IANA zone, e.g. Europe/Berlin. Omit to leave unchanged; null or \"\" clears it (platform default)."
-                  },
-                  "date_format": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "YYYY-MM-DD",
-                      "MM/DD/YYYY",
-                      "DD/MM/YYYY",
-                      "",
-                      null
-                    ],
-                    "description": "Omit to leave unchanged; null or \"\" clears it."
-                  },
-                  "time_format": {
-                    "type": "string",
-                    "nullable": true,
-                    "enum": [
-                      "24h",
-                      "12h",
-                      "",
-                      null
-                    ],
-                    "description": "Omit to leave unchanged; null or \"\" clears it."
-                  }
-                }
+                "$ref": "#/components/schemas/AdminUserUpdate"
               }
             }
           }
@@ -1531,7 +1866,7 @@
             "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
-            "description": "Session limit reached \u2014 returns pending token and active sessions list",
+            "description": "Session limit reached — returns pending token and active sessions list",
             "content": {
               "application/json": {
                 "schema": {
@@ -1638,7 +1973,7 @@
             "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
-            "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
+            "description": "Session limit still exceeded (race condition) — returns new pending token and updated sessions",
             "content": {
               "application/json": {
                 "schema": {
@@ -2215,7 +2550,7 @@
             "description": "SSO provider not configured"
           }
         },
-        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 — linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -2602,6 +2937,9 @@
         "responses": {
           "200": {
             "description": "Invite accepted"
+          },
+          "400": {
+            "description": "The invite cannot be accepted: expired, sent to another address, or its allowed_auth names sign-in methods the account does not have (link the SSO provider or set a password, then accept again)."
           }
         }
       }
@@ -2846,6 +3184,16 @@
         "responses": {
           "200": {
             "description": "Org updated"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrgInput"
+              }
+            }
           }
         }
       },
@@ -3315,13 +3663,33 @@
         ],
         "responses": {
           "201": {
-            "description": "Invite sent"
+            "description": "Invite sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invite"
+                }
+              }
+            }
           },
           "403": {
             "description": "Forbidden"
+          },
+          "409": {
+            "description": "The address is already a member, or already has a pending invite to this organization. A pending invite is never replaced: resend or revoke it."
           }
         },
-        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check."
+        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InviteMemberInput"
+              }
+            }
+          }
+        }
       },
       "get": {
         "tags": [
@@ -3373,7 +3741,14 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "Every non-blank address appears once: counted in created, or listed in skipped or failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkInviteResult"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found"
@@ -3382,7 +3757,17 @@
             "description": "Forbidden"
           }
         },
-        "description": "Same checks as a single invite; the shared team_assignments are checked once against the inviter's grant rights."
+        "description": "Same checks as a single invite; the shared team_assignments are checked once against the inviter's grant rights.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkInviteMemberInput"
+              }
+            }
+          }
+        }
       }
     },
     "/orgs/{orgId}/invites/{inviteId}": {
@@ -3495,7 +3880,7 @@
           "Members"
         ],
         "summary": "Get own membership",
-        "description": "Returns the authenticated caller's own membership (role) in the organization, so the caller's role can be resolved without listing every member.",
+        "description": "Returns the authenticated caller's own membership in the organization: the org role and the permission keys it holds. Any member may read their own membership; no further permission is needed (`org.members.view` only guards listing other members). API keys are refused.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -3503,10 +3888,20 @@
         ],
         "responses": {
           "200": {
-            "description": "The caller's membership"
+            "description": "The caller's membership",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyMembership"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member of this organization, or called with an API key"
           },
           "404": {
-            "description": "Not a member of this organization"
+            "description": "A system admin who is not a member of this organization"
           }
         }
       }
@@ -3723,52 +4118,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "description": "A merge: only the fields present change.",
-                "properties": {
-                  "attachments_enabled": {
-                    "type": "boolean"
-                  },
-                  "enforce_sso": {
-                    "type": "boolean"
-                  },
-                  "default_inbox_ttl": {
-                    "type": "string",
-                    "description": "Go duration. \"\" or \"inherit\" clears the override."
-                  },
-                  "max_inbox_ttl": {
-                    "type": "string",
-                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
-                  },
-                  "renewal_policy": {
-                    "type": "string",
-                    "enum": [
-                      "original",
-                      "default",
-                      "fixed"
-                    ]
-                  },
-                  "renewal_ttl": {
-                    "type": "string",
-                    "description": "Required while renewal_policy is fixed. \"\" clears it."
-                  },
-                  "max_domains": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_teams": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_inboxes_per_domain": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_attachment_size_mb": {
-                    "type": "integer",
-                    "minimum": 1
-                  }
-                }
+                "$ref": "#/components/schemas/OrgSettingsUpdate"
               }
             }
           }
@@ -3798,52 +4148,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "description": "A merge: only the fields present change.",
-                "properties": {
-                  "attachments_enabled": {
-                    "type": "boolean"
-                  },
-                  "enforce_sso": {
-                    "type": "boolean"
-                  },
-                  "default_inbox_ttl": {
-                    "type": "string",
-                    "description": "Go duration. \"\" or \"inherit\" clears the override."
-                  },
-                  "max_inbox_ttl": {
-                    "type": "string",
-                    "description": "Go duration, at most the platform maximum (system admins excepted). \"\" or \"inherit\" clears it."
-                  },
-                  "renewal_policy": {
-                    "type": "string",
-                    "enum": [
-                      "original",
-                      "default",
-                      "fixed"
-                    ]
-                  },
-                  "renewal_ttl": {
-                    "type": "string",
-                    "description": "Required while renewal_policy is fixed. \"\" clears it."
-                  },
-                  "max_domains": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_teams": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_inboxes_per_domain": {
-                    "type": "integer",
-                    "minimum": 1
-                  },
-                  "max_attachment_size_mb": {
-                    "type": "integer",
-                    "minimum": 1
-                  }
-                }
+                "$ref": "#/components/schemas/OrgSettingsUpdate"
               }
             }
           }
@@ -3932,7 +4237,17 @@
             "description": "Team updated"
           }
         },
-        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain."
+        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTeamInput"
+              }
+            }
+          }
+        }
       },
       "delete": {
         "tags": [
@@ -4739,7 +5054,24 @@
         ],
         "responses": {
           "201": {
-            "description": "Webhook created"
+            "description": "Webhook created; the response carries the signing secret, shown this once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookInput"
+              }
+            }
           }
         }
       },
@@ -4764,7 +5096,29 @@
         ],
         "responses": {
           "200": {
-            "description": "Webhook list"
+            "description": "Webhook list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Webhook"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -4788,7 +5142,24 @@
         ],
         "responses": {
           "200": {
-            "description": "Webhook updated"
+            "description": "Webhook updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookInput"
+              }
+            }
           }
         }
       },
@@ -4811,6 +5182,57 @@
         "responses": {
           "200": {
             "description": "Webhook deleted"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Rotate the signing secret",
+        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "$ref": "#/components/parameters/teamId"
+          },
+          {
+            "$ref": "#/components/parameters/webhookId"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateWebhookSecretInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The webhook with its new secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid overlap, or an overlap requested while the current secret cannot be decrypted"
+          },
+          "403": {
+            "description": "Missing team.webhooks.manage"
+          },
+          "404": {
+            "description": "Webhook not found in this team"
           }
         }
       }

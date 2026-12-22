@@ -176,6 +176,21 @@ formality.
   document against the route registrations and fails on a missing or phantom
   operation. Bump `info.version` in the release commit; a test checks it against
   the newest `CHANGELOG.md` heading.
+- **Request and response bodies** — a body whose shape matters to a client
+  belongs in `components.schemas` of `openapi.json`, referenced from the
+  operation, not inlined. Two contract tests keep the schemas honest:
+  `TestOpenAPISchemasMatchGoTypes` (`internal/handler/openapi_contract_test.go`)
+  checks each schema listed in `schemaContracts` against the Go type the
+  handler decodes or encodes, so every documented property must be a JSON
+  field of that type with a compatible JSON type (`nullable` needs a pointer
+  or `json.RawMessage`), and every JSON field must be documented unless listed
+  in `notInSchema`; `web/src/lib/openapi-contract.test.ts` validates the
+  bodies the web app's request builders produce against the same schemas,
+  treating an undocumented property as an error because the server's decoder
+  would drop it silently. When you add or change a body, add its schema and
+  Go type to `schemaContracts`, keep `web/src/types` in step, build the web
+  body in a pure function under `web/src/lib/`, and add a case for it to the
+  web contract test.
 - **Migrations** — created with `make migrate-create`; always write a matching
   `.down.sql`, and verify with `make migrate-test`. A new permission also needs
   its `role_permissions` grants, or the scope it gates becomes unreachable.

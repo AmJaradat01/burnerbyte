@@ -9,6 +9,10 @@ import { useOrgStore } from "@/stores/org-store";
 import { usePermissions } from "@/hooks/use-permissions";
 import { pickTeam, teamsWith } from "@/lib/permissions";
 import { clampPage } from "@/lib/pagination";
+import {
+  webhookHealth, failureStreakLabel, disableWarning, rotationOverlapActive,
+  rotateSecretBody, createWebhookBody, updateWebhookBody, ROTATION_OVERLAP_HOURS,
+} from "@/lib/webhook-health";
 import { TeamSwitcher } from "@/components/layout/team-switcher";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -27,11 +31,20 @@ import { NoTeamState } from "@/components/no-team-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
   AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, Code2, Copy, Inbox, Link2, Mail, Pencil,
+  Clock, Code2, Copy, Inbox, KeyRound, Link2, Mail, Pencil,
   Plus, Power, ShieldCheck, Trash2, Webhook as WebhookIcon, XCircle,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Webhook, PaginatedResponse } from "@/types";
+
+/** Icon tint for a webhook row: red while failing, muted when off. */
+function rowTint(w: Webhook): { bg: string; fg: string } {
+  if (!w.active) return { bg: "bg-muted", fg: "text-muted-foreground" };
+  const state = webhookHealth(w).state;
+  return state === "failing" || state === "secret-unavailable"
+    ? { bg: "bg-destructive/10", fg: "text-destructive" }
+    : { bg: "bg-primary/10", fg: "text-primary" };
+}
 
 interface DeliveryLog {
   id: string;
@@ -140,7 +153,7 @@ export default function WebhooksPage() {
 
   const total = data?.total ?? data?.data?.length ?? 0;
   const activeCount = (data?.data ?? []).filter((w) => w.active).length;
-  const failingCount = (data?.data ?? []).filter((w) => w.active && w.failure_count > 0).length;
+  const failingCount = (data?.data ?? []).filter((w) => w.active && webhookHealth(w).streak > 0).length;
   const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason).length;
 
   return (
@@ -234,29 +247,90 @@ export default function WebhooksPage() {
 /* ── Status badge ── */
 
 function WebhookStatusBadge({ webhook: w }: { webhook: Webhook }) {
-  if (!w.active && w.disabled_reason) {
+  const h = webhookHealth(w);
+  switch (h.state) {
+    case "auto-disabled":
+      return (
+        <Badge variant="destructive" className="gap-1 text-[10px]" title={w.disabled_reason}>
+          <Power className="h-2.5 w-2.5" /> Auto-disabled
+        </Badge>
+      );
+    case "disabled":
+      return <Badge variant="secondary" className="text-[10px]">Disabled</Badge>;
+    case "secret-unavailable":
+      return (
+        <Badge variant="destructive" className="gap-1 text-[10px]" title="The signing secret cannot be decrypted; deliveries are skipped. Restore the encryption key or rotate the secret.">
+          <KeyRound className="h-2.5 w-2.5" /> Secret unreadable
+        </Badge>
+      );
+    case "failing":
+      return (
+        <Badge variant="destructive" className="gap-1 text-[10px] tabular-nums" title={disableWarning(h) ?? undefined}>
+          <AlertTriangle className="h-2.5 w-2.5" /> Failing · {h.threshold > 0 ? `${h.streak}/${h.threshold}` : h.streak}
+        </Badge>
+      );
+    case "healthy":
+      return (
+        <Badge variant="success" className="gap-1 text-[10px]">
+          <CheckCircle2 className="h-2.5 w-2.5" /> Healthy
+        </Badge>
+      );
+    default:
+      return <Badge variant="outline" className="text-[10px]">No deliveries</Badge>;
+  }
+}
+
+/** Failure streak toward auto-disable, with a warning near the limit. */
+function FailureStreakNotice({ webhook: w }: { webhook: Webhook }) {
+  const h = webhookHealth(w);
+  if (h.state !== "failing") return null;
+  const warning = disableWarning(h);
+  return (
+    <div
+      className={cn(
+        "rounded-lg border p-3 text-sm flex items-start gap-2",
+        warning ? "border-destructive/20 bg-destructive/5" : "border-warning/20 bg-warning/5",
+      )}
+      role="status"
+    >
+      <AlertTriangle className={cn("h-4 w-4 mt-0.5 shrink-0", warning ? "text-destructive" : "text-warning")} aria-hidden="true" />
+      <div className="space-y-0.5">
+        <p className="font-medium tabular-nums">{failureStreakLabel(h)}</p>
+        <p className="text-xs text-muted-foreground">
+          {warning ?? (h.threshold > 0
+            ? `The webhook is disabled automatically after ${h.threshold} consecutive failed deliveries. A successful delivery resets the count.`
+            : "A successful delivery resets the count.")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Secret problems and an open rotation overlap. */
+function SecretNotice({ webhook: w }: { webhook: Webhook }) {
+  if (w.secret_unavailable) {
     return (
-      <Badge variant="destructive" className="gap-1 text-[10px]" title={w.disabled_reason}>
-        <Power className="h-2.5 w-2.5" /> Auto-disabled
-      </Badge>
+      <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-sm flex items-start gap-2" role="status">
+        <KeyRound className="h-4 w-4 mt-0.5 shrink-0 text-destructive" aria-hidden="true" />
+        <p className="text-xs text-muted-foreground">
+          <span className="font-medium text-destructive">The signing secret cannot be decrypted.</span>{" "}
+          Deliveries are skipped until the server&apos;s encryption key is restored or the secret is rotated.
+        </p>
+      </div>
     );
   }
-  if (!w.active) return <Badge variant="secondary" className="text-[10px]">Disabled</Badge>;
-  if (w.failure_count > 0) {
+  if (rotationOverlapActive(w)) {
     return (
-      <Badge variant="destructive" className="gap-1 text-[10px]">
-        <AlertTriangle className="h-2.5 w-2.5" /> Failing
-      </Badge>
+      <div className="rounded-lg border p-3 text-xs text-muted-foreground flex items-start gap-2" role="status">
+        <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          Secret rotated{w.secret_rotated_at ? ` ${timeAgo(w.secret_rotated_at)}` : ""}. Deliveries are signed with both the new and the previous secret until{" "}
+          {new Date(w.previous_secret_expires_at!).toLocaleString()}.
+        </span>
+      </div>
     );
   }
-  if (w.last_status && w.last_status >= 200 && w.last_status < 300) {
-    return (
-      <Badge variant="success" className="gap-1 text-[10px]">
-        <CheckCircle2 className="h-2.5 w-2.5" /> Healthy
-      </Badge>
-    );
-  }
-  return <Badge variant="outline" className="text-[10px]">No deliveries</Badge>;
+  return null;
 }
 
 /* ── Active toggle ── */
@@ -283,7 +357,7 @@ function ReEnableButton({ webhook: w, onConfirm, compact = false }: { webhook: W
         </Button>
       }
       title="Re-enable webhook?"
-      description={`${w.url} was disabled automatically after repeated failed deliveries. Re-enabling resets its failure count and starts delivering events again; make sure the endpoint is fixed first.`}
+      description={`${w.url} was disabled automatically after repeated failed deliveries. Re-enabling resets its consecutive-failure count and starts delivering events again; make sure the endpoint is fixed first.`}
       onConfirm={onConfirm}
       variant="default"
     />
@@ -301,8 +375,8 @@ function AutoDisabledNotice({ webhook: w, canManage, onReEnable }: { webhook: We
           Disabled automatically{w.disabled_at ? ` ${timeAgo(w.disabled_at)}` : ""}
         </p>
         <p className="text-xs text-muted-foreground break-words">{w.disabled_reason}</p>
-        {typeof w.consecutive_failures === "number" && w.consecutive_failures > 0 && (
-          <p className="text-xs text-muted-foreground tabular-nums">{w.consecutive_failures} consecutive failed deliveries</p>
+        {w.consecutive_failures > 0 && (
+          <p className="text-xs text-muted-foreground tabular-nums">{failureStreakLabel(webhookHealth(w))}</p>
         )}
       </div>
       {canManage && <ReEnableButton webhook={w} onConfirm={onReEnable} />}
@@ -315,10 +389,13 @@ function AutoDisabledNotice({ webhook: w, canManage, onReEnable }: { webhook: We
 const VERIFY_SNIPPET = `import hmac, hashlib, time
 
 def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> bool:
-    if abs(time.time() - int(ts)) > tolerance or not header.startswith("v1="):
+    if abs(time.time() - int(ts)) > tolerance:
         return False
     want = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(want, header[3:])`;
+    # During a secret rotation the header lists one v1= entry per secret:
+    # "v1=<new>,v1=<old>". Accept the request if any entry matches.
+    sigs = [e.strip()[3:] for e in header.split(",") if e.strip().startswith("v1=")]
+    return any(hmac.compare_digest(want, s) for s in sigs)`;
 
 function SignatureHelp() {
   const [open, setOpen] = useState(false);
@@ -343,8 +420,8 @@ function SignatureHelp() {
               ["X-BurnerByte-Event", "Event name, e.g. email.received"],
               ["X-BurnerByte-Delivery-ID", "Same on every retry of one delivery; use it to de-duplicate"],
               ["X-BurnerByte-Timestamp", "Unix seconds at which this attempt was signed"],
-              ["X-BurnerByte-Signature-V1", "v1= followed by hex HMAC-SHA256 of timestamp + \".\" + raw body, keyed with the webhook secret"],
-              ["X-BurnerByte-Signature", "Legacy: HMAC of the body only. It does not cover the timestamp, so it cannot stop replays; migrate to V1"],
+              ["X-BurnerByte-Signature-V1", "v1= followed by hex HMAC-SHA256 of timestamp + \".\" + raw body, keyed with the webhook secret. During a rotation overlap: a comma-separated list, v1=<new>,v1=<old>"],
+              ["X-BurnerByte-Signature", "Legacy: HMAC of the body only, with the current secret. It does not cover the timestamp, so it cannot stop replays; migrate to V1"],
             ].map(([h, d]) => (
               <div key={h} className="flex flex-col sm:flex-row sm:gap-3">
                 <dt className="font-mono shrink-0 sm:w-56">{h}</dt>
@@ -356,7 +433,11 @@ function SignatureHelp() {
             To verify, recompute <span className="font-mono">HMAC-SHA256(secret, timestamp + &quot;.&quot; + raw_body)</span>, compare it in constant time with the hex after <span className="font-mono">v1=</span>, and reject requests whose timestamp is more than a few minutes from your clock. Use the raw request bytes, not re-serialised JSON.
           </p>
           <pre className="rounded-md bg-muted p-3 text-[11px] font-mono overflow-x-auto">{VERIFY_SNIPPET}</pre>
-          <p className="text-xs text-muted-foreground">Any 2xx counts as success; redirects are not followed. After repeated failed deliveries a webhook is disabled automatically and the reason is shown here.</p>
+          <p className="text-muted-foreground">
+            <span className="font-medium text-foreground">Rotating the secret without dropping events.</span>{" "}
+            Rotate with an overlap window: until it ends, the V1 header carries one <span className="font-mono">v1=</span> entry signed with the new secret and one with the old, so a receiver that accepts any matching entry verifies with either. Deploy the new secret to your receiver during the window; the old one stops signing when it ends. A receiver that compares the whole header with a single signature rejects deliveries during the overlap; for such a receiver, rotate without an overlap and update it straight away.
+          </p>
+          <p className="text-xs text-muted-foreground">Any 2xx counts as success; redirects are not followed. Each webhook shows its consecutive failed deliveries against the auto-disable limit and warns before it is reached; when a webhook is disabled automatically the reason is shown here.</p>
         </div>
       )}
     </div>
@@ -392,11 +473,11 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
           <div className="flex items-center gap-2 min-w-0">
             <span className={cn(
               "h-7 w-7 rounded-md flex items-center justify-center shrink-0",
-              w.active ? (w.failure_count > 0 ? "bg-destructive/10" : "bg-primary/10") : "bg-muted",
+              rowTint(w).bg,
             )}>
               <Link2 className={cn(
                 "h-3.5 w-3.5",
-                w.active ? (w.failure_count > 0 ? "text-destructive" : "text-primary") : "text-muted-foreground",
+                rowTint(w).fg,
               )} />
             </span>
             <span className="font-mono text-sm truncate">{w.url}</span>
@@ -448,6 +529,7 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
             >
               {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
+            {canManage && <RotateSecretDialog orgId={orgId} teamId={teamId} webhook={w} />}
             {canManage && <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />}
             {canManage && (
               <ConfirmDialog
@@ -466,6 +548,8 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
           <TableCell colSpan={5} className="p-0 border-t-0">
             <div className="px-4 py-3 bg-muted/20 animate-in fade-in slide-in-from-top-1 duration-150 space-y-3">
               <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
+              <FailureStreakNotice webhook={w} />
+              <SecretNotice webhook={w} />
               {/* Stats summary */}
               {stats && stats.total_deliveries > 0 && (
                 <div className="flex items-center gap-4 text-xs text-muted-foreground pb-2 border-b">
@@ -500,11 +584,11 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
         <div className="flex items-center gap-2 min-w-0">
           <span className={cn(
             "h-7 w-7 rounded-md flex items-center justify-center shrink-0",
-            w.active ? (w.failure_count > 0 ? "bg-destructive/10" : "bg-primary/10") : "bg-muted",
+            rowTint(w).bg,
           )}>
             <Link2 className={cn(
               "h-3.5 w-3.5",
-              w.active ? (w.failure_count > 0 ? "text-destructive" : "text-primary") : "text-muted-foreground",
+              rowTint(w).fg,
             )} />
           </span>
           <span className="font-mono text-sm truncate">{w.url}</span>
@@ -528,6 +612,8 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
 
       {/* Actions */}
       <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
+      <FailureStreakNotice webhook={w} />
+      <SecretNotice webhook={w} />
 
       <div className="flex items-center gap-1.5 pt-1 border-t">
         {canManage && <ActiveToggle webhook={w} onToggleActive={onToggleActive} />}
@@ -541,6 +627,7 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
         </button>
         {canManage && (
           <div className="ml-auto flex items-center gap-1">
+            <RotateSecretDialog orgId={orgId} teamId={teamId} webhook={w} />
             <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />
             <ConfirmDialog
               trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
@@ -764,9 +851,9 @@ function CreateWebhookDialog({ orgId, teamId }: { orgId: string; teamId: string 
     if (!canSubmit) return;
     setCreating(true);
     try {
-      const res = await api.post<{ secret: string }>(`/orgs/${orgId}/teams/${teamId}/webhooks`, { url, events });
+      const res = await api.post<Webhook>(`/orgs/${orgId}/teams/${teamId}/webhooks`, createWebhookBody(url, events));
       qc.invalidateQueries({ queryKey: ["webhooks"] });
-      setSecret(res.secret);
+      setSecret(res.secret ?? null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed");
     } finally {
@@ -832,7 +919,7 @@ function EditWebhookDialog({ orgId, teamId, webhook }: { orgId: string; teamId: 
     if (!canSubmit) return;
     setSaving(true);
     try {
-      await api.patch(`/orgs/${orgId}/teams/${teamId}/webhooks/${webhook.id}`, { url, events });
+      await api.patch(`/orgs/${orgId}/teams/${teamId}/webhooks/${webhook.id}`, updateWebhookBody(webhook, url, events));
       qc.invalidateQueries({ queryKey: ["webhooks"] });
       toast.success("Webhook updated");
       setOpen(false);
@@ -855,24 +942,7 @@ function EditWebhookDialog({ orgId, teamId, webhook }: { orgId: string; teamId: 
         </DialogHeader>
         <div className="space-y-5">
           {/* Status banner */}
-          <div className={cn(
-            "flex items-center gap-2 rounded-lg px-3 py-2 text-sm",
-            !webhook.active ? "bg-muted text-muted-foreground" :
-            webhook.failure_count > 0 ? "bg-destructive/10 text-destructive" :
-            webhook.last_status && webhook.last_status >= 200 && webhook.last_status < 300 ? "bg-success/10 text-success" :
-            "bg-muted text-muted-foreground",
-          )}>
-            {!webhook.active ? <XCircle className="h-4 w-4" /> :
-             webhook.failure_count > 0 ? <AlertTriangle className="h-4 w-4" /> :
-             webhook.last_status && webhook.last_status >= 200 && webhook.last_status < 300 ? <CheckCircle2 className="h-4 w-4" /> :
-             <Link2 className="h-4 w-4" />}
-            <span className="font-medium">
-              {!webhook.active ? (webhook.disabled_reason ? `Auto-disabled: ${webhook.disabled_reason}` : "Disabled") :
-               webhook.failure_count > 0 ? `Failing (${webhook.failure_count} consecutive)` :
-               webhook.last_status && webhook.last_status >= 200 && webhook.last_status < 300 ? "Healthy" :
-               "No deliveries yet"}
-            </span>
-          </div>
+          <EditStatusBanner webhook={webhook} />
 
           <UrlInput url={url} onChange={setUrl} />
           <EventSelector events={events} onToggle={toggleEvent} />
@@ -881,6 +951,156 @@ function EditWebhookDialog({ orgId, teamId, webhook }: { orgId: string; teamId: 
             {saving ? "Saving…" : "Save Changes"}
           </Button>
         </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditStatusBanner({ webhook }: { webhook: Webhook }) {
+  const h = webhookHealth(webhook);
+  const tone =
+    h.state === "disabled" ? "bg-muted text-muted-foreground" :
+    h.state === "healthy" ? "bg-success/10 text-success" :
+    h.state === "idle" ? "bg-muted text-muted-foreground" :
+    "bg-destructive/10 text-destructive";
+  const Icon =
+    h.state === "disabled" || h.state === "auto-disabled" ? XCircle :
+    h.state === "healthy" ? CheckCircle2 :
+    h.state === "idle" ? Link2 :
+    h.state === "secret-unavailable" ? KeyRound : AlertTriangle;
+  const label =
+    h.state === "auto-disabled" ? `Auto-disabled: ${webhook.disabled_reason}` :
+    h.state === "disabled" ? "Disabled" :
+    h.state === "secret-unavailable" ? "Signing secret cannot be decrypted; deliveries are skipped" :
+    h.state === "failing" ? `Failing: ${failureStreakLabel(h)}` :
+    h.state === "healthy" ? "Healthy" : "No deliveries yet";
+  return (
+    <div className={cn("flex items-center gap-2 rounded-lg px-3 py-2 text-sm", tone)}>
+      <Icon className="h-4 w-4 shrink-0" />
+      <span className="font-medium">{label}</span>
+    </div>
+  );
+}
+
+/* ── Rotate secret dialog ── */
+
+function overlapLabel(hours: number): string {
+  if (hours === 0) return "No overlap";
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`;
+  const days = hours / 24;
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+function RotateSecretDialog({ orgId, teamId, webhook }: { orgId: string; teamId: string; webhook: Webhook }) {
+  const [open, setOpen] = useState(false);
+  const [overlapHours, setOverlapHours] = useState<number>(24);
+  const [confirming, setConfirming] = useState(false);
+  const [rotating, setRotating] = useState(false);
+  const [result, setResult] = useState<Webhook | null>(null);
+  const qc = useQueryClient();
+  // An unreadable secret cannot sign the overlap, and the server refuses one.
+  const allowOverlap = !webhook.secret_unavailable;
+  const hours = allowOverlap ? overlapHours : 0;
+
+  const close = () => { setOpen(false); setConfirming(false); setResult(null); setOverlapHours(24); };
+
+  const rotate = async () => {
+    setRotating(true);
+    try {
+      const res = await api.post<Webhook>(
+        `/orgs/${orgId}/teams/${teamId}/webhooks/${webhook.id}/rotate-secret`,
+        rotateSecretBody(hours),
+      );
+      qc.invalidateQueries({ queryKey: ["webhooks"] });
+      setResult(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to rotate the secret");
+    } finally {
+      setRotating(false);
+      setConfirming(false);
+    }
+  };
+
+  const copy = () => {
+    if (result?.secret) { copyToClipboard(result.secret); toast.success("Secret copied"); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) close(); else setOpen(true); }}>
+      <DialogTrigger asChild>
+        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" aria-label="Rotate signing secret" title="Rotate signing secret">
+          <KeyRound className="h-3.5 w-3.5" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{result ? "New signing secret" : "Rotate signing secret"}</DialogTitle>
+          {!result && (
+            <DialogDescription>
+              Generates a new secret for <span className="font-mono break-all">{webhook.url}</span>. The new secret is shown once.
+            </DialogDescription>
+          )}
+        </DialogHeader>
+        {result?.secret ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-warning/20 bg-warning/5 p-3 text-sm text-warning flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>Copy this signing secret now. It won&apos;t be shown again.</span>
+            </div>
+            <button onClick={copy} className="w-full rounded-md bg-muted border p-3 text-left font-mono text-sm break-all hover:bg-muted/80 transition-colors duration-150 group">
+              {result.secret}
+              <Copy className="inline-block ml-2 h-3.5 w-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity duration-150" />
+            </button>
+            <p className="text-xs text-muted-foreground">
+              {result.previous_secret_expires_at
+                ? `Until ${new Date(result.previous_secret_expires_at).toLocaleString()}, deliveries carry a v1= signature for each secret. Update your receiver before then.`
+                : "The previous secret no longer signs deliveries. Update your receiver now."}
+            </p>
+            <Button onClick={close} className="w-full">Done</Button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <fieldset className="space-y-2" disabled={!allowOverlap}>
+              <legend className="text-sm font-medium">Keep the old secret signing for</legend>
+              <div className="flex flex-wrap gap-2">
+                {ROTATION_OVERLAP_HOURS.map((h) => (
+                  <Button
+                    key={h}
+                    type="button"
+                    size="sm"
+                    variant={hours === h ? "default" : "outline"}
+                    aria-pressed={hours === h}
+                    onClick={() => setOverlapHours(h)}
+                  >
+                    {overlapLabel(h)}
+                  </Button>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {!allowOverlap
+                  ? "The current secret cannot be decrypted, so it cannot sign during an overlap."
+                  : hours > 0
+                    ? "During the overlap every delivery carries two v1= signatures, one per secret. Your receiver must accept a request when any entry matches."
+                    : "The old secret stops signing immediately; deliveries fail verification until your receiver has the new one."}
+              </p>
+            </fieldset>
+            {confirming ? (
+              <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 space-y-3">
+                <p className="text-sm">
+                  Rotate the secret{hours > 0 ? ` with a ${overlapLabel(hours).toLowerCase()} overlap` : " with no overlap"}? This cannot be undone.
+                </p>
+                <div className="flex gap-2">
+                  <Button variant="outline" className="flex-1" onClick={() => setConfirming(false)} disabled={rotating}>Cancel</Button>
+                  <Button variant="destructive" className="flex-1" onClick={rotate} disabled={rotating}>
+                    {rotating ? "Rotating…" : "Rotate secret"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button className="w-full" onClick={() => setConfirming(true)}>Continue</Button>
+            )}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

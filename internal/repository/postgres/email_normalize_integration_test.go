@@ -60,7 +60,10 @@ func TestIntegration_PendingInviteLookupIgnoresCase(t *testing.T) {
 		uuid.New(), orgID, "Invitee-"+tag+"@Corp.com", "hash-"+tag); err != nil {
 		t.Fatalf("seed invite: %v", err)
 	}
-	if _, err := repo.GetPendingInviteByEmail(ctx, " invitee-"+tag+"@corp.COM"); err != nil {
-		t.Fatalf("pending invite not found case-insensitively: %v", err)
+	if invs, err := repo.ListPendingInvitesByEmail(ctx, " invitee-"+tag+"@corp.COM"); err != nil || len(invs) != 1 {
+		t.Fatalf("pending invite not found case-insensitively: %v (%d)", err, len(invs))
+	}
+	if ok, err := repo.HasPendingInvite(ctx, orgID, "INVITEE-"+tag+"@corp.com"); err != nil || !ok {
+		t.Fatalf("HasPendingInvite = %v, %v", ok, err)
 	}
 }

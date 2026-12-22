@@ -441,3 +441,132 @@ func TestPoolDefaults(t *testing.T) {
 		t.Fatalf("workers=%d queue=%d", d.maxWorkers, cap(d.queue))
 	}
 }
+
+func TestVerifyV1AcceptsAnyEntryOfAList(t *testing.T) {
+	body := []byte(`{"event":"x"}`)
+	now := time.Unix(1_700_000_000, 0)
+	ts := "1700000000"
+	header := SignatureV1Header(ts, body, "new", "old")
+	if header != "v1="+SignV1(ts, body, "new")+",v1="+SignV1(ts, body, "old") {
+		t.Fatalf("header = %q", header)
+	}
+	for _, secret := range []string{"new", "old"} {
+		if !VerifyV1(header, ts, body, secret, 5*time.Minute, now) {
+			t.Fatalf("a receiver holding %q rejected the overlap header", secret)
+		}
+	}
+	if VerifyV1(header, ts, body, "other", 5*time.Minute, now) {
+		t.Fatal("unrelated secret accepted")
+	}
+	// Whitespace after the comma and unknown schemes are tolerated.
+	spaced := "v2=abc, v1=" + SignV1(ts, body, "old")
+	if !VerifyV1(spaced, ts, body, "old", 5*time.Minute, now) {
+		t.Fatal("entry after a space or unknown scheme rejected")
+	}
+	if SignatureV1Header(ts, body, "only") != "v1="+SignV1(ts, body, "only") {
+		t.Fatal("a single secret must give the single-entry header existing receivers expect")
+	}
+}
+
+// During a rotation's overlap window every delivery is signed with both
+// secrets; afterwards (or without an overlap) with the current one only.
+func TestDeliverSignsWithPreviousSecretDuringOverlap(t *testing.T) {
+	cases := []struct {
+		name      string
+		expiresIn time.Duration
+		wantOld   bool
+	}{
+		{"open window", time.Hour, true},
+		{"window ended", -time.Second, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var newOK, oldOK, legacyOK bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				ts := r.Header.Get(HeaderTimestamp)
+				h := r.Header.Get(HeaderSignatureV1)
+				mu.Lock()
+				newOK = VerifyV1(h, ts, body, "s3cret", 5*time.Minute, time.Now())
+				oldOK = VerifyV1(h, ts, body, "old-secret", 5*time.Minute, time.Now())
+				legacyOK = r.Header.Get(HeaderSignature) == sign(body, "s3cret")
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			wh := hook(srv.URL)
+			wh.PreviousSecret = "old-secret"
+			exp := time.Now().Add(tc.expiresIn)
+			wh.PreviousSecretExpiresAt = &exp
+			st := newFakeStore(wh)
+			d := testDispatcher(st, time.Second, 1, []time.Duration{time.Millisecond})
+			d.Dispatch(context.Background(), uuid.New(), "email.received", nil)
+			st.wait(t)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if !newOK || !legacyOK {
+				t.Fatalf("current secret did not verify: v1=%v legacy=%v", newOK, legacyOK)
+			}
+			if oldOK != tc.wantOld {
+				t.Fatalf("previous secret verified = %v, want %v", oldOK, tc.wantOld)
+			}
+		})
+	}
+}
+
+// A webhook whose secret cannot be decrypted is skipped, and the skip is not
+// recorded as a delivery failure.
+func TestDispatchSkipsUnavailableSecret(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	wh := hook(srv.URL)
+	wh.Secret = ""
+	wh.SecretUnavailable = true
+	st := newFakeStore(wh)
+	d := testDispatcher(st, time.Second, 1, []time.Duration{time.Millisecond})
+	d.Dispatch(context.Background(), uuid.New(), "email.received", nil)
+	select {
+	case <-st.done:
+		t.Fatal("a webhook with an unreadable secret was delivered or recorded")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if hits.Load() != 0 {
+		t.Fatal("endpoint was called")
+	}
+}
+
+type fakeSecretStore struct {
+	encryptCalls, countCalls int
+	encrypted                int
+}
+
+func (f *fakeSecretStore) EncryptPlaintextSecrets(context.Context) (int, error) {
+	f.encryptCalls++
+	return 0, nil
+}
+
+func (f *fakeSecretStore) CountEncryptedSecrets(context.Context) (int, error) {
+	f.countCalls++
+	return f.encrypted, nil
+}
+
+func TestPrepareSecrets(t *testing.T) {
+	f := &fakeSecretStore{}
+	PrepareSecrets(context.Background(), f, true)
+	if f.encryptCalls != 1 || f.countCalls != 0 {
+		t.Fatalf("with a key: encrypt=%d count=%d", f.encryptCalls, f.countCalls)
+	}
+	f = &fakeSecretStore{encrypted: 2}
+	PrepareSecrets(context.Background(), f, false)
+	if f.encryptCalls != 0 || f.countCalls != 1 {
+		t.Fatalf("without a key: encrypt=%d count=%d", f.encryptCalls, f.countCalls)
+	}
+}

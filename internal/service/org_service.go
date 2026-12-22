@@ -675,9 +675,6 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		return nil, fmt.Errorf("user is already a member of this organization")
 	}
 
-	// Delete any existing pending invite for this email+org (prevents duplicates on resend)
-	_ = s.orgRepo.DeletePendingInviteByEmail(ctx, orgID, input.Email)
-
 	b := make([]byte, 32)
 	rand.Read(b)
 	token := hex.EncodeToString(b)
@@ -738,6 +735,24 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 	defer tx.Rollback(ctx)
 
 	orgRepoTx := s.orgRepo.WithTx(tx)
+
+	// A pending invite to this org is never replaced: re-creating it
+	// dropped its team assignments and allowed sign-in methods without a
+	// word. Resending re-issues it with everything on it; revoking clears
+	// the way for a new one. An expired invite is dead and is removed.
+	if err := orgRepoTx.LockInviteAddress(ctx, orgID, input.Email); err != nil {
+		return nil, err
+	}
+	pending, err := orgRepoTx.HasPendingInvite(ctx, orgID, input.Email)
+	if err != nil {
+		return nil, err
+	}
+	if pending {
+		return nil, ErrInviteAlreadyPending
+	}
+	if err := orgRepoTx.DeleteExpiredInvitesByEmail(ctx, orgID, input.Email); err != nil {
+		return nil, err
+	}
 
 	if err := orgRepoTx.CreateInvite(ctx, invite); err != nil {
 		return nil, err
@@ -906,6 +921,14 @@ func (s *OrgService) AcceptInvite(ctx context.Context, token string, userID uuid
 			"invite_id", invite.ID,
 		)
 		return nil, fmt.Errorf("email mismatch: this invite was sent to a different email address")
+	}
+
+	// Each invite carries its own org's allowed sign-in methods. They used to
+	// be checked only when an account was created, so an account made
+	// through one org's invite (or before any invite) could accept another
+	// org's invite that excludes the way it signs in.
+	if err := s.checkInviteSignInMethods(ctx, invite, userID); err != nil {
+		return nil, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1231,9 +1254,10 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 			continue
 		}
 
-		// Check if already has a pending invite
+		// An existing pending invite to this org is kept, with its team
+		// assignments; resend it to re-issue the link.
 		if s.hasPendingInvite(ctx, orgID, email) {
-			result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: "already_invited"})
+			result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: BulkReasonAlreadyInvited})
 			continue
 		}
 
@@ -1247,43 +1271,22 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 	}
 	defer tx.Rollback(ctx)
 
-	orgRepoTx := s.orgRepo.WithTx(tx)
 	var createdTokens []struct {
 		email string
 		token string
 	}
 
 	for _, email := range validEmails {
-		// Delete any existing pending invite for this email+org
-		_ = orgRepoTx.DeletePendingInviteByEmail(ctx, orgID, email)
-
-		b := make([]byte, 32)
-		rand.Read(b)
-		token := hex.EncodeToString(b)
-
-		invite := &domain.Invite{
-			ID:          uuid.New(),
-			OrgID:       orgID,
-			Email:       email,
-			OrgRole:     input.OrgRole,
-			AllowedAuth: allowedAuth,
-			Token:       token,
-			InvitedBy:   &inviterID,
-			ExpiresAt:   time.Now().Add(s.inviteExpiry),
-		}
-
-		if err := orgRepoTx.CreateInvite(ctx, invite); err != nil {
-			result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: "failed to create invite"})
+		outcome, token, err := s.createBulkInvite(ctx, tx, orgID, email, input, allowedAuth, inviterID)
+		switch {
+		case err != nil:
+			slog.Error("bulk invite: failed to create invite", "org_id", orgID, "email", email, "error", err)
+			result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: outcome})
+			continue
+		case outcome != "":
+			result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: outcome})
 			continue
 		}
-
-		if len(input.TeamAssignments) > 0 {
-			if err := orgRepoTx.CreateInviteTeamAssignments(ctx, invite.ID, input.TeamAssignments); err != nil {
-				result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: "failed to create team assignments"})
-				continue
-			}
-		}
-
 		createdTokens = append(createdTokens, struct {
 			email string
 			token string
@@ -1485,10 +1488,125 @@ func (s *OrgService) isOrgMember(ctx context.Context, orgID uuid.UUID, email str
 	return err == nil
 }
 
-// hasPendingInvite checks if an email already has a pending invite for the org.
+// checkInviteSignInMethods refuses an invite whose allowed_auth names
+// specific sign-in methods when the accepting account can use none of them.
+func (s *OrgService) checkInviteSignInMethods(ctx context.Context, invite *domain.Invite, userID uuid.UUID) error {
+	if inviteAllowsAnyMethod(invite.AllowedAuth) || s.userRepo == nil {
+		return nil
+	}
+	methods, err := s.userRepo.SignInMethods(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if inviteAllowsOneOf(invite.AllowedAuth, methods) {
+		return nil
+	}
+	return fmt.Errorf("this invite requires signing in with %s; add one of these sign-in methods to your account (link the SSO provider from your profile, or set a password) and accept the invite again",
+		strings.Join(invite.AllowedAuth, " or "))
+}
+
+// inviteAllowsAnyMethod reports whether allowed_auth places no restriction.
+func inviteAllowsAnyMethod(allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		if a == "any" {
+			return true
+		}
+	}
+	return false
+}
+
+// inviteAllowsOneOf reports whether any of the user's methods is allowed.
+func inviteAllowsOneOf(allowed, methods []string) bool {
+	for _, a := range allowed {
+		for _, m := range methods {
+			if a == m {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasPendingInvite reports whether the address has a pending invite to this
+// org. It looks at the org's own invites: a newer invite to another org must
+// not hide this one (which then got silently replaced by a bulk invite).
+// A lookup error counts as pending, so the caller skips rather than risk
+// replacing an invite.
 func (s *OrgService) hasPendingInvite(ctx context.Context, orgID uuid.UUID, email string) bool {
-	inv, err := s.orgRepo.GetPendingInviteByEmail(ctx, email)
-	return err == nil && inv.OrgID == orgID
+	pending, err := s.orgRepo.HasPendingInvite(ctx, orgID, email)
+	if err != nil {
+		slog.Error("pending invite lookup failed", "org_id", orgID, "error", err)
+		return true
+	}
+	return pending
+}
+
+// Bulk-invite row outcomes (BulkInviteSkipped.Reason / BulkInviteFailed.Reason).
+const (
+	BulkReasonAlreadyInvited = "already_invited"
+	bulkReasonCreateFailed   = "failed to create invite"
+	bulkReasonTeamsFailed    = "failed to create team assignments"
+)
+
+// createBulkInvite creates one bulk-invite row inside its own savepoint, so a
+// failure rolls back only this row instead of aborting the whole
+// transaction (after which every later row failed too). It returns a skip
+// reason (and no error) when the address already has a pending invite to the
+// org, re-checked under the per-address lock because one may have been
+// created since the up-front check; the existing invite and its team
+// assignments are kept. On error the returned string is the failure reason.
+func (s *OrgService) createBulkInvite(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, email string, input domain.BulkInviteMemberInput, allowedAuth []string, inviterID uuid.UUID) (outcome, token string, err error) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	defer sp.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	repo := s.orgRepo.WithTx(sp)
+
+	if err := repo.LockInviteAddress(ctx, orgID, email); err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	pending, err := repo.HasPendingInvite(ctx, orgID, email)
+	if err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	if pending {
+		return BulkReasonAlreadyInvited, "", nil
+	}
+	if err := repo.DeleteExpiredInvitesByEmail(ctx, orgID, email); err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	token = hex.EncodeToString(b)
+	invite := &domain.Invite{
+		ID:          uuid.New(),
+		OrgID:       orgID,
+		Email:       email,
+		OrgRole:     input.OrgRole,
+		AllowedAuth: allowedAuth,
+		Token:       token,
+		InvitedBy:   &inviterID,
+		ExpiresAt:   time.Now().Add(s.inviteExpiry),
+	}
+	if err := repo.CreateInvite(ctx, invite); err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	if len(input.TeamAssignments) > 0 {
+		if err := repo.CreateInviteTeamAssignments(ctx, invite.ID, input.TeamAssignments); err != nil {
+			return bulkReasonTeamsFailed, "", err
+		}
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return bulkReasonCreateFailed, "", err
+	}
+	return "", token, nil
 }
 
 // validateLogoURL constrains org branding to an https image URL.

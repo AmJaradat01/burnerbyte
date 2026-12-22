@@ -102,7 +102,7 @@ elif [ -f "$enc_file" ]; then
 	if [ -s "$enc_file" ]; then
 		log "encryption_key: kept existing"
 	else
-		log "encryption_key: not set — SSO, SMTP and storage secrets are stored UNENCRYPTED; set ENCRYPTION_KEY in .env (openssl rand -hex 32)"
+		log "encryption_key: not set — SSO, SMTP and storage secrets and webhook signing secrets are stored UNENCRYPTED; set ENCRYPTION_KEY in .env (openssl rand -hex 32)"
 	fi
 elif existing_database; then
 	put "$enc_file" "" "$APP_UID"

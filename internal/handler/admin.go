@@ -378,6 +378,24 @@ func (h *AdminHandler) UpdateStorageConfig(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
+// adminUserUpdateRequest is the body of PATCH /admin/users/{userId}
+// (AdminUserUpdate in openapi.json).
+type adminUserUpdateRequest struct {
+	DisplayName   *string `json:"display_name,omitempty"`
+	IsSystemAdmin *bool   `json:"is_system_admin,omitempty"`
+	EmailVerified *bool   `json:"email_verified,omitempty"`
+	// Raw so an explicit null ("any method") can be told apart from an
+	// absent field. With *string both decoded to nil and the lock could
+	// never be cleared.
+	AuthMethodLock json.RawMessage `json:"auth_method_lock,omitempty"`
+	// The same for the optional overrides below: absent leaves the value
+	// alone, null clears it (back to the platform default).
+	MaxSessions json.RawMessage `json:"max_sessions,omitempty"`
+	Timezone    json.RawMessage `json:"timezone,omitempty"`
+	DateFormat  json.RawMessage `json:"date_format,omitempty"`
+	TimeFormat  json.RawMessage `json:"time_format,omitempty"`
+}
+
 func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	userID, err := uuid.Parse(chi.URLParam(r, "userId"))
@@ -385,21 +403,7 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid user ID")
 		return
 	}
-	var input struct {
-		DisplayName   *string `json:"display_name,omitempty"`
-		IsSystemAdmin *bool   `json:"is_system_admin,omitempty"`
-		EmailVerified *bool   `json:"email_verified,omitempty"`
-		// Raw so an explicit null ("any method") can be told apart from an
-		// absent field. With *string both decoded to nil and the lock could
-		// never be cleared.
-		AuthMethodLock json.RawMessage `json:"auth_method_lock,omitempty"`
-		// The same for the optional overrides below: absent leaves the value
-		// alone, null clears it (back to the platform default).
-		MaxSessions json.RawMessage `json:"max_sessions,omitempty"`
-		Timezone    json.RawMessage `json:"timezone,omitempty"`
-		DateFormat  json.RawMessage `json:"date_format,omitempty"`
-		TimeFormat  json.RawMessage `json:"time_format,omitempty"`
-	}
+	var input adminUserUpdateRequest
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return

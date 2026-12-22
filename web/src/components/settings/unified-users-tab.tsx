@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { bulkInviteReasonLabel } from "@/lib/invite-results";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
 import { Button } from "@/components/ui/button";
@@ -1334,7 +1335,7 @@ function BulkInviteDialog({ orgId }: { orgId: string }) {
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-warning">Skipped</p>
                   {result.skipped.map((s, i) => (
-                    <p key={i} className="text-xs text-muted-foreground">{s.email} — {s.reason}</p>
+                    <p key={i} className="text-xs text-muted-foreground">{s.email} — {bulkInviteReasonLabel(s.reason)}</p>
                   ))}
                 </div>
               )}
@@ -1342,7 +1343,7 @@ function BulkInviteDialog({ orgId }: { orgId: string }) {
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-destructive">Failed</p>
                   {result.failed.map((f, i) => (
-                    <p key={i} className="text-xs text-muted-foreground">{f.email} — {f.reason}</p>
+                    <p key={i} className="text-xs text-muted-foreground">{f.email} — {bulkInviteReasonLabel(f.reason)}</p>
                   ))}
                 </div>
               )}
