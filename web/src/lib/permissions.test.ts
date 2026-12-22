@@ -138,13 +138,19 @@ describe("members whose role lacks org.view", () => {
 
   it("keeps the teams page in the navigation, and nothing org-level they cannot use", () => {
     expect(visibleManageHrefs(noView(), true)).toEqual(["/teams", "/webhooks", "/api-keys"]);
-    // Even with no team grants at all, the teams page is where they belong.
-    expect(visibleManageHrefs(ctx({ orgPermissions: [], teamPermissions: {} }), true)).toEqual(["/teams"]);
+    // Without any team either, there is nothing to manage.
+    expect(visibleManageHrefs(ctx({ orgPermissions: [], teamPermissions: {} }), true)).toEqual([]);
   });
 
   it("sends them from the org landing page to their teams", () => {
     expect(dashboardRedirect(noView())).toBe("/teams");
     expect(orgFallbackHref(noView())).toBe("/teams");
+  });
+
+  it("sends a member without org.view and without teams to the inbox home", () => {
+    const c = ctx({ orgPermissions: [], teamPermissions: {} });
+    expect(dashboardRedirect(c)).toBe("/");
+    expect(orgFallbackHref(c)).toBe("/");
   });
 
   it("sends other members without analytics to the inbox home, as before", () => {

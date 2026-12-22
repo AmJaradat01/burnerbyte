@@ -31,7 +31,7 @@ describe("analytics page without org.analytics.view", () => {
   });
 
   it("shows no access and sends a member without org.view to their teams", async () => {
-    useOrgStore.setState({ currentOrg: org as never, teams: [], roleLoaded: true, permissions: ["org.members.view"], teamPermissions: {} });
+    useOrgStore.setState({ currentOrg: org as never, teams: [], roleLoaded: true, permissions: ["org.members.view"], teamPermissions: { t1: ["team.view"] } });
     renderWithClient(<AnalyticsPage />);
     expect(screen.getByText("No access")).toBeInTheDocument();
     expect(api.get).not.toHaveBeenCalled();
