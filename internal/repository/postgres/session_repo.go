@@ -233,12 +233,17 @@ func (r *SessionRepo) RevokeOldestExceeding(ctx context.Context, userID uuid.UUI
 // sign-ins can be cut off too.
 func (r *SessionRepo) RevokeOldestExceedingFamilies(ctx context.Context, userID uuid.UUID, keep int) ([]uuid.UUID, error) {
 	rows, err := r.db.Query(ctx,
-		`WITH ranked AS (
-			SELECT id,
-			       ROW_NUMBER() OVER (ORDER BY last_used_at DESC, created_at DESC) AS rn
+		`WITH live AS (
+			-- Locked on their own: PostgreSQL refuses FOR UPDATE in a query
+			-- with a window function, which made every eviction fail.
+			SELECT id, last_used_at, created_at
 			FROM sessions
 			WHERE user_id = $1 AND revoked = FALSE AND expires_at > NOW()
 			FOR UPDATE SKIP LOCKED
+		), ranked AS (
+			SELECT id,
+			       ROW_NUMBER() OVER (ORDER BY last_used_at DESC, created_at DESC) AS rn
+			FROM live
 		)
 		UPDATE sessions SET revoked = TRUE
 		WHERE id IN (SELECT id FROM ranked WHERE rn > $2)
@@ -277,4 +282,24 @@ func (r *SessionRepo) scanOne(ctx context.Context, query string, args ...any) (*
 		return nil, fmt.Errorf("scan session: %w", err)
 	}
 	return &s, nil
+}
+
+// FamilyActive reports whether the user's sign-in (token family) still has a
+// session that is neither revoked nor expired. Every way a sign-in ends —
+// sign-out, revocation, the session limit, refresh-token reuse, a password
+// change, account deletion — leaves no such row, so long-lived connections
+// use it to find out that the sign-in they were opened from is gone. A
+// refresh replaces the live row inside one transaction, so a family is never
+// seen without one mid-rotation.
+func (r *SessionRepo) FamilyActive(ctx context.Context, userID, family uuid.UUID) (bool, error) {
+	var live bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS(
+			SELECT 1 FROM sessions
+			WHERE token_family = $1 AND user_id = $2 AND revoked = FALSE AND expires_at > NOW()
+		)`, family, userID).Scan(&live)
+	if err != nil {
+		return false, fmt.Errorf("check session family: %w", err)
+	}
+	return live, nil
 }

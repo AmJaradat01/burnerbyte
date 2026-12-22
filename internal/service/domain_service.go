@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	dnspkg "github.com/amjaradat01/burnerbyte/internal/dns"
@@ -22,6 +23,8 @@ import (
 var domainNameRe = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$`)
 
 type DomainService struct {
+	accessHook
+
 	db             TxBeginner
 	domainRepo     *postgres.DomainRepo
 	orgRepo        *postgres.OrgRepo
@@ -357,7 +360,12 @@ func (s *DomainService) DeleteDomain(ctx context.Context, orgID, id uuid.UUID) e
 		}
 	}
 
-	return s.domainRepo.Delete(ctx, id)
+	if err := s.domainRepo.Delete(ctx, id); err != nil {
+		return err
+	}
+	// Inbox streams on the domain lose their inbox.
+	s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
+	return nil
 }
 
 func (s *DomainService) TriggerVerify(ctx context.Context, orgID, id uuid.UUID) (*domain.Domain, error) {
@@ -551,6 +559,9 @@ func (s *DomainService) BulkDelete(ctx context.Context, orgID uuid.UUID, domainI
 		}
 		result.DeletedCount++
 	}
+	if result.DeletedCount > 0 {
+		s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
+	}
 
 	return result, nil
 }
@@ -623,6 +634,8 @@ func (s *DomainService) TransferDomain(ctx context.Context, orgID, domainID, tar
 	if err != nil {
 		return nil, err
 	}
+	// The domain's inboxes were expired in the source org.
+	s.accessChanged(ctx, auth.AccessChange{OrgID: d.OrgID})
 	if s.redisInboxRepo != nil {
 		for _, addr := range addresses {
 			if err := s.redisInboxRepo.Delete(ctx, addr); err != nil {

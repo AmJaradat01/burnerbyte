@@ -18,6 +18,8 @@ import (
 )
 
 type DomainAssignmentService struct {
+	accessHook
+
 	db             TxBeginner
 	assignmentRepo *postgres.DomainAssignmentRepo
 	domainRepo     *postgres.DomainRepo
@@ -336,6 +338,8 @@ func (s *DomainAssignmentService) Unassign(ctx context.Context, orgID, teamID, d
 		return nil, err
 	}
 	res.ExpiredInboxes = len(addresses)
+	// The team's inbox streams on this domain lose their inbox.
+	s.accessChanged(ctx, auth.AccessChange{TeamID: teamID})
 	s.dropAddressKeys(ctx, addresses)
 	return res, nil
 }

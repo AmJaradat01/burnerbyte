@@ -401,6 +401,31 @@ export const api = {
     request<T>(path, { method: "DELETE", body: body !== undefined ? JSON.stringify(body) : undefined }),
 };
 
+/**
+ * What the app's normal session check concluded:
+ * - "valid": the session works (possibly after a refresh);
+ * - "signed-out": the server refused it, and the signed-out path has run;
+ * - "unavailable": the server could not be reached; nothing was cleared.
+ */
+export type SessionCheck = "valid" | "signed-out" | "unavailable";
+
+/**
+ * Confirms the session the way any API call does: GET /auth/me, which on a
+ * 401 refreshes the session and, when that is refused, clears it and tells
+ * the auth store (which sends the user to sign in). Live sockets call it when
+ * the server closes them with 4401, instead of reconnecting blindly.
+ */
+export async function confirmSession(): Promise<SessionCheck> {
+  try {
+    await api.get("/auth/me");
+    return "valid";
+  } catch (err) {
+    if (isTransientError(err)) return "unavailable";
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) return "signed-out";
+    return "unavailable";
+  }
+}
+
 /** Fetch a short-lived one-time ticket for WebSocket authentication. */
 export async function getWsTicket(): Promise<string> {
   const { ticket } = await api.post<{ ticket: string }>("/ws/ticket");

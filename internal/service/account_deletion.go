@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
@@ -171,6 +172,8 @@ func (s *AuthService) deleteUserAccount(ctx context.Context, userID uuid.UUID) e
 	if s.revocationCache != nil {
 		s.revocationCache.MarkRevoked(ctx, userID)
 	}
+	// Close the account's live sockets and drop its cached access now too.
+	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 	return nil
 }
 

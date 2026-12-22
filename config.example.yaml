@@ -268,6 +268,12 @@ security:
   # re-authenticated with its identity provider, to delete itself. Password
   # accounts confirm with their password instead.
   reauth_max_age: 10m
+  # How often an open WebSocket re-checks the session or API key it was opened
+  # with and the permission its stream needs, and closes once either is gone.
+  # Sign-outs, password changes, key revocations and role changes made through
+  # the API close sockets at once; this bounds everything else (a key reaching
+  # its expiry, a change made directly in the database). Minimum 1s.
+  ws_revalidate_interval: 30s
 
 workers:
   dns_recheck_interval: 1h

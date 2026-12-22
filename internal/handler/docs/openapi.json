@@ -5762,7 +5762,7 @@
             "description": "Not a system admin (non-WebSocket request)"
           }
         },
-        "description": "Platform-wide statistics stream (all organizations), for system admins. A WebSocket request from anyone else is upgraded and closed immediately with close code 4403, which clients must treat as final; a plain HTTP request gets 403."
+        "description": "Platform-wide statistics stream (all organizations), for system admins. A WebSocket request from anyone else is upgraded and closed immediately with close code 4403, which clients must treat as final; a plain HTTP request gets 403. While open, the socket re-checks the session or API key it was opened with, and the permission the stream needs, every security.ws_revalidate_interval (default 30 seconds) and at once when access is withdrawn through the API (sign-out, sign-out everywhere, password change, session or key revocation, account deletion, role or membership changes). When either is gone the server closes it with an application close code that clients must treat as final: 4401 the session or API key has ended (a browser should run its normal session check, which refreshes or signs out, and reconnect only if the session is still valid), 4403 the permission was lost (the system-admin flag was removed). 1013 means the server could not re-validate the socket for several intervals; reconnecting later is fine."
       }
     },
     "/ws/inboxes/{inboxId}": {
@@ -5780,7 +5780,8 @@
           "101": {
             "description": "WebSocket upgrade"
           }
-        }
+        },
+        "description": "Streams new-mail events for an inbox the caller created, while they remain a member of its team with team.inboxes.view and team.emails.view (an API key also needs those scopes, on its own team). While open, the socket re-checks the session or API key it was opened with, and the permission the stream needs, every security.ws_revalidate_interval (default 30 seconds) and at once when access is withdrawn through the API (sign-out, sign-out everywhere, password change, session or key revocation, account deletion, role or membership changes). When either is gone the server closes it with an application close code that clients must treat as final: 4401 the session or API key has ended (a browser should run its normal session check, which refreshes or signs out, and reconnect only if the session is still valid), 4403 the permission was lost (a team role without the view permissions), 4404 the inbox was deleted or is out of the caller's reach (removed from the team), 4410 the inbox expired. 1013 means the server could not re-validate the socket for several intervals; reconnecting later is fine."
       }
     },
     "/ws/notifications": {
@@ -5793,7 +5794,8 @@
           "101": {
             "description": "WebSocket upgrade"
           }
-        }
+        },
+        "description": "Streams the caller's notifications. While open, the socket re-checks the session or API key it was opened with, every security.ws_revalidate_interval (default 30 seconds) and at once when access is withdrawn through the API (sign-out, sign-out everywhere, password change, session or key revocation, account deletion, role or membership changes). When either is gone the server closes it with an application close code that clients must treat as final: 4401 the session or API key has ended (a browser should run its normal session check, which refreshes or signs out, and reconnect only if the session is still valid). 1013 means the server could not re-validate the socket for several intervals; reconnecting later is fine."
       }
     },
     "/ws/ticket": {

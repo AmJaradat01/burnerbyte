@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -33,6 +34,8 @@ var (
 )
 
 type OrgService struct {
+	accessHook
+
 	pool            TxBeginner
 	orgRepo         *postgres.OrgRepo
 	teamRepo        *postgres.TeamRepo
@@ -247,7 +250,12 @@ func (s *OrgService) UpdateOrg(ctx context.Context, orgID uuid.UUID, input domai
 // dropping it until each key's TTL ran out.
 func (s *OrgService) DeleteOrg(ctx context.Context, orgID uuid.UUID) error {
 	if s.inboxRepo == nil {
-		return s.orgRepo.Delete(ctx, orgID)
+		if err := s.orgRepo.Delete(ctx, orgID); err != nil {
+			return err
+		}
+		// Inbox streams on the org's domains lose their inbox.
+		s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
+		return nil
 	}
 	var addrs []string
 	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -268,6 +276,8 @@ func (s *OrgService) DeleteOrg(ctx context.Context, orgID uuid.UUID) error {
 			}
 		}
 	}
+	// Inbox streams on the org's domains lose their inbox.
+	s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
 	return nil
 }
 
@@ -515,7 +525,7 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID, targetUserID uuid.UU
 	if !rbac.ValidOrgRole(role) {
 		return fmt.Errorf("invalid role: %s", role)
 	}
-	return withTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
 			return err
 		}
@@ -538,6 +548,13 @@ func (s *OrgService) ChangeRole(ctx context.Context, orgID, targetUserID uuid.UU
 		}
 		return orgRepoTx.UpdateMemberRole(ctx, targetUserID, orgID, role)
 	})
+	if err != nil {
+		return err
+	}
+	// The org role is the fallback for team permissions: a demotion can end
+	// the member's inbox streams.
+	s.accessChanged(ctx, auth.AccessChange{UserID: targetUserID})
+	return nil
 }
 
 // DeactivateResult reports what DeactivateUser did, for the audit trail.
@@ -627,6 +644,9 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 		return nil, err
 	}
 	res.ExpiredInboxes = len(addresses)
+	// Their inbox streams in this org end now, whatever happens to their
+	// sessions below.
+	defer s.accessChanged(ctx, auth.AccessChange{UserID: targetUserID})
 	if s.redisInboxRepo != nil {
 		for _, a := range addresses {
 			if err := s.redisInboxRepo.Delete(ctx, a); err != nil {

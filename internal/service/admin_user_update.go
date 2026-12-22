@@ -162,5 +162,7 @@ func (s *AuthService) AdminUpdateUser(ctx context.Context, userID uuid.UUID, in 
 	if err := s.userRepo.Update(ctx, user); err != nil {
 		return nil, err
 	}
+	// A system-admin flag taken away closes the user's admin stats stream.
+	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 	return user, nil
 }

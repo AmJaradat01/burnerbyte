@@ -43,6 +43,8 @@ type dbPool interface {
 }
 
 type AuthService struct {
+	accessHook
+
 	pool              dbPool
 	userRepo          *postgres.UserRepo
 	sessionRepo       *postgres.SessionRepo
@@ -630,6 +632,8 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken, ip, userAgent s
 		if _, err := s.sessionRepo.RevokeIfActive(ctx, session.ID); err != nil {
 			slog.Warn("failed to revoke session refused at refresh", "session_id", session.ID, "error", err)
 		}
+		// The sign-in has ended: its open sockets close now.
+		s.accessChanged(ctx, auth.AccessChange{Family: session.TokenFamily})
 		return nil, refuse
 	}
 
@@ -945,6 +949,10 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 	if err := s.userRepo.Update(ctx, user); err != nil {
 		return nil, err
 	}
+	// Every socket opened before now, this session's included, was opened
+	// with a token the new password_changed_at invalidates; they close and
+	// the caller's own reconnect with the fresh token below.
+	defer s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 
 	var current *domain.Session
 	if currentSessionID != uuid.Nil {
@@ -1262,6 +1270,7 @@ func (s *AuthService) RevokeAllSessions(ctx context.Context, userID uuid.UUID) (
 	if s.revocationCache != nil && count > 0 {
 		s.revocationCache.MarkRevoked(ctx, userID)
 	}
+	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 	return count, nil
 }
 
@@ -1362,7 +1371,10 @@ func (s *AuthService) ResetPassword(ctx context.Context, input domain.ResetPassw
 	if err := s.lockout.ResetAccount(ctx, user.Email); err != nil {
 		slog.Warn("lockout reset after password reset failed", "error", err)
 	}
-	return user.ID, user.Email, s.sessionRepo.RevokeAll(ctx, user.ID)
+	revokeErr := s.sessionRepo.RevokeAll(ctx, user.ID)
+	// password_changed_at already cuts off every socket opened before now.
+	s.accessChanged(ctx, auth.AccessChange{UserID: user.ID})
+	return user.ID, user.Email, revokeErr
 }
 
 // SSOProviderResolver yields the effective configuration of an SSO provider,
@@ -2426,8 +2438,14 @@ func (s *AuthService) MigrateToSSO(ctx context.Context, userID uuid.UUID) (*doma
 		return nil, err
 	}
 
-	// Revoke all sessions — forces re-login via SSO
+	// Revoke all sessions — forces re-login via SSO. The access tokens
+	// already issued are cut off too: nothing else about the account changes
+	// that would invalidate them.
 	_ = s.sessionRepo.RevokeAll(ctx, userID)
+	if s.revocationCache != nil {
+		s.revocationCache.MarkRevoked(ctx, userID)
+	}
+	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 
 	slog.Info("user migrated to SSO-only auth",
 		"user_id", userID, "email", user.Email,
@@ -2470,6 +2488,7 @@ func (s *AuthService) MigrateToPassword(ctx context.Context, userID uuid.UUID, n
 
 	// Revoke all sessions — forces re-login via password
 	_ = s.sessionRepo.RevokeAll(ctx, userID)
+	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 
 	slog.Info("user migrated to password-only auth",
 		"user_id", userID, "email", user.Email)
