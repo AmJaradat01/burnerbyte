@@ -73,3 +73,6 @@ skills-lock.json
 # rapid property-test failure corpora — regenerated on demand, never committed
 testdata/rapid/**/*.fail
 **/testdata/rapid/**/*.fail
+
+# scripts/upgrade-postgres.sh writes its dump here
+backups/

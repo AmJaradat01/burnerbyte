@@ -22,8 +22,11 @@ LOG_TAG=init-secrets
 . "$(dirname "$0")/lib.sh"
 
 SECRETS_DIR=${SECRETS_DIR:-/run/secrets/burnerbyte}
-# The pgdata volume, mounted read-only, to tell a fresh install from an upgrade.
+# The database volumes, mounted read-only, to tell a fresh install from an
+# upgrade: pgdata from 1.27 and earlier (data at its root) and postgres-data
+# from 1.28 (data under <major>/docker).
 PGDATA_PROBE=${PGDATA_PROBE:-/probe/pgdata}
+PGROOT_PROBE=${PGROOT_PROBE:-/probe/postgres}
 # Owners of the files. api/smtpd run as appuser (uid 1000, Dockerfile); the
 # postgres image's entrypoint re-reads POSTGRES_PASSWORD_FILE after dropping to
 # the postgres user (uid 70 in the alpine image). Everything else is read as
@@ -86,7 +89,12 @@ resolve() {
 }
 
 existing_database() {
-	[ -n "${EXTERNAL_DATABASE_URL:-}" ] || [ -f "$PGDATA_PROBE/PG_VERSION" ]
+	[ -n "${EXTERNAL_DATABASE_URL:-}" ] && return 0
+	[ -f "$PGDATA_PROBE/PG_VERSION" ] && return 0
+	for _v in "$PGROOT_PROBE"/*/docker/PG_VERSION; do
+		[ -f "$_v" ] && return 0
+	done
+	return 1
 }
 
 # ── Application secrets ──

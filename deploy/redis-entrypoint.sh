@@ -28,7 +28,18 @@ umask 077
 	echo 'dir /data'
 	printf 'requirepass "%s"\n' "$escaped"
 } >"$conf"
-# The image's entrypoint drops to the redis user before starting the server.
-chown redis:redis "$conf" 2>/dev/null || true
+# The official redis image runs redis-server as the redis user; the Valkey
+# image (a drop-in alternative, see UPGRADING.md) runs valkey-server as
+# valkey. Its entrypoint drops privileges only for valkey-server, so the
+# server is named exactly as each image expects.
+if command -v valkey-server >/dev/null 2>&1; then
+	server=valkey-server
+	owner=valkey
+else
+	server=redis-server
+	owner=redis
+fi
+# The image's entrypoint drops to that user before starting the server.
+chown "$owner:$owner" "$conf" 2>/dev/null || true
 
-exec docker-entrypoint.sh redis-server "$conf" "$@"
+exec docker-entrypoint.sh "$server" "$conf" "$@"
