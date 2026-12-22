@@ -36,8 +36,9 @@ type ExpiredInboxDeleter interface {
 	DeleteExpiredBatch(ctx context.Context, limit int) ([]domain.Inbox, error)
 }
 
-// Inbox expiry pacing. Each batch is deleted in one statement and its events
-// emitted before the next is taken, so a mass expiry (a forced domain delete,
+// Inbox expiry pacing. Each batch is deleted in one short transaction that
+// never waits for a lock (see postgres.InboxRepo.DeleteExpiredBatch) and its
+// events emitted before the next is taken, so a mass expiry (a forced domain delete,
 // a demo flood) never holds more than one batch of events at a time. The
 // webhook dispatch for one batch may wait up to expiryDispatchBudget in total
 // for room in the delivery queue; when the queue stays full the worker stops

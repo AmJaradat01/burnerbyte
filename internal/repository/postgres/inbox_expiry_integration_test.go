@@ -261,3 +261,114 @@ func TestIntegration_ExtendTTL_OnlyLiveInboxes(t *testing.T) {
 		t.Fatalf("expired inbox was moved: %v %v", exp, err)
 	}
 }
+
+// An expired inbox whose notification another transaction holds (an account
+// deletion removing its user's notifications, which then clears the inbox's
+// creator) is left for the next batch instead of waited on: deleting it
+// would cascade to that notification and wait for a transaction that is
+// about to wait for this one.
+func TestIntegration_DeleteExpiredBatch_SkipsInboxWithLockedNotification(t *testing.T) {
+	pool := testPool(t)
+	repo := NewInboxRepo(pool)
+	f := seedExpiryFixture(t, pool)
+	ctx := context.Background()
+
+	held := f.inbox(t, pool, time.Now().Add(-time.Minute))
+	free := f.inbox(t, pool, time.Now().Add(-time.Minute))
+	for _, id := range []uuid.UUID{held, free} {
+		if _, err := pool.Exec(ctx, `INSERT INTO notifications (user_id, title, inbox_id) VALUES ($1,'n',$2)`, f.user, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE inbox_id = $1`, held); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	batch, err := repo.DeleteExpiredBatch(waitCtx, 1000)
+	if err != nil {
+		t.Fatalf("cleanup blocked on or failed at the locked notification: %v", err)
+	}
+	reported := map[uuid.UUID]bool{}
+	for _, ib := range batch {
+		reported[ib.ID] = true
+	}
+	if reported[held] || !inboxExists(t, pool, held) {
+		t.Fatal("the inbox with a locked notification was deleted")
+	}
+	if !reported[free] || inboxExists(t, pool, free) {
+		t.Fatal("an unrelated expired inbox was not deleted")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, id := range drainExpired(t, repo, 1000) {
+		found = found || id == held
+	}
+	if !found {
+		t.Fatal("the skipped inbox was not deleted by the next batch")
+	}
+}
+
+// The background deletes skip rows another transaction holds rather than
+// wait for them, and remove them on a later run.
+func TestIntegration_BackgroundDeletes_SkipLockedRows(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, email, display_name, email_verified) VALUES ($1,$2,'U',true)`,
+		user, "skip-"+user.String()[:8]+"@corp.com"); err != nil {
+		t.Fatal(err)
+	}
+	var held, free uuid.UUID
+	for _, id := range []*uuid.UUID{&held, &free} {
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO sessions (user_id, refresh_token_hash, token_family, expires_at)
+			 VALUES ($1,$2,gen_random_uuid(),NOW() - interval '1 hour') RETURNING id`,
+			user, uuid.NewString()).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked = TRUE WHERE id = $1`, held); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := NewSessionRepo(pool).DeleteExpired(waitCtx); err != nil {
+		t.Fatalf("session cleanup blocked on or failed at the locked row: %v", err)
+	}
+	exists := func(id uuid.UUID) bool {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	if !exists(held) || exists(free) {
+		t.Fatalf("held kept=%v, free deleted=%v", exists(held), !exists(free))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSessionRepo(pool).DeleteExpired(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if exists(held) {
+		t.Fatal("the skipped session was not deleted by the next run")
+	}
+}

@@ -553,12 +553,39 @@ func (r *OrgRepo) HasPendingInvite(ctx context.Context, orgID uuid.UUID, email s
 	return exists, nil
 }
 
+// ExpiredInviteSenders returns who sent the expired, never accepted invites
+// to these addresses in this org: the users whose LockUserAccess a
+// transaction must hold before DeleteExpiredInvitesByEmail, because
+// deleting their account clears invited_by on the same rows.
+func (r *OrgRepo) ExpiredInviteSenders(ctx context.Context, orgID uuid.UUID, emails []string) ([]uuid.UUID, error) {
+	norm := make([]string, len(emails))
+	for i, e := range emails {
+		norm[i] = domain.NormalizeEmail(e)
+	}
+	rows, err := r.db.Query(ctx,
+		`SELECT DISTINCT invited_by FROM invites
+		 WHERE org_id = $1 AND LOWER(email) = ANY($2) AND accepted_at IS NULL AND expires_at <= NOW()
+		   AND invited_by IS NOT NULL`, orgID, norm)
+	if err != nil {
+		return nil, fmt.Errorf("list expired invite senders: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
 // DeleteExpiredInvitesByEmail removes the address's expired, never accepted
-// invites to this org. A pending invite is never touched here.
-func (r *OrgRepo) DeleteExpiredInvitesByEmail(ctx context.Context, orgID uuid.UUID, email string) error {
+// invites to this org. A pending invite is never touched here. Only invites
+// without a sender or sent by one of lockedSenders are removed: the caller
+// holds LockUserAccess for those (see ExpiredInviteSenders), so an account
+// deletion clearing the same rows' sender is not running. An invite whose
+// sender changed since they were listed is left to the invite-expiry job.
+func (r *OrgRepo) DeleteExpiredInvitesByEmail(ctx context.Context, orgID uuid.UUID, email string, lockedSenders []uuid.UUID) error {
+	if lockedSenders == nil {
+		lockedSenders = []uuid.UUID{}
+	}
 	_, err := r.db.Exec(ctx,
-		`DELETE FROM invites WHERE org_id = $1 AND LOWER(email) = $2 AND accepted_at IS NULL AND expires_at <= NOW()`,
-		orgID, domain.NormalizeEmail(email))
+		`DELETE FROM invites WHERE org_id = $1 AND LOWER(email) = $2 AND accepted_at IS NULL AND expires_at <= NOW()
+		   AND (invited_by IS NULL OR invited_by = ANY($3))`,
+		orgID, domain.NormalizeEmail(email), lockedSenders)
 	return err
 }
 
@@ -652,13 +679,15 @@ func (r *OrgRepo) FindExpiringInvites(ctx context.Context, window time.Duration)
 	return invites, nil
 }
 
-// DeleteExpiredInvites removes all pending invites that have passed their expiry time.
-// Returns the number of deleted invites.
+// DeleteExpiredInvites removes all pending invites that have passed their
+// expiry time and returns how many it deleted. It goes in batches that skip
+// rows another transaction holds (see deleteSkipLocked), so it never waits
+// on or deadlocks with an account deletion clearing their sender, or with
+// an invite replacing one of them.
 func (r *OrgRepo) DeleteExpiredInvites(ctx context.Context) (int, error) {
-	tag, err := r.db.Exec(ctx,
-		`DELETE FROM invites WHERE accepted_at IS NULL AND expires_at < NOW()`)
+	n, err := deleteSkipLocked(ctx, r.db, "invites", `accepted_at IS NULL AND expires_at < NOW()`)
 	if err != nil {
-		return 0, fmt.Errorf("delete expired invites: %w", err)
+		return int(n), fmt.Errorf("delete expired invites: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	return int(n), nil
 }

@@ -67,10 +67,8 @@ func (r *EmailVerificationRepo) LatestIssuedAt(ctx context.Context, userID uuid.
 	return *latest, true, nil
 }
 
+// DeleteExpired removes expired verification tokens in batches that skip
+// rows another transaction holds (see deleteSkipLocked).
 func (r *EmailVerificationRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM email_verification_tokens WHERE expires_at < NOW()`)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	return deleteSkipLocked(ctx, r.db, "email_verification_tokens", `expires_at < NOW()`)
 }

@@ -36,9 +36,12 @@ type Webhook struct {
 	// open: until then every delivery is also signed with the previous
 	// secret.
 	PreviousSecretExpiresAt *time.Time `json:"previous_secret_expires_at,omitempty"`
-	// SecretUnavailable reports that the stored secret cannot be decrypted
-	// (encryption.key missing or changed). Deliveries are skipped until the
-	// key is restored or the secret is rotated.
+	// SecretUnavailable reports that the stored secret cannot be used to
+	// sign: it is encrypted and encryption.key is missing or changed, or it
+	// is ciphertext that lost its encryption flag (000059 rolled back and
+	// applied again) and no key opens it. Deliveries are skipped, and the
+	// webhook cannot be turned on (409), until the key is configured or the
+	// secret is rotated.
 	SecretUnavailable bool      `json:"secret_unavailable,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`

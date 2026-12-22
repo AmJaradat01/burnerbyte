@@ -295,13 +295,15 @@ func (r *APIKeyRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// DeleteExpiredKeys removes expired keys that were revoked, or expired more
+// than 30 days ago, in batches that skip rows another transaction holds (see
+// deleteSkipLocked): account deletion revokes and clears the keys its user
+// created or revoked, and never waits on or deadlocks with this cleanup.
 func (r *APIKeyRepo) DeleteExpiredKeys(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx,
-		`DELETE FROM api_keys
-		 WHERE (expires_at < NOW() AND revoked_at IS NOT NULL)
-		    OR (expires_at < NOW() - INTERVAL '30 days')`)
+	n, err := deleteSkipLocked(ctx, r.db, "api_keys",
+		`(expires_at < NOW() AND revoked_at IS NOT NULL) OR (expires_at < NOW() - INTERVAL '30 days')`)
 	if err != nil {
-		return 0, fmt.Errorf("delete expired api keys: %w", err)
+		return n, fmt.Errorf("delete expired api keys: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
 }

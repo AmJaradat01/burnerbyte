@@ -15,8 +15,10 @@ type secretStore interface {
 // PrepareSecrets runs at startup. With an encryption key it encrypts, in
 // place, every signing secret still stored in plaintext; the secret values
 // are unchanged, so receivers keep verifying. Without a key it warns about
-// secrets that were encrypted earlier and can no longer be read: their
-// deliveries are skipped until the key is restored or the secret rotated.
+// secrets that were encrypted earlier and can no longer be read, including
+// ciphertext whose encryption flag was lost in a 000059 rollback: their
+// deliveries are skipped, and the webhooks cannot be turned on, until the
+// key is restored or the secret rotated.
 // Failures are logged, never fatal; the webhook maintenance job retries the
 // encryption.
 func PrepareSecrets(ctx context.Context, store secretStore, encryptionEnabled bool) {
@@ -40,6 +42,6 @@ func PrepareSecrets(ctx context.Context, store secretStore, encryptionEnabled bo
 		return
 	}
 	if n > 0 {
-		slog.Error("webhook signing secrets are encrypted but no encryption key is configured: their deliveries are skipped; restore encryption.key or rotate the secrets", "count", n)
+		slog.Error("webhook signing secrets are encrypted but no encryption key is configured: their deliveries are skipped and the webhooks cannot be turned on; configure ENCRYPTION_KEY or rotate the secrets", "count", n)
 	}
 }

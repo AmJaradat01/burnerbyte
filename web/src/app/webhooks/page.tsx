@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { copyToClipboard } from "@/lib/clipboard";
@@ -12,7 +12,9 @@ import { clampPage } from "@/lib/pagination";
 import {
   webhookHealth, failureStreakLabel, disableWarning, rotationOverlapActive,
   rotateSecretBody, createWebhookBody, updateWebhookBody, ROTATION_OVERLAP_HOURS,
+  canEnableWebhook,
 } from "@/lib/webhook-health";
+import { SecretUnavailableNotice } from "@/components/webhooks/secret-unavailable-notice";
 import { TeamSwitcher } from "@/components/layout/team-switcher";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -154,7 +156,8 @@ export default function WebhooksPage() {
   const total = data?.total ?? data?.data?.length ?? 0;
   const activeCount = (data?.data ?? []).filter((w) => w.active).length;
   const failingCount = (data?.data ?? []).filter((w) => w.active && webhookHealth(w).streak > 0).length;
-  const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason).length;
+  const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason && !w.secret_unavailable).length;
+  const unreadableCount = (data?.data ?? []).filter((w) => w.secret_unavailable).length;
 
   return (
     <div className="space-y-6">
@@ -168,7 +171,7 @@ export default function WebhooksPage() {
             <h1 className="text-headline">Webhooks</h1>
             <p className="text-sm text-muted-foreground tabular-nums">
               {total > 0
-                ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""}${autoDisabledCount > 0 ? `, ${autoDisabledCount} auto-disabled` : ""} · ${team.name}`
+                ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""}${autoDisabledCount > 0 ? `, ${autoDisabledCount} auto-disabled` : ""}${unreadableCount > 0 ? `, ${unreadableCount} with an unreadable secret` : ""} · ${team.name}`
                 : `HTTP callbacks for events in ${team.name}.`}
             </p>
           </div>
@@ -259,7 +262,7 @@ function WebhookStatusBadge({ webhook: w }: { webhook: Webhook }) {
       return <Badge variant="secondary" className="text-[10px]">Disabled</Badge>;
     case "secret-unavailable":
       return (
-        <Badge variant="destructive" className="gap-1 text-[10px]" title="The signing secret cannot be decrypted; deliveries are skipped. Restore the encryption key or rotate the secret.">
+        <Badge variant="destructive" className="gap-1 text-[10px]" title="The signing secret cannot be read on this server; deliveries are skipped. Rotate the secret, or configure the ENCRYPTION_KEY it was encrypted with.">
           <KeyRound className="h-2.5 w-2.5" /> Secret unreadable
         </Badge>
       );
@@ -307,16 +310,24 @@ function FailureStreakNotice({ webhook: w }: { webhook: Webhook }) {
 }
 
 /** Secret problems and an open rotation overlap. */
-function SecretNotice({ webhook: w }: { webhook: Webhook }) {
+function SecretNotice({ webhook: w, orgId, teamId, canManage }: { webhook: Webhook; orgId: string; teamId: string; canManage: boolean }) {
   if (w.secret_unavailable) {
     return (
-      <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-sm flex items-start gap-2" role="status">
-        <KeyRound className="h-4 w-4 mt-0.5 shrink-0 text-destructive" aria-hidden="true" />
-        <p className="text-xs text-muted-foreground">
-          <span className="font-medium text-destructive">The signing secret cannot be decrypted.</span>{" "}
-          Deliveries are skipped until the server&apos;s encryption key is restored or the secret is rotated.
-        </p>
-      </div>
+      <SecretUnavailableNotice
+        webhook={w}
+        rotateAction={canManage ? (
+          <RotateSecretDialog
+            orgId={orgId}
+            teamId={teamId}
+            webhook={w}
+            trigger={
+              <Button variant="outline" size="sm" className="h-8 gap-1">
+                <KeyRound className="h-3.5 w-3.5" /> Rotate secret
+              </Button>
+            }
+          />
+        ) : undefined}
+      />
     );
   }
   if (rotationOverlapActive(w)) {
@@ -340,6 +351,14 @@ function SecretNotice({ webhook: w }: { webhook: Webhook }) {
  * endpoint was failing, and re-enabling resets its failure budget.
  */
 function ActiveToggle({ webhook: w, onToggleActive }: { webhook: Webhook; onToggleActive: (v: boolean) => void }) {
+  if (!canEnableWebhook(w)) {
+    // The server refuses to turn it on (409) until the secret is rotated.
+    return (
+      <span title="Rotate the signing secret before turning this webhook on">
+        <Switch checked={false} disabled aria-label="Enable (rotate the signing secret first)" size="sm" />
+      </span>
+    );
+  }
   if (!w.active && w.disabled_reason) {
     return (
       <ReEnableButton webhook={w} onConfirm={() => onToggleActive(true)} compact />
@@ -366,7 +385,9 @@ function ReEnableButton({ webhook: w, onConfirm, compact = false }: { webhook: W
 
 /** Why the dispatcher disabled this webhook, with a way to turn it back on. */
 function AutoDisabledNotice({ webhook: w, canManage, onReEnable }: { webhook: Webhook; canManage: boolean; onReEnable: () => void }) {
-  if (w.active || !w.disabled_reason) return null;
+  // An unreadable secret is explained (with its fix) by SecretNotice;
+  // re-enabling would be refused until the secret is rotated.
+  if (w.active || !w.disabled_reason || w.secret_unavailable) return null;
   return (
     <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-sm flex items-start gap-2" role="status">
       <Power className="h-4 w-4 mt-0.5 shrink-0 text-destructive" aria-hidden="true" />
@@ -542,6 +563,14 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
           </div>
         </TableCell>
       </TableRow>
+      {/* An unreadable secret is shown with its fix without expanding. */}
+      {w.secret_unavailable && !expanded && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={5} className="pt-0 border-t-0">
+            <SecretNotice webhook={w} orgId={orgId} teamId={teamId} canManage={canManage} />
+          </TableCell>
+        </TableRow>
+      )}
       {/* Expanded: stats + delivery logs */}
       {expanded && (
         <TableRow>
@@ -549,7 +578,7 @@ function WebhookTableRow({ webhook: w, expanded, onToggleExpand, onToggleActive,
             <div className="px-4 py-3 bg-muted/20 animate-in fade-in slide-in-from-top-1 duration-150 space-y-3">
               <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
               <FailureStreakNotice webhook={w} />
-              <SecretNotice webhook={w} />
+              <SecretNotice webhook={w} orgId={orgId} teamId={teamId} canManage={canManage} />
               {/* Stats summary */}
               {stats && stats.total_deliveries > 0 && (
                 <div className="flex items-center gap-4 text-xs text-muted-foreground pb-2 border-b">
@@ -613,7 +642,7 @@ function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggleActive
       {/* Actions */}
       <AutoDisabledNotice webhook={w} canManage={canManage} onReEnable={() => onToggleActive(true)} />
       <FailureStreakNotice webhook={w} />
-      <SecretNotice webhook={w} />
+      <SecretNotice webhook={w} orgId={orgId} teamId={teamId} canManage={canManage} />
 
       <div className="flex items-center gap-1.5 pt-1 border-t">
         {canManage && <ActiveToggle webhook={w} onToggleActive={onToggleActive} />}
@@ -971,7 +1000,7 @@ function EditStatusBanner({ webhook }: { webhook: Webhook }) {
   const label =
     h.state === "auto-disabled" ? `Auto-disabled: ${webhook.disabled_reason}` :
     h.state === "disabled" ? "Disabled" :
-    h.state === "secret-unavailable" ? "Signing secret cannot be decrypted; deliveries are skipped" :
+    h.state === "secret-unavailable" ? "Signing secret cannot be read on this server; deliveries are skipped until it is rotated" :
     h.state === "failing" ? `Failing: ${failureStreakLabel(h)}` :
     h.state === "healthy" ? "Healthy" : "No deliveries yet";
   return (
@@ -991,7 +1020,7 @@ function overlapLabel(hours: number): string {
   return `${days} day${days === 1 ? "" : "s"}`;
 }
 
-function RotateSecretDialog({ orgId, teamId, webhook }: { orgId: string; teamId: string; webhook: Webhook }) {
+function RotateSecretDialog({ orgId, teamId, webhook, trigger }: { orgId: string; teamId: string; webhook: Webhook; trigger?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [overlapHours, setOverlapHours] = useState<number>(24);
   const [confirming, setConfirming] = useState(false);
@@ -1028,9 +1057,11 @@ function RotateSecretDialog({ orgId, teamId, webhook }: { orgId: string; teamId:
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) close(); else setOpen(true); }}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" aria-label="Rotate signing secret" title="Rotate signing secret">
-          <KeyRound className="h-3.5 w-3.5" />
-        </Button>
+        {trigger ?? (
+          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" aria-label="Rotate signing secret" title="Rotate signing secret">
+            <KeyRound className="h-3.5 w-3.5" />
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
@@ -1055,6 +1086,7 @@ function RotateSecretDialog({ orgId, teamId, webhook }: { orgId: string; teamId:
               {result.previous_secret_expires_at
                 ? `Until ${new Date(result.previous_secret_expires_at).toLocaleString()}, deliveries carry a v1= signature for each secret. Update your receiver before then.`
                 : "The previous secret no longer signs deliveries. Update your receiver now."}
+              {!webhook.active && " The webhook is still off: turn it on once your receiver has the new secret."}
             </p>
             <Button onClick={close} className="w-full">Done</Button>
           </div>
@@ -1078,7 +1110,7 @@ function RotateSecretDialog({ orgId, teamId, webhook }: { orgId: string; teamId:
               </div>
               <p className="text-xs text-muted-foreground">
                 {!allowOverlap
-                  ? "The current secret cannot be decrypted, so it cannot sign during an overlap."
+                  ? "The current secret cannot be read, so it cannot sign during an overlap."
                   : hours > 0
                     ? "During the overlap every delivery carries two v1= signatures, one per secret. Your receiver must accept a request when any entry matches."
                     : "The old secret stops signing immediately; deliveries fail verification until your receiver has the new one."}

@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   webhookHealth, failureStreakLabel, disableWarning, rotationOverlapActive,
   rotateSecretBody, createWebhookBody, updateWebhookBody,
+  canEnableWebhook, secretUnavailableMessage,
 } from "./webhook-health";
 import type { Webhook } from "@/types";
 
@@ -41,6 +42,32 @@ describe("webhookHealth", () => {
     expect(webhookHealth(hook({ secret_unavailable: true })).state).toBe("secret-unavailable");
     expect(webhookHealth(hook()).state).toBe("idle");
     expect(failureStreakLabel(webhookHealth(hook({ consecutive_failures: 1 })))).toBe("1 of 20 consecutive failures");
+  });
+});
+
+describe("unreadable signing secret", () => {
+  it("takes precedence over the disabled states", () => {
+    // A webhook 000059's rollback deactivated, then re-upgraded without the
+    // key: its reason says "upgrade again", but the secret is the problem.
+    expect(webhookHealth(hook({ active: false, secret_unavailable: true })).state).toBe("secret-unavailable");
+    expect(webhookHealth(hook({ active: false, disabled_reason: "upgrade again", secret_unavailable: true })).state).toBe("secret-unavailable");
+    expect(webhookHealth(hook({ active: true, secret_unavailable: true, consecutive_failures: 4 })).state).toBe("secret-unavailable");
+  });
+
+  it("cannot be turned on until rotated", () => {
+    expect(canEnableWebhook(hook({ active: false, secret_unavailable: true }))).toBe(false);
+    // Turning it off stays possible.
+    expect(canEnableWebhook(hook({ active: true, secret_unavailable: true }))).toBe(true);
+    expect(canEnableWebhook(hook({ active: false }))).toBe(true);
+    expect(canEnableWebhook(hook({ active: false, secret_unavailable: false }))).toBe(true);
+  });
+
+  it("tells the user how to recover", () => {
+    const off = secretUnavailableMessage(hook({ active: false }));
+    expect(off.detail).toContain("cannot be turned on");
+    expect(off.detail).toContain("Rotate the secret");
+    expect(off.detail).toContain("ENCRYPTION_KEY");
+    expect(secretUnavailableMessage(hook()).detail).not.toContain("cannot be turned on");
   });
 });
 
