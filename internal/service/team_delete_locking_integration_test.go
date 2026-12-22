@@ -128,12 +128,12 @@ func TestDeleteTeam_RelistsUsersUnderLockIntegration(t *testing.T) {
 	}
 
 	var stale int
-	deleteTeamAttemptHook = func(_ int, err error) {
-		if errors.Is(err, errTeamDeleteLocksStale) {
+	scopeAttemptHook = func(err error) {
+		if errors.Is(err, errScopeUsersStale) {
 			stale++
 		}
 	}
-	t.Cleanup(func() { deleteTeamAttemptHook = nil })
+	t.Cleanup(func() { scopeAttemptHook = nil })
 
 	done := make(chan error, 1)
 	go func() { done <- teamSvc.DeleteTeam(ctx, fx.org, fx.team) }()

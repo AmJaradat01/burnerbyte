@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -536,18 +535,11 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 	// a key left behind accepts mail for an inbox that no longer exists and
 	// the message is then dropped without a bounce.
 	var addrs []string
-	for attempt := 1; ; attempt++ {
+	err = withScopeRetry(func() error {
+		var err error
 		addrs, err = s.deleteTeamTx(ctx, id)
-		if deleteTeamAttemptHook != nil {
-			deleteTeamAttemptHook(attempt, err)
-		}
-		if !errors.Is(err, errTeamDeleteLocksStale) {
-			break
-		}
-		if attempt == deletionLockAttempts {
-			return errors.New("the team kept changing while it was being deleted; try again")
-		}
-	}
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -556,62 +548,31 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 	return nil
 }
 
-// errTeamDeleteLocksStale reports that a user gained rows on the team
-// between listing the team's users and locking the team; deleteTeamTx rolls
-// back and DeleteTeam starts over with the new set.
-var errTeamDeleteLocksStale = errors.New("team users changed while taking the deletion locks")
-
-// deleteTeamAttemptHook, when set (tests only), sees each deleteTeamTx
-// attempt and its result.
-var deleteTeamAttemptHook func(attempt int, err error)
-
-// deleteTeamTx deletes the team in one transaction that follows the global
-// lock order (see postgres.LockUserAccess): the team-leads guard lock, then
-// LockUserAccess for every user whose rows the delete removes or whose own
-// deletion would update rows it removes (members, inbox and webhook
-// creators, ...), then the rows. Account deletion, org deactivation and
-// member removal take the same per-user lock before touching those rows, so
-// they queue behind the team delete (or it behind them) instead of each
-// holding rows the other needs.
-//
-// The users are listed before the team is locked; once the team, its
-// assignments and inboxes are locked no one can gain rows on it, so the list
-// is read again and, if someone was added meanwhile, the transaction starts
-// over with the larger set (taking the extra lock now would break the order).
+// deleteTeamTx deletes the team in one transaction under the global lock
+// order (see scope_locking.go): the team-leads guard lock, then the access
+// lock of every user with rows on the team, then the team, assignment and
+// inbox rows. Account deletion, org deactivation and member removal take the
+// same per-user lock before touching those rows, so they queue behind the
+// team delete (or it behind them) instead of each holding rows the other
+// needs.
 func (s *TeamService) deleteTeamTx(ctx context.Context, id uuid.UUID) ([]string, error) {
 	var addrs []string
 	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, id); err != nil {
 			return err
 		}
-		teamRepoTx := s.teamRepo.WithTx(tx)
-		users, err := teamRepoTx.TeamRowUserIDs(ctx, id)
-		if err != nil {
-			return err
-		}
-		if err := lockUserAccess(ctx, tx, users...); err != nil {
-			return err
-		}
-		if err := teamRepoTx.LockForDelete(ctx, id); err != nil {
+		if err := lockScope(ctx, tx, postgres.RowScope{TeamIDs: []uuid.UUID{id}}, nil); err != nil {
 			if errors.Is(err, postgres.ErrNotFound) {
 				return notFound("team not found")
 			}
 			return err
 		}
-		now, err := teamRepoTx.TeamRowUserIDs(ctx, id)
-		if err != nil {
-			return err
-		}
-		for _, u := range now {
-			if !slices.Contains(users, u) {
-				return errTeamDeleteLocksStale
-			}
-		}
+		var err error
 		addrs, err = s.inboxRepo.WithTx(tx).LockTeamInboxAddresses(ctx, id)
 		if err != nil {
 			return err
 		}
-		return teamRepoTx.Delete(ctx, id)
+		return s.teamRepo.WithTx(tx).Delete(ctx, id)
 	})
 	return addrs, err
 }
@@ -980,82 +941,83 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 
 	var removedMembers []domain.TransferRemoved
 	var addrs []string
-	err = withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgTeams, targetOrgID); err != nil {
-			return err
-		}
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, teamID); err != nil {
-			return err
-		}
-		teamRepoTx := s.teamRepo.WithTx(tx)
-		targetCount, err := teamRepoTx.CountByOrg(ctx, targetOrgID)
-		if err != nil {
-			return err
-		}
-		if targetCount >= maxTeams {
-			return fmt.Errorf("target organization has reached its team limit (%d)", maxTeams)
-		}
-
-		// 1. Expire the team's inboxes before their assignments go away.
-		// Lock the assignments first, so an inbox create on them either
-		// commits before this (and is expired with the rest) or fails;
-		// otherwise its inbox would be removed by the assignment cascade
-		// below without its address being collected for key removal.
-		// The members whose memberships and inboxes this touches, in the
-		// order account deletion and member removal take them.
-		members, err := teamRepoTx.ListMemberUserIDs(ctx, teamID)
-		if err != nil {
-			return err
-		}
-		if err := lockUserAccess(ctx, tx, members...); err != nil {
-			return err
-		}
-		if s.inboxRepo != nil {
-			if err := s.inboxRepo.WithTx(tx).LockTeamAssignments(ctx, teamID); err != nil {
+	err = withScopeRetry(func() error {
+		removedMembers, addrs = nil, nil
+		return withTx(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgTeams, targetOrgID); err != nil {
 				return err
 			}
-			addrs, err = s.inboxRepo.WithTx(tx).ExpireByTeam(ctx, teamID)
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, teamID); err != nil {
+				return err
+			}
+			teamRepoTx := s.teamRepo.WithTx(tx)
+			targetCount, err := teamRepoTx.CountByOrg(ctx, targetOrgID)
 			if err != nil {
-				return fmt.Errorf("expire team inboxes: %w", err)
-			}
-		}
-
-		// 2. Remove the assignments (domains stay with the source org).
-		if err := teamRepoTx.RemoveDomainAssignments(ctx, teamID); err != nil {
-			return err
-		}
-
-		// 3. Drop members who aren't in the target org.
-		memberIDs, err := teamRepoTx.ListMemberUserIDs(ctx, teamID)
-		if err != nil {
-			return err
-		}
-		orgRepoTx := s.orgRepo.WithTx(tx)
-		userRepoTx := s.userRepo.WithTx(tx)
-		var removeIDs []uuid.UUID
-		for _, uid := range memberIDs {
-			if _, err := orgRepoTx.GetMembership(ctx, uid, targetOrgID); err == nil {
-				continue
-			} else if !errors.Is(err, postgres.ErrNotFound) {
 				return err
 			}
-			rm := domain.TransferRemoved{UserID: uid}
-			if u, uErr := userRepoTx.GetByID(ctx, uid); uErr == nil && u != nil {
-				rm.Email = u.Email
-				rm.DisplayName = u.DisplayName
+			if targetCount >= maxTeams {
+				return fmt.Errorf("target organization has reached its team limit (%d)", maxTeams)
 			}
-			removedMembers = append(removedMembers, rm)
-			removeIDs = append(removeIDs, uid)
-		}
-		if err := teamRepoTx.BulkDeleteMemberships(ctx, teamID, removeIDs); err != nil {
-			return err
-		}
 
-		// 4. Move the team.
-		if _, err := tx.Exec(ctx, `UPDATE teams SET org_id = $1 WHERE id = $2`, targetOrgID, teamID); err != nil {
-			return err
-		}
-		return nil
+			// 1. Expire the team's inboxes before their assignments go away.
+			// First lock every user with rows on the team (members whose
+			// memberships go, creators of the inboxes that expire and go
+			// with the assignments), then the team's rows, in the global
+			// lock order. The assignment locks also make an inbox create on
+			// them either commit before this (and be expired with the rest)
+			// or fail; otherwise its inbox would be removed by the
+			// assignment cascade below without its address being collected
+			// for key removal.
+			if err := lockScope(ctx, tx, postgres.RowScope{TeamIDs: []uuid.UUID{teamID}}, nil); err != nil {
+				if errors.Is(err, postgres.ErrNotFound) {
+					return notFound("team not found")
+				}
+				return err
+			}
+			if s.inboxRepo != nil {
+				addrs, err = s.inboxRepo.WithTx(tx).ExpireByTeam(ctx, teamID)
+				if err != nil {
+					return fmt.Errorf("expire team inboxes: %w", err)
+				}
+			}
+
+			// 2. Remove the assignments (domains stay with the source org).
+			if err := teamRepoTx.RemoveDomainAssignments(ctx, teamID); err != nil {
+				return err
+			}
+
+			// 3. Drop members who aren't in the target org.
+			memberIDs, err := teamRepoTx.ListMemberUserIDs(ctx, teamID)
+			if err != nil {
+				return err
+			}
+			orgRepoTx := s.orgRepo.WithTx(tx)
+			userRepoTx := s.userRepo.WithTx(tx)
+			var removeIDs []uuid.UUID
+			for _, uid := range memberIDs {
+				if _, err := orgRepoTx.GetMembership(ctx, uid, targetOrgID); err == nil {
+					continue
+				} else if !errors.Is(err, postgres.ErrNotFound) {
+					return err
+				}
+				rm := domain.TransferRemoved{UserID: uid}
+				if u, uErr := userRepoTx.GetByID(ctx, uid); uErr == nil && u != nil {
+					rm.Email = u.Email
+					rm.DisplayName = u.DisplayName
+				}
+				removedMembers = append(removedMembers, rm)
+				removeIDs = append(removeIDs, uid)
+			}
+			if err := teamRepoTx.BulkDeleteMemberships(ctx, teamID, removeIDs); err != nil {
+				return err
+			}
+
+			// 4. Move the team.
+			if _, err := tx.Exec(ctx, `UPDATE teams SET org_id = $1 WHERE id = $2`, targetOrgID, teamID); err != nil {
+				return err
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

@@ -433,16 +433,6 @@ func (r *InboxRepo) LockDomainInboxAddresses(ctx context.Context, domainID uuid.
 		`SELECT i.full_address FROM inboxes i WHERE i.domain_id = $1`, domainID)
 }
 
-// LockTeamAssignments locks the team's domain assignment rows, so an inbox
-// create on them waits for, or fails after, the caller's transaction.
-func (r *InboxRepo) LockTeamAssignments(ctx context.Context, teamID uuid.UUID) error {
-	if _, err := r.db.Exec(ctx,
-		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
-		return fmt.Errorf("lock team assignments: %w", err)
-	}
-	return nil
-}
-
 // LockForInboxCreate takes the row locks an inbox create holds until it
 // commits: FOR KEY SHARE on the domain, the domain assignment and the
 // creator's team membership, in that order. Every path that removes one of
