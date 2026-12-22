@@ -66,6 +66,10 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       TEST_DATABASE_URL: postgres://burnerbyte:burnerbyte@localhost:5432/burnerbyte_test?sslmode=disable
+      # Runs the real-Redis integration tests (Lua rate limiter, SET NX
+      # lockout, config-reload pub/sub; see internal/testutil/redistest),
+      # which skip without it. Unit tests keep using miniredis.
+      TEST_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
