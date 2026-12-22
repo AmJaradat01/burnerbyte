@@ -4514,6 +4514,7 @@
           "Teams"
         ],
         "summary": "List teams",
+        "description": "Any member of the organization may call this. Roles with `org.teams.manage` (and system admins) get every team; everyone else gets only the teams they belong to. `org.view` is not required, so a member whose custom role leaves it out still gets their own teams. API keys are refused.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -4528,6 +4529,9 @@
         "responses": {
           "200": {
             "description": "Team list"
+          },
+          "403": {
+            "description": "Not a member of the organization, or an API key"
           }
         }
       }
