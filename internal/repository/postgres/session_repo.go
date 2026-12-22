@@ -233,12 +233,17 @@ func (r *SessionRepo) RevokeOldestExceeding(ctx context.Context, userID uuid.UUI
 // sign-ins can be cut off too.
 func (r *SessionRepo) RevokeOldestExceedingFamilies(ctx context.Context, userID uuid.UUID, keep int) ([]uuid.UUID, error) {
 	rows, err := r.db.Query(ctx,
-		`WITH ranked AS (
-			SELECT id,
-			       ROW_NUMBER() OVER (ORDER BY last_used_at DESC, created_at DESC) AS rn
+		`WITH live AS (
+			-- Locked on their own: PostgreSQL refuses FOR UPDATE in a query
+			-- with a window function, which made every eviction fail.
+			SELECT id, last_used_at, created_at
 			FROM sessions
 			WHERE user_id = $1 AND revoked = FALSE AND expires_at > NOW()
 			FOR UPDATE SKIP LOCKED
+		), ranked AS (
+			SELECT id,
+			       ROW_NUMBER() OVER (ORDER BY last_used_at DESC, created_at DESC) AS rn
+			FROM live
 		)
 		UPDATE sessions SET revoked = TRUE
 		WHERE id IN (SELECT id FROM ranked WHERE rn > $2)
