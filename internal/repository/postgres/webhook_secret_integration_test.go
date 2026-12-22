@@ -121,6 +121,91 @@ func TestIntegration_WebhookSecretEncryption(t *testing.T) {
 	}
 }
 
+// One value that cannot be encrypted must not leave the others in plaintext,
+// and a value that is already ciphertext (its flag lost to a rollback of
+// 000059 by v1.27.1 or earlier) is flagged, never encrypted a second time.
+func TestIntegration_EncryptPlaintextSecretsIsPerRow(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	enc, err := appcrypto.NewEncryptor(testEncKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, err := appcrypto.NewEncryptor("1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := NewWebhookRepo(pool).WithEncryptor(enc)
+	teamID, userID := seedWebhookTeam(t, pool)
+
+	// insert stores a row as-is, flagged as plaintext. Rows are processed
+	// in id order, so the bad one gets the lowest id and comes first.
+	insert := func(id uuid.UUID, stored string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO webhooks (id, team_id, created_by, url, secret, secret_encrypted, events, active)
+			 VALUES ($1,$2,$3,'https://example.test/p',$4,FALSE,'["email.received"]'::jsonb,TRUE)`,
+			id, teamID, userID, stored); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM webhooks WHERE id=$1`, id) })
+	}
+	const plainSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const sealedSecret = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+	// Sealed with a key that is not the configured one: it cannot be told
+	// from a plaintext secret, and encrypting it again overflows the column.
+	foreign, err := otherKey.Encrypt(plainSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := uuid.MustParse("00000000-0000-4000-8000-" + uuid.New().String()[24:])
+	insert(bad, foreign)
+
+	plain := uuid.New()
+	insert(plain, plainSecret)
+
+	ciphertext, err := enc.Encrypt(sealedSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lostFlag := uuid.New()
+	insert(lostFlag, ciphertext)
+
+	n, err := repo.EncryptPlaintextSecrets(ctx)
+	if err == nil || !strings.Contains(err.Error(), "could not be encrypted") {
+		t.Fatalf("err = %v, want the failed row reported", err)
+	}
+	if n < 2 {
+		t.Fatalf("n = %d, want the two good rows (and any other plaintext rows) counted", n)
+	}
+
+	if s, e, _, _ := storedSecret(t, pool, bad); e || s != foreign {
+		t.Fatalf("bad row changed: encrypted=%v len=%d", e, len(s))
+	}
+	if s, e, _, _ := storedSecret(t, pool, plain); !e || s == plainSecret {
+		t.Fatalf("plaintext row after a failing row: encrypted=%v", e)
+	}
+	if got, err := repo.GetByID(ctx, plain); err != nil || got.Secret != plainSecret {
+		t.Fatalf("plaintext row reads as %q (%v)", got.Secret, err)
+	}
+	if s, e, _, _ := storedSecret(t, pool, lostFlag); !e || s != ciphertext {
+		t.Fatalf("already-encrypted row: encrypted=%v, stored value changed=%v (len %d -> %d)", e, s != ciphertext, len(ciphertext), len(s))
+	}
+	if got, err := repo.GetByID(ctx, lostFlag); err != nil || got.Secret != sealedSecret || got.SecretUnavailable {
+		t.Fatalf("already-encrypted row reads as %d chars (%v)", len(got.Secret), err)
+	}
+
+	// The next run retries only the bad row and fails the same way, without
+	// touching the others.
+	if _, err := repo.EncryptPlaintextSecrets(ctx); err == nil {
+		t.Fatal("second run: the bad row was not reported again")
+	}
+	if s, _, _, _ := storedSecret(t, pool, lostFlag); s != ciphertext {
+		t.Fatal("second run re-encrypted a sealed value")
+	}
+}
+
 // Rotation with an overlap keeps the old secret for signing until the window
 // ends; without one, the old secret is gone at once.
 func TestIntegration_WebhookSecretRotation(t *testing.T) {

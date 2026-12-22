@@ -48,7 +48,10 @@ func (s *EmailService) checkInboxAccess(ctx context.Context, inboxID, userID uui
 	}
 	// An API key may only reach inboxes on its own team's domains.
 	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inboxID); err != nil {
-		return nil, notFound(notFoundMsg)
+		if errors.Is(err, errInboxOutsideKeyTeam) {
+			return nil, notFound(notFoundMsg)
+		}
+		return nil, err
 	}
 	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, perm); err != nil {
 		return nil, err

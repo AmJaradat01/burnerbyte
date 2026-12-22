@@ -13,6 +13,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 const (
@@ -268,7 +269,32 @@ var (
 	// ErrAPIKeyScope is returned when an API key lacks the scope a team
 	// permission check asks for.
 	ErrAPIKeyScope = errors.New("API key is missing the required scope")
+	// ErrCheckFailed is wrapped around a lookup error that kept a check
+	// from completing (the database timed out, was unreachable or ran out
+	// of connections). It is not a denial: the caller may well hold the
+	// permission. Callers still refuse the request, but answer it as a
+	// server error, and a live socket re-checks later instead of closing
+	// for good. Every other error from a check is a denial.
+	ErrCheckFailed = errors.New("permission check could not be completed")
 )
+
+// checkFailed wraps a lookup error in ErrCheckFailed, keeping the cause
+// reachable through errors.Is and errors.As.
+func checkFailed(err error) error { return fmt.Errorf("%w: %w", ErrCheckFailed, err) }
+
+// isNotFound reports whether a repository lookup found no row: the
+// membership, team or org does not exist, which is an answer. Any other
+// error means the lookup itself failed.
+func isNotFound(err error) bool { return errors.Is(err, postgres.ErrNotFound) }
+
+// lookupErr classifies a failed lookup: denial when the row does not exist,
+// ErrCheckFailed otherwise.
+func lookupErr(err, denial error) error {
+	if isNotFound(err) {
+		return denial
+	}
+	return checkFailed(err)
+}
 
 // orgTeamOverridePermission is the org permission that lets an org-level role
 // manage team memberships (role changes, removals) in teams the actor does not
@@ -330,6 +356,7 @@ func (c *Checker) HasOrgPermission(r *http.Request, orgID uuid.UUID, permissionK
 
 // RequireOrgPermission checks if the user's org role has the specified permission key.
 // System admins bypass. Returns ErrNotOrgMember if not a member, ErrInsufficientOrg if lacking permission.
+// A membership lookup that fails returns ErrCheckFailed instead.
 func (c *Checker) RequireOrgPermission(r *http.Request, orgID uuid.UUID, permissionKey string) error {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
@@ -340,7 +367,7 @@ func (c *Checker) RequireOrgPermission(r *http.Request, orgID uuid.UUID, permiss
 	}
 	m, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
 	if err != nil {
-		return ErrNotOrgMember
+		return lookupErr(err, ErrNotOrgMember)
 	}
 	if c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
 		return nil
@@ -368,6 +395,10 @@ func (c *Checker) RequireTeamPermission(r *http.Request, orgID, teamID uuid.UUID
 // on every call: the key's team binding, the key's own scopes, and the
 // permissions its creator holds right now. A creator who is demoted after
 // minting a key therefore cannot keep using the wider grant through it.
+//
+// A lookup that fails, rather than finding no team or membership, returns
+// ErrCheckFailed wrapping the cause, unless the permission is granted
+// regardless.
 func (c *Checker) RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uuid.UUID, permissionKey string) error {
 	uc := auth.GetUser(ctx)
 	if uc == nil {
@@ -393,26 +424,40 @@ func (c *Checker) RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uu
 	// orgID with another org's teamID and act across the tenant boundary.
 	teamOrgID, err := c.team.GetTeamOrgID(ctx, teamID)
 	if err != nil {
-		return ErrNotTeamMember
+		return lookupErr(err, ErrNotTeamMember)
 	}
 	if teamOrgID != orgID {
 		return ErrNotTeamMember
 	}
 
 	// Org-level fallback: only an explicit grant of this team key on the
-	// caller's org-scoped role counts.
-	m, err := c.org.GetMembership(ctx, uc.UserID, orgID)
-	if err == nil && c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
+	// caller's org-scoped role counts. A failed lookup here is kept: if the
+	// team role does not grant the permission either, the answer is "could
+	// not check", not a denial, since the org role might have granted it.
+	m, orgErr := c.org.GetMembership(ctx, uc.UserID, orgID)
+	if orgErr == nil && c.cache != nil && c.cache.HasPermission(ScopeOrg, m.Role, permissionKey) {
 		return nil
+	}
+	if orgErr != nil && isNotFound(orgErr) {
+		orgErr = nil
 	}
 
 	// Team-level check
 	tm, err := c.team.GetMembership(ctx, uc.UserID, teamID)
 	if err != nil {
+		if !isNotFound(err) {
+			return checkFailed(err)
+		}
+		if orgErr != nil {
+			return checkFailed(orgErr)
+		}
 		return ErrNotTeamMember
 	}
 	if c.cache != nil && c.cache.HasPermission(ScopeTeam, tm.Role, permissionKey) {
 		return nil
+	}
+	if orgErr != nil {
+		return checkFailed(orgErr)
 	}
 	return ErrInsufficientTeam
 }
@@ -437,11 +482,11 @@ func (c *Checker) RequireRankAbove(r *http.Request, orgID, targetUserID uuid.UUI
 	}
 	actorMembership, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
 	if err != nil {
-		return ErrNotOrgMember
+		return lookupErr(err, ErrNotOrgMember)
 	}
 	targetMembership, err := c.org.GetMembership(r.Context(), targetUserID, orgID)
 	if err != nil {
-		return ErrNotOrgMember
+		return lookupErr(err, ErrNotOrgMember)
 	}
 	actorRank := c.cache.GetRank(ScopeOrg, actorMembership.Role)
 	targetRank := c.cache.GetRank(ScopeOrg, targetMembership.Role)
@@ -466,7 +511,7 @@ func (c *Checker) RequireCanGrantOrgRole(r *http.Request, orgID uuid.UUID, newRo
 	}
 	actor, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
 	if err != nil {
-		return ErrNotOrgMember
+		return lookupErr(err, ErrNotOrgMember)
 	}
 	if newRole == OrgOwner {
 		if actor.Role == OrgOwner {
@@ -504,27 +549,45 @@ func (c *Checker) RequireTeamRankAbove(r *http.Request, orgID, teamID, targetUse
 	}
 	targetMembership, err := c.team.GetMembership(r.Context(), targetUserID, teamID)
 	if err != nil {
-		return ErrNotTeamMember
+		return lookupErr(err, ErrNotTeamMember)
+	}
+
+	// A lookup that failed (rather than found nothing) on a path that could
+	// have granted the action makes the answer "could not check".
+	var failed error
+	noteFailure := func(err error) {
+		if err != nil && !isNotFound(err) && failed == nil {
+			failed = err
+		}
 	}
 
 	// Team-rank path.
-	if actorMembership, err := c.team.GetMembership(r.Context(), uc.UserID, teamID); err == nil {
+	actorMembership, err := c.team.GetMembership(r.Context(), uc.UserID, teamID)
+	if err == nil {
 		if c.cache.GetRank(ScopeTeam, actorMembership.Role) > c.cache.GetRank(ScopeTeam, targetMembership.Role) {
 			return nil
 		}
 	}
+	noteFailure(err)
 
 	// Org-rank path.
-	if actorOrg, err := c.org.GetMembership(r.Context(), uc.UserID, orgID); err == nil &&
-		c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
+	actorOrg, err := c.org.GetMembership(r.Context(), uc.UserID, orgID)
+	if err == nil && c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
 		actorRank := c.cache.GetRank(ScopeOrg, actorOrg.Role)
 		targetRank := 0
-		if targetOrg, err := c.org.GetMembership(r.Context(), targetUserID, orgID); err == nil {
+		targetOrg, err := c.org.GetMembership(r.Context(), targetUserID, orgID)
+		if err == nil {
 			targetRank = c.cache.GetRank(ScopeOrg, targetOrg.Role)
+		} else if !isNotFound(err) {
+			return checkFailed(err)
 		}
 		if actorRank > targetRank {
 			return nil
 		}
+	}
+	noteFailure(err)
+	if failed != nil {
+		return checkFailed(failed)
 	}
 	return ErrRankTooLow
 }
@@ -550,13 +613,18 @@ func (c *Checker) RequireCanGrantTeamRoleCtx(ctx context.Context, orgID, teamID 
 	if c.cache == nil {
 		return ErrInsufficientTeam
 	}
-	if actorOrg, err := c.org.GetMembership(ctx, uc.UserID, orgID); err == nil &&
-		c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
+	actorOrg, orgErr := c.org.GetMembership(ctx, uc.UserID, orgID)
+	if orgErr == nil && c.cache.HasPermission(ScopeOrg, actorOrg.Role, orgTeamOverridePermission) {
 		return nil
 	}
-	if actor, err := c.team.GetMembership(ctx, uc.UserID, teamID); err == nil &&
-		c.cache.GetRank(ScopeTeam, actor.Role) >= c.cache.GetRank(ScopeTeam, newRole) {
+	actor, teamErr := c.team.GetMembership(ctx, uc.UserID, teamID)
+	if teamErr == nil && c.cache.GetRank(ScopeTeam, actor.Role) >= c.cache.GetRank(ScopeTeam, newRole) {
 		return nil
+	}
+	for _, err := range []error{orgErr, teamErr} {
+		if err != nil && !isNotFound(err) {
+			return checkFailed(err)
+		}
 	}
 	return ErrCannotGrantRole
 }

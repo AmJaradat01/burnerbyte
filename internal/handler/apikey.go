@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -146,7 +147,12 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	// Managers revoke any key of the team; the creator may always revoke
 	// their own, whatever their current role, so a key never outlives its
 	// owner's wish to kill it.
-	canManage := RBAC.RequireTeamPermission(r, orgID, teamID, "team.apikeys.manage") == nil
+	manageErr := RBAC.RequireTeamPermission(r, orgID, teamID, "team.apikeys.manage")
+	if errors.Is(manageErr, rbac.ErrCheckFailed) {
+		writeInternalError(w, manageErr)
+		return
+	}
+	canManage := manageErr == nil
 	if !canManage && !RBAC.TeamInOrg(r.Context(), orgID, teamID) {
 		writeError(w, http.StatusNotFound, "API key not found")
 		return
