@@ -52,3 +52,23 @@ func AdvisoryXactLockKey(ctx context.Context, tx database.DBTX, namespace, key s
 	}
 	return nil
 }
+
+// WaitForInboxCreates waits until no transaction holds LockInboxQuotaDomain
+// for the named domain, i.e. until every inbox creation on it that was in
+// flight has committed or rolled back. It takes the lock in shared mode for
+// one statement and releases it at once, so it never blocks a creation that
+// starts afterwards for longer than that statement. An unknown domain
+// returns at once.
+//
+// smtpd uses it when Redis routes an address to an inbox whose row it
+// cannot see: InboxService.CreateInbox writes the routing key before it
+// commits, while holding this lock, so after the wait the row is either
+// visible or never will be.
+func WaitForInboxCreates(ctx context.Context, db database.DBTX, domainName string) error {
+	if _, err := db.Exec(ctx,
+		`SELECT pg_advisory_xact_lock_shared(hashtextextended('bb:' || $1 || ':' || d.id::text, 0))
+		   FROM domains d WHERE d.domain_name = $2`, LockInboxQuotaDomain, domainName); err != nil {
+		return fmt.Errorf("wait for inbox creates on %s: %w", domainName, err)
+	}
+	return nil
+}

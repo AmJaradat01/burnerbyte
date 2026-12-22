@@ -392,6 +392,12 @@ func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, k
 // the team: the row locks make a concurrent inbox create on those assignments
 // wait (its foreign-key check needs the assignment row) and then fail, so the
 // list holds every inbox the deletion's cascade removes.
+// WaitForCreates waits for the inbox creations in flight on the named domain
+// to finish (see WaitForInboxCreates).
+func (r *InboxRepo) WaitForCreates(ctx context.Context, domainName string) error {
+	return WaitForInboxCreates(ctx, r.db, domainName)
+}
+
 func (r *InboxRepo) LockTeamInboxAddresses(ctx context.Context, teamID uuid.UUID) ([]string, error) {
 	if _, err := r.db.Exec(ctx,
 		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
