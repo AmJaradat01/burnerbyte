@@ -60,11 +60,33 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid org ID")
 		return
 	}
-	if checkOrgPermission(w, r, orgID, "org.view") {
+	// Any member may list the teams they belong to; org.view is not needed.
+	// A custom org role without it still has its team memberships (which
+	// /members/me/teams lists anyway), and the web app sends such members
+	// here. Members who cannot manage teams only ever see their own teams
+	// below, with or without org.view. API keys stay refused, as on every
+	// org-level route.
+	if rejectAPIKey(w, r) {
 		return
 	}
-
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return
+	}
 	uc := auth.GetUser(r.Context())
+	if !uc.IsSystemAdmin {
+		if _, err := RBAC.GetOrgRole(r.Context(), uc.UserID, orgID); err != nil {
+			// Only a missing membership is a denial; a lookup that failed
+			// says nothing about access.
+			if !errors.Is(err, postgres.ErrNotFound) {
+				writeInternalError(w, err)
+				return
+			}
+			writeError(w, http.StatusForbidden, rbac.ErrNotOrgMember.Error())
+			return
+		}
+	}
+
 	page, perPage := parsePagination(r)
 	opts := postgres.ListTeamsOpts{
 		Page:    page,

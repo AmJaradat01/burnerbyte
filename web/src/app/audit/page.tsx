@@ -1,5 +1,6 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
 import { useState, useCallback } from "react";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
@@ -219,7 +220,7 @@ export default function AuditPage() {
 
   // Until the role is loaded an empty permission list means "unknown".
   if (!isSystemAdmin && !roleLoaded) return null;
-  if (!canViewOrgAudit) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (!canViewOrgAudit) return <NoAccessState what="the audit log" />;
 
   const uniqueActors = new Set(data?.data?.map((e) => e.actor_email)).size;
   const uniqueActions = new Set(data?.data?.map((e) => e.action)).size;

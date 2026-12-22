@@ -49,6 +49,7 @@ export default function LoginPage() {
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const sessionConflict = useAuthStore((s) => s.sessionConflict);
   const clearSessionConflict = useAuthStore((s) => s.clearSessionConflict);
+  const signedOutNotice = useAuthStore((s) => s.signedOutNotice);
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -181,6 +182,14 @@ export default function LoginPage() {
               Enter your credentials to continue
             </CardDescription>
           </CardHeader>
+
+          {signedOutNotice && (
+            <CardContent className="pb-0">
+              <div role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm">
+                {signedOutNotice}
+              </div>
+            </CardContent>
+          )}
 
           {ssoEnabled && ssoProviders.length > 0 && (
             <CardContent className="pb-0">

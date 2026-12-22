@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, isSessionRevokedReauth } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
 import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { SSOReauthButtons } from "@/components/sso-reauth";
@@ -71,7 +71,10 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
       }
       router.push("/");
     } catch (err) {
-      if (isReauthRequired(err)) {
+      if (isSessionRevokedReauth(err)) {
+        // Signed out for repeated wrong passwords: the sign-in page explains.
+        setOpen(false);
+      } else if (isReauthRequired(err)) {
         setNeedsReauth(true);
         setReauthenticated(false);
         setError("For your security, sign in with your identity provider again, then delete the organization.");

@@ -73,22 +73,27 @@ var SeverityMap = map[string]string{
 	"admin.auth_migrated":            "critical",
 	"admin.auth_method_lock_changed": "critical",
 	"user.login_session_conflict":    "warning",
+	// password re-verification of sensitive actions
+	"user.reauth_locked":          "warning",
+	"user.reauth_session_revoked": "critical",
 }
 
 // CategoryMap maps action strings to their category classification.
 var CategoryMap = map[string]string{
 	// auth
-	"user.registered":       "auth",
-	"user.login":            "auth",
-	"user.sso_login":        "auth",
-	"user.logout":           "auth",
-	"user.password_changed": "auth",
-	"user.password_reset":   "auth",
-	"user.account_deleted":  "auth",
-	"user.profile_updated":  "auth",
-	"user.email_verified":   "auth",
-	"session.revoked":       "auth",
-	"session.revoked_all":   "auth",
+	"user.registered":             "auth",
+	"user.login":                  "auth",
+	"user.sso_login":              "auth",
+	"user.logout":                 "auth",
+	"user.password_changed":       "auth",
+	"user.password_reset":         "auth",
+	"user.account_deleted":        "auth",
+	"user.profile_updated":        "auth",
+	"user.email_verified":         "auth",
+	"session.revoked":             "auth",
+	"session.revoked_all":         "auth",
+	"user.reauth_locked":          "auth",
+	"user.reauth_session_revoked": "auth",
 	// org
 	"org.created":          "org",
 	"org.updated":          "org",

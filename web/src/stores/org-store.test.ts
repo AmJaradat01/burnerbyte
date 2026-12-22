@@ -5,8 +5,9 @@ vi.mock("@/lib/api", async (importActual) => {
   return { ...actual, api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() } };
 });
 
-import { api } from "@/lib/api";
-import { useOrgStore, roleRetryDelay } from "./org-store";
+import { api, ApiError } from "@/lib/api";
+import { useOrgStore, roleRetryDelay, isNotMemberAnswer } from "./org-store";
+import { useAuthStore } from "./auth-store";
 import type { Organization } from "@/types";
 
 const get = api.get as unknown as ReturnType<typeof vi.fn>;
@@ -364,6 +365,83 @@ describe("org store when /members/me fails", () => {
     await vi.advanceTimersByTimeAsync(roleRetryDelay(5));
     expect(calls()).toBe(3);
     expect(useOrgStore.getState().roleError).toBe(false);
+  });
+
+  it("stops retrying and drops the org when the caller is no longer a member (403)", async () => {
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as never });
+    let listed = [org("o1"), org("o2")];
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path === "/orgs") return { data: listed, total: listed.length };
+      if (path.startsWith("/orgs/o1/")) throw new ApiError("not a member of this organization", 403);
+      return { data: [] };
+    });
+    useOrgStore.setState({ orgs: [org("o1"), org("o2")], teams: [{ id: "t1" } as never] });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    // Removed from o1 while the app was open: o1 is gone from the list.
+    listed = [org("o2")];
+    await useOrgStore.getState().fetchRole("o1");
+
+    const s = useOrgStore.getState();
+    expect(s.roleError).toBe(false);
+    expect(s.currentRole).toBeNull();
+    expect(s.permissions).toEqual([]);
+    expect(s.teams).toEqual([]);
+    expect(s.orgs.map((o) => o.id)).toEqual(["o2"]);
+    expect(s.currentOrg).toBeNull();
+    expect(get.mock.calls.some(([p]) => p === "/orgs")).toBe(true);
+
+    // No retry is scheduled.
+    const meCalls = () => get.mock.calls.filter(([p]) => p === "/orgs/o1/members/me").length;
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(5));
+    expect(meCalls()).toBe(1);
+  });
+
+  it("settles on a state that grants nothing when the org is still listed after a 403", async () => {
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as never });
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path === "/orgs") return { data: [org("o1")], total: 1 };
+      if (path.startsWith("/orgs/o1/")) throw new ApiError("forbidden", 403);
+      return { data: [] };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    const s = useOrgStore.getState();
+    expect(s.currentOrg?.id).toBe("o1");
+    expect(s.roleLoaded).toBe(true);
+    expect(s.roleError).toBe(false);
+    expect(s.permissions).toEqual([]);
+    expect(s.hasPermission("org.view")).toBe(false);
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(5));
+    expect(get.mock.calls.filter(([p]) => p === "/orgs/o1/members/me").length).toBe(1);
+  });
+
+  it("does not retry or drop the org for a system admin outside it (404)", async () => {
+    useAuthStore.setState({ user: { id: "admin", is_system_admin: true } as never });
+    get.mockImplementation(async (path: string) => {
+      if (path === "/roles") return catalogue;
+      if (path === "/orgs/o1/members/me") throw new ApiError("membership not found", 404);
+      return { data: [] };
+    });
+    useOrgStore.getState().setCurrentOrg(org("o1"));
+    await useOrgStore.getState().fetchRole("o1");
+    const s = useOrgStore.getState();
+    expect(s.currentOrg?.id).toBe("o1");
+    expect(s.roleError).toBe(false);
+    expect(get.mock.calls.some(([p]) => p === "/orgs")).toBe(false);
+    await vi.advanceTimersByTimeAsync(roleRetryDelay(5));
+    expect(get.mock.calls.filter(([p]) => p === "/orgs/o1/members/me").length).toBe(1);
+    useAuthStore.setState({ user: null });
+  });
+
+  it("treats only 403 and 404 API answers as permanent", () => {
+    expect(isNotMemberAnswer(new ApiError("x", 403))).toBe(true);
+    expect(isNotMemberAnswer(new ApiError("x", 404))).toBe(true);
+    expect(isNotMemberAnswer(new ApiError("x", 429))).toBe(false);
+    expect(isNotMemberAnswer(new ApiError("x", 500))).toBe(false);
+    expect(isNotMemberAnswer(new Error("network"))).toBe(false);
+    expect(isNotMemberAnswer(undefined)).toBe(false);
   });
 
   it("caps the retry delay", () => {
