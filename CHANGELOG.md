@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.28.0 (December 2026) — PostgreSQL 19, Redis 8 and Node 26, deadlock-free background deletes and foreign key indexes
 
 ### Fixed
 - **Inviting no longer deadlocks with account deletion.** Inviting an address removes its expired invites to the organization; when the account that sent them was being deleted at the same time (which clears the sender of the same invites), the two could deadlock and the invite, or the deletion, failed. Single and bulk invites now take the sender's per-user lock before removing those invites, in the same order as account deletion. An invite sent by an account that is deleted meanwhile answers `409` instead of an internal error.
