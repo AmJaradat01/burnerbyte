@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Members can no longer claim administrative addresses on the org's domains.** Anyone whose team role could create inboxes could take `admin@`, `postmaster@`, `hostmaster@`, `webmaster@` or `abuse@` on an org domain, read a certificate authority's domain-validation mail there (CA/Browser Forum BR 3.2.2.4.4) and obtain a TLS certificate for a domain they do not control, or capture its abuse reports. These local parts are now refused for every inbox creation path (signed-in users, API keys, by assignment or by team), case-insensitively, and random addresses never use them. The list is `defaults.reserved_inbox_aliases` (`BB_DEFAULTS_RESERVED_INBOX_ALIASES`): admin, administrator, webmaster, hostmaster, postmaster, abuse, noc, security, root, noreply, no-reply, mailer-daemon and ssl-admin by default. There is deliberately no per-request override, for system admins either; an operator who needs one of these addresses removes it from the list.
+- **Deleting a domain checks the organization first.** `DELETE /orgs/{orgId}/domains/{domainId}` counted the active inboxes of any domain id before checking that it belonged to the org, so an admin of one org could read another org's inbox count from the 409, and an unknown id answered 500. Both now answer 404 before anything else is read.
+
+### Fixed
+- **Extending an inbox respects the team's maximum TTL.** Creation capped the TTL with the team's `max_inbox_ttl`, but `POST /inboxes/{id}/extend` used only the assignment, domain, org and platform limits, so a team limited to an hour could extend inboxes to the org's maximum. Creation, extension and `/my/domains` now share one resolver, and `/my/domains` reports the cap and default creation actually applies instead of offering TTLs that are then refused.
+- **Expired or deactivated inboxes can no longer be extended.** Extending one set a future expiry on a row smtpd refuses and wrote its routing key back to Redis, so mail was accepted at RCPT and then dropped without a bounce. The request now answers `409`, and the update only matches a live inbox, so one that expires while the request runs is refused too.
+- **`/my/domains` lists what the caller can actually use.** It kept one assignment per domain regardless of team state or role and filtered API keys afterwards, so the home page could pick an archived team's assignment, or one where the caller's role lacked `team.inboxes.create`, and an API key could see nothing for a domain its team does have. It now returns one entry per assignment the caller can create inboxes on (active team, role or org fallback granting `team.inboxes.create`, API keys limited to their team in the query) with the team's name, and the home page labels a domain shared by several teams with the team name.
+- **Inbox expiry is atomic and batched.** The cleanup worker listed expired inboxes and deleted them in two unbounded statements, so an inbox that expired in between was deleted without its `inbox.expired` webhook, audit entry or notification, and one extended in between was announced as expired and lived on. Expiry is now one `DELETE ... RETURNING` per batch of 500 under `FOR UPDATE SKIP LOCKED`, events go out for exactly the rows removed, an inbox being extended is skipped, and several API replicas never announce the same inbox twice.
+- **A mass expiry no longer overflows the webhook queue.** The worker emitted every `inbox.expired` webhook at once into the 1000-slot queue, and the rest were dropped. It now waits for room in the queue (up to two minutes per batch); if the queue stays full it stops and leaves the remaining expired inboxes for its next run instead of deleting them with their events lost. Anything that still cannot be queued is logged and counted.
+- **Deleting a team or an organization stops mail to its inboxes at once.** The inboxes went with the team or org, but their Redis routing keys stayed, so smtpd accepted mail for them at RCPT and then discarded it until each key's TTL ran out. The keys are now removed, and the deletion locks the affected assignments or domains so an inbox created concurrently cannot slip past. Archiving a team does not stop its inboxes receiving mail, so it needs no change.
+
+### Added
+- `defaults.reserved_inbox_aliases` (`BB_DEFAULTS_RESERVED_INBOX_ALIASES`, comma-separated).
+- `team_name` on `GET /my/domains` entries.
+
 ## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
 
 ### Security
