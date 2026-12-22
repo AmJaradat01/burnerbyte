@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.27.2 (December 2026) — Audit fixes, safer deletion locking, re-verification sign-out, UI fixes and new screenshots
 
 ### Security
 - **Repeated wrong passwords on re-verification sign the session out.** `PUT /auth/me/password`, `DELETE /auth/me` and `DELETE /orgs/{orgId}` already shared the sign-in lockout, but a stolen session could keep guessing below its threshold. After `security.reauth_max_failures` wrong passwords on one session (`BB_SECURITY_REAUTH_MAX_FAILURES`, default 5, `0` disables) the session is revoked through the usual revocation path, so its refresh token stops working and its live sockets close, and the request answers `401` with code `session_revoked_reauth`. The revocation is audited as `user.reauth_session_revoked`. A correct password resets the count. The web app signs the user out and explains why on the sign-in page.
@@ -43,6 +43,13 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
 ### Changed
 - **Screenshots retaken for v1.27,** from a running stack. They now also cover webhooks, roles, API keys and sessions, and the README shows the new ones. The demo HTML mail uses inline styles, which now survive sanitising.
+
+### Notes
+- No new migrations. The down file of `000059_webhook_secret_encryption` now keeps `secret_encrypted`; databases that already rolled it back and forward on v1.27.0 or v1.27.1 are repaired at startup when `ENCRYPTION_KEY` is set.
+- New setting: `security.reauth_max_failures` (`BB_SECURITY_REAUTH_MAX_FAILURES`, default 5, `0` turns it off).
+- Inline styles in HTML email are kept only for mail received after the upgrade; mail already stored was sanitised by the older policy.
+- `GET /orgs/{orgId}/teams` now answers any member with their own teams, and permission checks that cannot reach the database answer 500 instead of 403.
+- Rebuild the images with `docker compose build --pull`.
 
 ## v1.27.1 (December 2026) — Updated Go build image, Go libraries, migrate and CI actions
 
