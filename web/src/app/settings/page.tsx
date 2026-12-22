@@ -1,5 +1,6 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
@@ -35,10 +36,11 @@ import { diffOrgIdentity, diffOrgSettings } from "@/lib/org-settings";
 import { buildSSOProviderPayload } from "@/lib/sso-provider-payload";
 
 export default function SettingsPage() {
-  const { currentOrg, fetchOrgs, hasPermission } = useOrgStore();
+  const { currentOrg, fetchOrgs, hasPermission, roleLoaded } = useOrgStore();
   const user = useAuthStore((s) => s.user);
   const isAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
-  if (!isAdmin) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access settings.</p></div>;
+  // Until the role is loaded an empty permission list means "unknown".
+  if (!isAdmin) return roleLoaded ? <NoAccessState what="the organization's settings" /> : null;
 
   const isSysAdmin = user?.is_system_admin ?? false;
   // Org-scoped settings (General, Users) need an organization; platform settings

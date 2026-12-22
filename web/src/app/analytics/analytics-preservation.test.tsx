@@ -138,7 +138,9 @@ function setupOrgViewWith(options: {
   vi.mocked(useOrgStore).mockReturnValue({
     currentOrg: MOCK_ORG,
     teams: MOCK_TEAMS,
-  } as ReturnType<typeof useOrgStore>);
+    roleLoaded: true,
+    hasPermission: () => true,
+  } as unknown as ReturnType<typeof useOrgStore>);
 
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (options.errorOnStats && path.includes("/analytics") && !path.includes("/emails-per-day") && !path.includes("/insights")) {
@@ -476,7 +478,9 @@ describe("Preservation Property Tests: Existing Charts and Navigation Unchanged"
       vi.mocked(useOrgStore).mockReturnValue({
         currentOrg: MOCK_ORG,
         teams: MOCK_TEAMS,
-      } as ReturnType<typeof useOrgStore>);
+        roleLoaded: true,
+        hasPermission: () => true,
+      } as unknown as ReturnType<typeof useOrgStore>);
 
       // Setup API mocks for both org and team data
       vi.mocked(api.get).mockImplementation(async (path: string) => {

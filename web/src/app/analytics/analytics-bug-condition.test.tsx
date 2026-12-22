@@ -97,7 +97,9 @@ function setupOrgView() {
   vi.mocked(useOrgStore).mockReturnValue({
     currentOrg: MOCK_ORG,
     teams: MOCK_TEAMS,
-  } as ReturnType<typeof useOrgStore>);
+    roleLoaded: true,
+    hasPermission: () => true,
+  } as unknown as ReturnType<typeof useOrgStore>);
 
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.includes("/analytics/emails-per-day")) return MOCK_TIME_SERIES as never;
@@ -111,7 +113,9 @@ function setupTeamView() {
   vi.mocked(useOrgStore).mockReturnValue({
     currentOrg: MOCK_ORG,
     teams: MOCK_TEAMS,
-  } as ReturnType<typeof useOrgStore>);
+    roleLoaded: true,
+    hasPermission: () => true,
+  } as unknown as ReturnType<typeof useOrgStore>);
 
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.includes("/teams/") && path.includes("/analytics/emails-per-day")) {

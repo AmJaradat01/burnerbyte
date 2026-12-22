@@ -1,5 +1,7 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
+import { useAuthStore } from "@/stores/auth-store";
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { api } from "@/lib/api";
@@ -83,9 +85,14 @@ export function computeTrend(data: { count: number }[]): number | null {
 }
 
 export default function AnalyticsPage() {
-  const { currentOrg, teams } = useOrgStore();
+  const { currentOrg, teams, roleLoaded, hasPermission } = useOrgStore();
+  const isSystemAdmin = useAuthStore((s) => !!s.user?.is_system_admin);
   const [selectedTeamId, setSelectedTeamId] = useState<string>("");
   if (!currentOrg) return <NoOrgState />;
+  // The org analytics need org.analytics.view; without it every request
+  // would fail with 403. Until the role is loaded, permissions are unknown.
+  if (!isSystemAdmin && !roleLoaded) return null;
+  if (!isSystemAdmin && !hasPermission("org.analytics.view")) return <NoAccessState what="analytics" />;
 
   const selectedTeam = teams.find((t) => t.id === selectedTeamId);
 
