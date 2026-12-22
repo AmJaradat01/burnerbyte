@@ -139,15 +139,16 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
         expect(container.textContent).toContain("5,000");
       });
 
-      // Bug condition: storage_used_bytes=1073741824 and total_storage_bytes=5368709120
-      // should be rendered as a storage metric (e.g., "1.0 GB / 5.0 GB" or similar)
-      // On unfixed code, this will NOT be present
+      // storage_used_bytes=1073741824 is rendered as a single, human-readable
+      // storage metric.
       const hasStorageMetric =
         container.textContent?.includes("1.0 GB") ||
         container.textContent?.includes("1 GB") ||
         container.textContent?.includes("1,073,741,824");
 
       expect(hasStorageMetric).toBe(true);
+      // One value, not "used / total" with the same counter on both sides.
+      expect(container.textContent).not.toMatch(/GB \/ \d/);
     });
 
     it("should render total_members count in a dedicated metric element", async () => {
