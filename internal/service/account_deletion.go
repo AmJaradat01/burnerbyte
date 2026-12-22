@@ -165,7 +165,12 @@ const deletionLockAttempts = 5
 //     blocker checks below hold until then.
 func (s *AuthService) deleteUserAccountTx(ctx context.Context, userID uuid.UUID) ([]string, error) {
 	var addresses []string
-	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+	// The writers that are not on this lock order (background cleanups,
+	// the expired-invite cleanup of InviteMember) never wait for a lock
+	// this transaction holds, or take LockUserAccess first; a deadlock or
+	// serialization failure all the same runs the attempt again.
+	err := withTxRetry(ctx, s.pool, func(tx pgx.Tx) error {
+		addresses = nil
 		users := s.userRepo.WithTx(tx)
 
 		user, err := users.GetByID(ctx, userID)

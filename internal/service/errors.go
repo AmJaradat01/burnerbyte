@@ -36,6 +36,18 @@ func withTx(ctx context.Context, db TxBeginner, fn func(tx pgx.Tx) error) error 
 	return tx.Commit(ctx)
 }
 
+// withTxRetry is withTx, except that a deadlock or serialization failure
+// rolls the transaction back and runs the whole of it again, a bounded
+// number of times with jitter (postgres.InTx). fn may run more than once,
+// so it must reset whatever it collects and have no effects outside the
+// database.
+func withTxRetry(ctx context.Context, db TxBeginner, fn func(tx pgx.Tx) error) error {
+	if db == nil {
+		return errors.New("transactions unavailable: no database pool configured")
+	}
+	return postgres.InTx(ctx, db, fn)
+}
+
 // notFoundError carries a client-facing message and matches
 // postgres.ErrNotFound under errors.Is, so handlers can answer 404 for it via
 // writeServiceError without string matching.
@@ -75,6 +87,10 @@ var (
 	// or been deactivated. It is a 409: the inbox exists but can no longer
 	// be renewed; create a new one instead.
 	ErrInboxExpired error = &conflictError{msg: "inbox has expired or been deactivated and can no longer be extended"}
+
+	// ErrInviterGone is returned when the account sending an invite was
+	// deleted while the invite was being created. It is a 409.
+	ErrInviterGone error = &conflictError{msg: "the inviting account was deleted; the invite was not created"}
 )
 
 // lockUserAccess takes postgres.LockUserAccess for each user, in id order so
