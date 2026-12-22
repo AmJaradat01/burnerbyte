@@ -79,4 +79,35 @@ describe("delete account", () => {
     fireEvent.click(screen.getByRole("button", { name: /delete my account/i }));
     await waitFor(() => expect(mocked.del).toHaveBeenCalledWith("/auth/me", { password: "hunter2" }));
   });
+
+  it("lists what to hand over when the deletion is refused", async () => {
+    useAuthStore.setState({ user: pwUser, logout } as never);
+    mocked.del.mockRejectedValue(new ApiError("this account cannot be deleted yet", 409, {
+      code: "account_deletion_blocked",
+      blockers: { orgs: [{ id: "o1", name: "Acme" }], teams: [{ id: "t1", name: "Ops", org_id: "o1", org_name: "Acme" }], last_system_admin: false },
+    }));
+    renderWithClient(<DeleteAccountPage />);
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2" } });
+    fireEvent.change(screen.getByLabelText(/to confirm/i), { target: { value: "DELETE" } });
+    fireEvent.click(screen.getByRole("button", { name: /delete my account/i }));
+
+    expect(await screen.findByText(/hand these over before deleting your account/i)).toBeInTheDocument();
+    expect(screen.getByText(/last owner of Acme/)).toBeInTheDocument();
+    expect(screen.getByText(/last lead of Ops \(Acme\)/)).toBeInTheDocument();
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it("says how long to wait when password attempts are locked", async () => {
+    const { toast } = await import("sonner");
+    useAuthStore.setState({ user: pwUser, logout } as never);
+    mocked.del.mockRejectedValue(new ApiError("too many failed password attempts", 423, { code: "locked", retry_after: 840 }));
+    renderWithClient(<DeleteAccountPage />);
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2" } });
+    fireEvent.change(screen.getByLabelText(/to confirm/i), { target: { value: "DELETE" } });
+    fireEvent.click(screen.getByRole("button", { name: /delete my account/i }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Too many failed password attempts",
+      expect.objectContaining({ description: "Try again in 14 minutes." })));
+    expect(logout).not.toHaveBeenCalled();
+  });
 });

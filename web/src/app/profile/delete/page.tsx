@@ -5,6 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { SSOReauthButtons } from "@/components/sso-reauth";
+import { deletionBlockers, describeDeletionBlockers, formatRetryAfter, lockedRetryAfter } from "@/lib/account-deletion";
 import { useAuthStore } from "@/stores/auth-store";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +23,8 @@ export default function DeleteAccountPage() {
   const [deleting, setDeleting] = useState(false);
   const [needsReauth, setNeedsReauth] = useState(false);
   const [reauthenticated, setReauthenticated] = useState(false);
+  // What must be handed over first, when the server refused the deletion.
+  const [blockers, setBlockers] = useState<string[] | null>(null);
 
   // Accounts without a password (created through SSO) confirm by typing their
   // email and, unless they signed in moments ago, re-authenticating with their
@@ -55,6 +58,7 @@ export default function DeleteAccountPage() {
     e?.preventDefault();
     if (!canSubmit) return;
     setDeleting(true);
+    setBlockers(null);
     try {
       await api.del("/auth/me", hasPassword ? { password } : { password: "", confirm_email: confirm.trim() });
       toast.success("Account deleted");
@@ -64,6 +68,13 @@ export default function DeleteAccountPage() {
         setNeedsReauth(true);
         setReauthenticated(false);
         toast.error("Confirm it's you first", { description: "For your security, sign in with your identity provider again, then delete your account." });
+      } else if (deletionBlockers(err)) {
+        setBlockers(describeDeletionBlockers(deletionBlockers(err)!, true));
+      } else if (lockedRetryAfter(err) !== null) {
+        toast.error("Too many failed password attempts", {
+          description: `Try again in ${formatRetryAfter(lockedRetryAfter(err)!)}.`,
+          duration: 8000,
+        });
       } else {
         toast.error(err instanceof Error ? err.message : "Deletion failed");
       }
@@ -96,6 +107,21 @@ export default function DeleteAccountPage() {
           <p className="text-sm text-muted-foreground">Your account, all inboxes, received emails, API keys, and team memberships will be immediately and permanently deleted.</p>
         </div>
       </div>
+
+      {blockers && blockers.length > 0 && (
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-4 flex items-start gap-3" role="alert" aria-labelledby="blocked-title">
+          <AlertTriangle className="h-5 w-5 text-warning shrink-0 mt-0.5" />
+          <div className="space-y-2">
+            <p id="blocked-title" className="text-sm font-semibold">Hand these over before deleting your account</p>
+            <ul className="list-disc pl-4 space-y-1 text-sm text-muted-foreground">
+              {blockers.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+            <p className="text-sm text-muted-foreground">
+              Manage owners and leads under <Link href="/settings" className="underline underline-offset-2">Settings</Link>, then try again.
+            </p>
+          </div>
+        </div>
+      )}
 
       {!hasPassword && needsReauth && (
         <Card>
