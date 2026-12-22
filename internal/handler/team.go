@@ -537,6 +537,12 @@ func (h *TeamHandler) BulkRemoveMembers(w http.ResponseWriter, r *http.Request) 
 	var denied []domain.BulkMemberFailed
 	for _, uid := range input.UserIDs {
 		if err := RBAC.RequireTeamRankAbove(r, orgID, teamID, uid); err != nil && !errors.Is(err, rbac.ErrNotTeamMember) {
+			if errors.Is(err, rbac.ErrCheckFailed) {
+				// Nothing has been removed yet; fail the whole request
+				// rather than report a member as outranking the actor.
+				writeInternalError(w, err)
+				return
+			}
 			denied = append(denied, domain.BulkMemberFailed{Identifier: uid.String(), Reason: err.Error()})
 			continue
 		}

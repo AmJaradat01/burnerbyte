@@ -350,7 +350,10 @@ func (s *InboxService) accessibleInbox(ctx context.Context, id, userID uuid.UUID
 	// An API key may only reach inboxes on its own team's domains; anything
 	// else looks the same as an inbox that does not exist.
 	if err := enforceAPIKeyInboxTeam(ctx, s.inboxRepo, inbox.ID); err != nil {
-		return nil, errInboxNotFound()
+		if errors.Is(err, errInboxOutsideKeyTeam) {
+			return nil, errInboxNotFound()
+		}
+		return nil, err
 	}
 	if err := requireTeamPermission(ctx, s.perms, userID, inbox.OrgID, inbox.TeamID, perm); err != nil {
 		return nil, err

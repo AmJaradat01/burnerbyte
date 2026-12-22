@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 )
 
 // TeamPermissionChecker resolves whether the caller in ctx holds a team
@@ -18,10 +19,11 @@ type TeamPermissionChecker interface {
 	RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uuid.UUID, permissionKey string) error
 }
 
-// errTeamPermission is returned when the caller can reach an inbox (they
+// ErrTeamPermission is returned when the caller can reach an inbox (they
 // created it and are on its team) but their team role does not hold the
-// permission the operation needs. The "forbidden" prefix maps to 403.
-var errTeamPermission = errors.New("forbidden: your team role does not allow this action")
+// permission the operation needs. The "forbidden" prefix maps to 403; the
+// inbox stream matches it with errors.Is to close with 4403.
+var ErrTeamPermission = errors.New("forbidden: your team role does not allow this action")
 
 // Team permission keys used by the flat inbox, email and attachment routes.
 const (
@@ -47,16 +49,23 @@ const (
 // without one refuses the operation rather than silently granting what a
 // custom team role withholds. It also fails closed when ctx carries no caller,
 // or a caller other than userID, so the check can never be evaluated against
-// one identity while the operation runs as another.
+// one identity while the operation runs as another. An error wrapping
+// rbac.ErrCheckFailed (a lookup failed) is returned as it is.
 func requireTeamPermission(ctx context.Context, perms TeamPermissionChecker, userID, orgID, teamID uuid.UUID, key string) error {
 	if perms == nil {
-		return errTeamPermission
+		return ErrTeamPermission
 	}
 	if uc := auth.GetUser(ctx); uc == nil || uc.UserID != userID {
-		return errTeamPermission
+		return ErrTeamPermission
 	}
 	if err := perms.RequireTeamPermissionCtx(ctx, orgID, teamID, key); err != nil {
-		return errTeamPermission
+		// A check that could not be completed is not a denial: pass it on
+		// unchanged, so the HTTP layer answers 500 and a live stream retries
+		// instead of closing for good.
+		if errors.Is(err, rbac.ErrCheckFailed) {
+			return err
+		}
+		return ErrTeamPermission
 	}
 	return nil
 }

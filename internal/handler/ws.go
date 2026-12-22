@@ -5,16 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
 const (
@@ -62,10 +63,20 @@ func NewWSHandler(hub *realtime.Hub, inboxGetter InboxGetter, allowedOrigins []s
 // inboxStreamVerdict maps the outcome of AuthorizeInboxStream for a socket
 // that is already open: nil when it may continue, a close decision when not,
 // or the error itself when it could not be decided.
+//
+// Only real denials close the socket, because clients treat 4403, 4404 and
+// 4410 as final: the role no longer holds the permission
+// (service.ErrTeamPermission), the inbox is gone or out of reach
+// (postgres.ErrNotFound), or it has expired. Anything else, a database
+// timeout included, means the check could not be completed; the guard
+// retries it and closes with 1013 only after liveSocketUnverifiedLimit
+// intervals without a completed check.
 func inboxStreamVerdict(inbox *domain.Inbox, err error, now time.Time) (*socketClose, error) {
 	if err != nil {
 		switch {
-		case strings.Contains(err.Error(), "forbidden"):
+		case errors.Is(err, rbac.ErrCheckFailed):
+			return nil, err
+		case errors.Is(err, service.ErrTeamPermission):
 			return &socketClose{closeForbidden, "your role no longer allows viewing this inbox"}, nil
 		case errors.Is(err, postgres.ErrNotFound):
 			return &socketClose{closeNotFound, "inbox not found"}, nil
@@ -101,11 +112,16 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 	// role withholds the view permissions is 403.
 	inbox, err := h.inboxGetter.AuthorizeInboxStream(r.Context(), inboxID, uc.UserID)
 	if err != nil {
-		if strings.Contains(err.Error(), "forbidden") {
+		switch verdict, cerr := inboxStreamVerdict(nil, err, time.Now()); {
+		case cerr != nil:
+			// The check could not be completed: not a denial.
+			slog.Error("ws inbox authorization failed", "error", cerr, "inbox_id", inboxID)
+			http.Error(w, `{"error":"internal server error"}`, http.StatusInternalServerError)
+		case verdict.code == closeForbidden:
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
-			return
+		default:
+			http.Error(w, `{"error":"inbox not found"}`, http.StatusNotFound)
 		}
-		http.Error(w, `{"error":"inbox not found"}`, http.StatusNotFound)
 		return
 	}
 	if !inbox.IsActive || time.Now().After(inbox.ExpiresAt) {

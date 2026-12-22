@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Fixed
+- **Rolling migration 000059 back and forward again no longer corrupts webhook signing secrets.** The down migration dropped `secret_encrypted` while `webhooks.secret` still held ciphertext, so the next up treated every encrypted secret as plaintext: re-activated webhooks signed deliveries with the ciphertext and failed at every receiver, and the at-rest encryption pass tried to encrypt the ciphertext again, overflowed the column and stopped. The down migration now keeps `secret_encrypted` (v1.26 ignores the column and never rewrites an existing secret), so after upgrading again the deactivated webhooks can be re-activated and sign with their real secret. Databases that were already rolled back and upgraded with v1.27.0 or v1.27.1 are repaired at startup: a secret flagged as plaintext that decrypts with `ENCRYPTION_KEY` is recognised as ciphertext and only its flag is restored, never encrypted twice. No new migration is needed.
+- **One webhook secret that cannot be encrypted no longer leaves the rest in plaintext.** The startup and `webhook_maintenance` encryption pass stopped at the first value it could not store, every run. Each value is now handled on its own: a failure is logged with the webhook id, counted and skipped, and every other secret is still encrypted.
+- **A brief database error no longer closes live inbox streams for good.** During the periodic re-check of an open inbox socket, a failed query (a timeout, a dropped connection, an exhausted pool) in the team-permission check or the API key's team lookup was reported as a denial, so the socket closed with 4403 or 4404, which clients never retry, and the user was told their role no longer allowed the inbox. A check that cannot be completed is now retried as intended: the socket stays open, and closes with 1013 (try again later) only after three intervals without a completed check. Only a lost permission (4403), a deleted or unreachable inbox (4404) or an expired one (4410) closes it. The upgrade answers such failures with 500 instead of 404.
+- **Permission checks that cannot reach the database answer 500, not 403.** The org and team permission, rank and role-grant checks treated any failed lookup as "not a member" or "insufficient permissions". They now report it as `rbac.ErrCheckFailed`, which the API answers with a generic 500; real denials keep their 403 (or 404) and message.
+
 ## v1.27.1 (December 2026) — Updated Go build image, Go libraries, migrate and CI actions
 
 ### Changed

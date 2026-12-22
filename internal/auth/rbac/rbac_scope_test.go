@@ -10,6 +10,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 // seededRoles mirrors the shipped role seed: org and team scopes both have a
@@ -107,7 +108,7 @@ func TestOrgMemberHasNoAccessToTeamsTheyAreNotIn(t *testing.T) {
 			"team.members.view", "team.webhooks.view"}).Draw(rt, "key")
 		checker := NewChecker(
 			&mockOrgMembershipRepo{membership: &domain.OrgMembership{UserID: userID, OrgID: orgID, Role: OrgMember}},
-			&mockTeamMembershipRepo{err: errors.New("not found"), teamOrgID: orgID},
+			&mockTeamMembershipRepo{err: postgres.ErrNotFound, teamOrgID: orgID},
 			cache,
 		)
 		err := checker.RequireTeamPermission(makeRequest(&auth.UserContext{UserID: userID}), orgID, teamID, key)
@@ -148,7 +149,7 @@ func TestOrgFallbackRequiresExplicitKey(t *testing.T) {
 	userID, orgID, teamID := uuid.New(), uuid.New(), uuid.New()
 	checker := NewChecker(
 		&mockOrgMembershipRepo{membership: &domain.OrgMembership{UserID: userID, OrgID: orgID, Role: "auditor"}},
-		&mockTeamMembershipRepo{err: errors.New("not found"), teamOrgID: orgID},
+		&mockTeamMembershipRepo{err: postgres.ErrNotFound, teamOrgID: orgID},
 		cache,
 	)
 	if err := checker.RequireTeamPermission(makeRequest(&auth.UserContext{UserID: userID}), orgID, teamID, "team.view"); err == nil {
@@ -201,7 +202,7 @@ func (m *teamMembershipsByUser) GetMembership(_ context.Context, userID, _ uuid.
 	if tm, ok := m.byUser[userID]; ok {
 		return tm, nil
 	}
-	return nil, errors.New("not found")
+	return nil, postgres.ErrNotFound
 }
 
 func (m *teamMembershipsByUser) GetTeamOrgID(_ context.Context, _ uuid.UUID) (uuid.UUID, error) {

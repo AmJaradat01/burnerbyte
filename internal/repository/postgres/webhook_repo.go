@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,10 @@ import (
 // encrypted and cannot be decrypted: no encryption key is configured, or it
 // is not the key the secret was encrypted with.
 var ErrWebhookSecretUnavailable = errors.New("webhook signing secret cannot be decrypted")
+
+// webhookSecretMaxLen is the size of webhooks.secret and
+// webhooks.previous_secret (VARCHAR(255)).
+const webhookSecretMaxLen = 255
 
 // WebhookRepo stores webhooks. Signing secrets are encrypted at rest with the
 // same Encryptor (encryption.key) as SSO, SMTP and storage secrets. With no
@@ -231,9 +236,21 @@ func (r *WebhookRepo) RotateSecret(ctx context.Context, id uuid.UUID, newSecret 
 // EncryptPlaintextSecrets encrypts, in place, every current and previous
 // signing secret still stored in plaintext. It is idempotent and safe to run
 // concurrently (from several replicas, or next to a rotation): each row is
-// updated only if it still holds the plaintext value that was read. The
-// secret's value does not change, so receivers keep verifying. A no-op
-// without an encryptor. Returns how many values were encrypted.
+// updated only if it still holds the value that was read. The secret's value
+// does not change, so receivers keep verifying. A no-op without an
+// encryptor.
+//
+// A value flagged as plaintext that already opens with the configured key is
+// ciphertext whose flag was lost (000059 rolled back and applied again by
+// v1.27.1 or earlier, which dropped the flag on the way down). It is never
+// encrypted a second time: only its flag is restored. AES-GCM authenticates
+// every value, so a plaintext secret cannot open by accident.
+//
+// Each value is handled on its own. One that cannot be stored (for example a
+// value sealed with another key, whose re-encryption no longer fits the
+// column) is logged and skipped, and the rest are still encrypted. Returns
+// how many values are now encrypted at rest, and an error naming how many
+// could not be, if any.
 func (r *WebhookRepo) EncryptPlaintextSecrets(ctx context.Context) (int, error) {
 	if r.encryptor == nil {
 		return 0, nil
@@ -246,7 +263,8 @@ func (r *WebhookRepo) EncryptPlaintextSecrets(ctx context.Context) (int, error) 
 	rows, err := r.db.Query(ctx,
 		`SELECT id, secret, FALSE FROM webhooks WHERE NOT secret_encrypted
 		 UNION ALL
-		 SELECT id, previous_secret, TRUE FROM webhooks WHERE previous_secret IS NOT NULL AND NOT previous_secret_encrypted`)
+		 SELECT id, previous_secret, TRUE FROM webhooks WHERE previous_secret IS NOT NULL AND NOT previous_secret_encrypted
+		 ORDER BY 1, 3`)
 	if err != nil {
 		return 0, fmt.Errorf("list plaintext webhook secrets: %w", err)
 	}
@@ -264,25 +282,61 @@ func (r *WebhookRepo) EncryptPlaintextSecrets(ctx context.Context) (int, error) 
 		return 0, err
 	}
 
-	n := 0
+	n, failed := 0, 0
+	var firstErr error
 	for _, p := range todo {
-		enc, err := r.encryptor.Encrypt(p.value)
+		done, err := r.sealStoredSecret(ctx, p.id, p.value, p.previous)
 		if err != nil {
-			return n, fmt.Errorf("encrypt webhook secret: %w", err)
+			if ctx.Err() != nil {
+				// Out of time: every later row would fail the same way.
+				return n, fmt.Errorf("encrypt webhook secrets: %w", ctx.Err())
+			}
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			slog.Warn("could not encrypt a webhook signing secret at rest; skipping it",
+				"webhook_id", p.id, "previous_secret", p.previous, "error", err)
+			continue
 		}
-		q := `UPDATE webhooks SET secret = $2, secret_encrypted = TRUE
-		       WHERE id = $1 AND NOT secret_encrypted AND secret = $3`
-		if p.previous {
-			q = `UPDATE webhooks SET previous_secret = $2, previous_secret_encrypted = TRUE
-			      WHERE id = $1 AND NOT previous_secret_encrypted AND previous_secret = $3`
-		}
-		tag, err := r.db.Exec(ctx, q, p.id, enc, p.value)
-		if err != nil {
-			return n, fmt.Errorf("store encrypted webhook secret: %w", err)
-		}
-		n += int(tag.RowsAffected())
+		n += done
+	}
+	if failed > 0 {
+		return n, fmt.Errorf("%d of %d plaintext webhook signing secrets could not be encrypted (first: %w)", failed, len(todo), firstErr)
 	}
 	return n, nil
+}
+
+// sealStoredSecret encrypts one stored plaintext value in place, or, when the
+// value is already ciphertext under the configured key, only flags it as
+// encrypted. It reports how many rows it changed (0 when the row moved on
+// since it was read).
+func (r *WebhookRepo) sealStoredSecret(ctx context.Context, id uuid.UUID, value string, previous bool) (int, error) {
+	stored := value
+	if _, err := r.encryptor.Decrypt(value); err == nil {
+		slog.Info("webhook signing secret is already encrypted; restoring its flag",
+			"webhook_id", id, "previous_secret", previous)
+	} else {
+		enc, err := r.encryptor.Encrypt(value)
+		if err != nil {
+			return 0, fmt.Errorf("encrypt webhook secret: %w", err)
+		}
+		if len(enc) > webhookSecretMaxLen {
+			return 0, fmt.Errorf("encrypted webhook secret is %d characters, more than the column holds (%d)", len(enc), webhookSecretMaxLen)
+		}
+		stored = enc
+	}
+	q := `UPDATE webhooks SET secret = $2, secret_encrypted = TRUE
+	       WHERE id = $1 AND NOT secret_encrypted AND secret = $3`
+	if previous {
+		q = `UPDATE webhooks SET previous_secret = $2, previous_secret_encrypted = TRUE
+		      WHERE id = $1 AND NOT previous_secret_encrypted AND previous_secret = $3`
+	}
+	tag, err := r.db.Exec(ctx, q, id, stored, value)
+	if err != nil {
+		return 0, fmt.Errorf("store encrypted webhook secret: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // CountEncryptedSecrets returns how many webhooks hold an encrypted signing
