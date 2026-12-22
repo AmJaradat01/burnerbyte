@@ -158,14 +158,14 @@ func (c *contractChecker) checkValue(path string, s *oaSchema, t reflect.Type) {
 	} else if s.Nullable && t.Kind() != reflect.Slice && t.Kind() != reflect.Map && t.Kind() != reflect.Interface {
 		c.t.Errorf("%s: documented as nullable, but %s cannot tell null from a value", path, t)
 	}
-	switch {
-	case t == uuidType:
+	switch t {
+	case uuidType:
 		c.want(path, s, "string", t)
 		if s.Format != "uuid" {
 			c.t.Errorf("%s: %s should be documented with format uuid", path, t)
 		}
 		return
-	case t == timeType:
+	case timeType:
 		c.want(path, s, "string", t)
 		return
 	}
