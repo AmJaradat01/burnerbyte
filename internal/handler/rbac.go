@@ -86,7 +86,7 @@ func checkOrgPermission(w http.ResponseWriter, r *http.Request, orgID uuid.UUID,
 		return true
 	}
 	if err := RBAC.RequireOrgPermission(r, orgID, permissionKey); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
@@ -102,7 +102,7 @@ func checkTeamPermission(w http.ResponseWriter, r *http.Request, orgID, teamID u
 		return true
 	}
 	if err := RBAC.RequireTeamPermission(r, orgID, teamID, permissionKey); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
@@ -116,7 +116,7 @@ func checkOrgRankAbove(w http.ResponseWriter, r *http.Request, orgID, targetUser
 		return true
 	}
 	if err := RBAC.RequireRankAbove(r, orgID, targetUserID); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
@@ -131,7 +131,7 @@ func checkCanGrantOrgRole(w http.ResponseWriter, r *http.Request, orgID uuid.UUI
 		return true
 	}
 	if err := RBAC.RequireCanGrantOrgRole(r, orgID, newRole); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
@@ -145,7 +145,7 @@ func checkCanGrantTeamRole(w http.ResponseWriter, r *http.Request, orgID, teamID
 		return true
 	}
 	if err := RBAC.RequireCanGrantTeamRole(r, orgID, teamID, newRole); err != nil {
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
@@ -165,10 +165,22 @@ func checkTeamRankAbove(w http.ResponseWriter, r *http.Request, orgID, teamID, t
 			writeError(w, http.StatusNotFound, "member not found")
 			return true
 		}
-		writeError(w, http.StatusForbidden, err.Error())
+		writeCheckError(w, err)
 		return true
 	}
 	return false
+}
+
+// writeCheckError answers a failed rbac check: 403 with the reason for a
+// denial, as before, and a generic 500 when the check could not be completed
+// (rbac.ErrCheckFailed: the database timed out or was unreachable), which
+// says nothing about the caller's access and must not read as one.
+func writeCheckError(w http.ResponseWriter, err error) {
+	if errors.Is(err, rbac.ErrCheckFailed) {
+		writeInternalError(w, err)
+		return
+	}
+	writeError(w, http.StatusForbidden, err.Error())
 }
 
 // auditRecordEnhanced is a convenience wrapper for enhanced audit recording in handlers.
@@ -192,7 +204,8 @@ func isInternalError(err error) bool {
 		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, pgx.ErrTxClosed) || errors.Is(err, pgx.ErrTxCommitRollback)
+		errors.Is(err, pgx.ErrTxClosed) || errors.Is(err, pgx.ErrTxCommitRollback) ||
+		errors.Is(err, rbac.ErrCheckFailed)
 }
 
 // writeInternalError logs err and writes a generic 500.
