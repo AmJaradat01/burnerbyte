@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Added
+- **Scripts to regenerate the product screenshots.** `scripts/seed-demo.mjs` fills an empty install with fictional demo data through the API and SMTP, and `web/scripts/capture-screenshots.mjs` captures every screen with Playwright at 2880x1800. CONTRIBUTING.md describes how to run them.
+
+### Changed
+- **Screenshots retaken for v1.27,** from a running stack. They now also cover webhooks, roles, API keys and sessions, and the README shows the new ones.
+
 ## v1.27.1 (December 2026) — Updated Go build image, Go libraries, migrate and CI actions
 
 ### Changed
