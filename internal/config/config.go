@@ -290,8 +290,16 @@ type RateLimitConfig struct {
 	// VerificationResend limits "resend verification email" requests, per IP
 	// per hour. Each address is also limited to one mail per few minutes
 	// regardless of how many IPs ask.
-	VerificationResend int      `mapstructure:"verification_resend"`
-	TrustedProxies     []string `mapstructure:"trusted_proxies"`
+	VerificationResend int `mapstructure:"verification_resend"`
+	// Public limits the unauthenticated read endpoints (role definitions,
+	// invite preview, setup/SSO/demo status, API docs), per IP per minute,
+	// in a bucket of their own.
+	Public int `mapstructure:"public"`
+	// APIKey is the budget of each API key, per key per minute. Every key
+	// has its own bucket, separate from its creator's sessions (which use
+	// Authenticated) and from the creator's other keys.
+	APIKey         int      `mapstructure:"api_key"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 }
 
 type LockoutConfig struct {
@@ -602,6 +610,8 @@ func Load() (*Config, error) {
 	v.SetDefault("rate_limit.sso", 30)
 	v.SetDefault("rate_limit.token", 10)
 	v.SetDefault("rate_limit.verification_resend", 5)
+	v.SetDefault("rate_limit.public", 120)
+	v.SetDefault("rate_limit.api_key", 300)
 	// CIDRs whose X-Forwarded-For is trusted for client-IP resolution.
 	v.SetDefault("rate_limit.trusted_proxies", []string{})
 

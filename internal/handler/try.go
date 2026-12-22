@@ -73,7 +73,7 @@ func (h *TryHandler) enabled() bool {
 }
 
 func (h *TryHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
-	r.Get("/try/status", h.Status)
+	r.With(rl.PublicLimiter).Get("/try/status", h.Status)
 	r.With(rl.LoginLimiter).Post("/try/inbox", h.CreateInbox)
 	r.With(rl.DemoLimiter).Get("/try/inbox/{inboxId}/emails", h.ListEmails)
 }

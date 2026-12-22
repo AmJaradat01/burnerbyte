@@ -69,9 +69,9 @@ func (h *AuthHandler) PublicRoutes(r chi.Router, rl *middleware.RateLimiter) {
 	r.With(rl.SSOLimiter, sameOrigin).Post("/auth/sso/exchange", h.SSOExchange)
 	r.With(rl.VerificationResendLimiter).Post("/auth/resend-verification", h.ResendVerification)
 	if h.optionalAuth != nil {
-		r.With(h.optionalAuth).Get("/auth/sso-status", h.SSOStatus)
+		r.With(rl.PublicLimiter, h.optionalAuth).Get("/auth/sso-status", h.SSOStatus)
 	} else {
-		r.Get("/auth/sso-status", h.SSOStatus)
+		r.With(rl.PublicLimiter).Get("/auth/sso-status", h.SSOStatus)
 	}
 }
 

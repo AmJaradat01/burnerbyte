@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/config"
@@ -97,17 +99,31 @@ func (rl *RateLimiter) WithRedis(rdb *redis.Client) {
 	rl.rdb = rdb
 }
 
+// fixedWindowScript counts one request in a fixed window atomically: it
+// increments the counter, starts the window on the first request (and
+// repairs a counter that somehow has no expiry), and returns the count with
+// the window's remaining milliseconds. Doing this in one script closes the
+// gap the separate INCR / EXPIRE / TTL calls left: a failure between INCR
+// and EXPIRE produced a counter that never expired, refusing that client
+// for good once it passed the limit.
+var fixedWindowScript = redis.NewScript(`
+local n = redis.call('INCR', KEYS[1])
+local ttl = redis.call('PTTL', KEYS[1])
+if n == 1 or ttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {n, ttl}
+`)
+
 func (rl *RateLimiter) allowRedis(ctx context.Context, key string, limit int, window time.Duration) (bool, int, int64) {
 	redisKey := "rl:" + key
-	count, err := rl.rdb.Incr(ctx, redisKey).Result()
-	if err != nil {
+	res, err := fixedWindowScript.Run(ctx, rl.rdb, []string{redisKey}, window.Milliseconds()).Int64Slice()
+	if err != nil || len(res) != 2 {
 		return rl.allow(key, limit, window)
 	}
-	if count == 1 {
-		rl.rdb.Expire(ctx, redisKey, window)
-	}
-	ttl, _ := rl.rdb.TTL(ctx, redisKey).Result()
-	resetUnix := time.Now().Add(ttl).Unix()
+	count, ttlMs := res[0], res[1]
+	resetUnix := time.Now().Add(time.Duration(ttlMs) * time.Millisecond).Unix()
 	remaining := limit - int(count)
 	if remaining < 0 {
 		remaining = 0
@@ -134,7 +150,12 @@ func rejectRateLimit(w http.ResponseWriter, limit int, resetUnix int64) {
 }
 
 // Middleware returns a general rate limiter.
-// Authenticated users are keyed by user ID, unauthenticated by IP.
+//
+// Requests made with an API key are keyed by the key (rate_limit.api_key per
+// key), so a CI job polling with one key neither throttles its creator's
+// browser session nor the creator's other keys. Other authenticated requests
+// are keyed by user ID (rate_limit.authenticated), unauthenticated ones by IP
+// (rate_limit.unauthenticated).
 func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	if !rl.cfg.Enabled {
 		return next
@@ -143,7 +164,16 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 		var key string
 		var limit int
 		uc := auth.GetUser(r.Context())
-		if uc != nil {
+		if uc != nil && uc.IsAPIKey() && uc.APIKeyID != uuid.Nil {
+			key = "apikey:" + uc.APIKeyID.String()
+			limit = rl.cfg.APIKey
+			if limit <= 0 {
+				limit = rl.cfg.Authenticated
+			}
+			if limit <= 0 {
+				limit = 100
+			}
+		} else if uc != nil {
 			key = "user:" + uc.UserID.String()
 			limit = rl.cfg.Authenticated
 			if limit <= 0 {
@@ -201,6 +231,14 @@ func (rl *RateLimiter) classLimiter(class string, limit, fallback int, window ti
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// PublicLimiter limits the unauthenticated read endpoints — role
+// definitions, invite preview, setup/SSO/demo status and the API docs — per
+// IP per minute, in a bucket of their own. Several of them read the
+// database, so without a limit they were a free load vector.
+func (rl *RateLimiter) PublicLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("public", rl.cfg.Public, 120, time.Minute)(next)
 }
 
 // LoginLimiter limits password sign-in attempts and the session-conflict

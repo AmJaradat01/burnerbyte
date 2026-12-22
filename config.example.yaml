@@ -149,7 +149,8 @@ cors:
 
 rate_limit:
   enabled: true
-  authenticated: 300    # requests per minute per user
+  authenticated: 300    # requests per minute per user (browser/app sessions)
+  api_key: 300          # requests per minute per API key (each key its own bucket)
   unauthenticated: 60   # requests per minute per IP
   login: 10             # attempts per minute per IP
   forgot_password: 3    # requests per hour per IP
@@ -158,6 +159,7 @@ rate_limit:
   sso: 30               # SSO redirect/callback/exchange/link per minute per IP
   token: 10             # email verification + password reset per minute per IP
   verification_resend: 5 # "resend verification email" per hour per IP
+  public: 120           # unauthenticated reads (roles, invite preview, setup/SSO/demo status, API docs) per minute per IP
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 
