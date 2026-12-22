@@ -101,10 +101,8 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    # only-new-issues reads the pull request's diff through the API.
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
