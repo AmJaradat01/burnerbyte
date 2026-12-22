@@ -39,9 +39,17 @@ func (s *WebhookService) SetDisableAfter(n int) {
 // MaxSecretOverlap caps a rotation's overlap window.
 const MaxSecretOverlap = 7 * 24 * time.Hour
 
-// newWebhookSecret returns a random 32-byte signing secret, hex-encoded.
+// ErrWebhookSecretUnavailableEnable refuses to turn on a webhook whose
+// signing secret cannot be read on this server: it would only skip every
+// delivery. It is a 409.
+var ErrWebhookSecretUnavailableEnable error = &conflictError{msg: "this webhook's signing secret cannot be read on this server, so it cannot be enabled: " +
+	"rotate the secret (POST .../rotate-secret), or configure the ENCRYPTION_KEY it was encrypted with, then enable the webhook"}
+
+// newWebhookSecret returns a random signing secret of
+// postgres.WebhookSecretLen hex characters (32 random bytes). Every secret
+// comes from here; none is ever supplied by a user.
 func newWebhookSecret() (string, error) {
-	b := make([]byte, 32)
+	b := make([]byte, postgres.WebhookSecretLen/2)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate webhook secret: %w", err)
 	}
@@ -135,6 +143,13 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 		w.Events = input.Events
 	}
 	if input.Active != nil {
+		// Turning a webhook on whose secret cannot be read (encrypted with
+		// a key this server does not have, or ciphertext that lost its
+		// encryption flag in a 000059 rollback) would sign nothing: every
+		// delivery is skipped. Rotating the secret clears the state.
+		if *input.Active && !w.Active && w.SecretUnavailable {
+			return nil, ErrWebhookSecretUnavailableEnable
+		}
 		w.Active = *input.Active
 	}
 	if err := s.webhookRepo.Update(ctx, w); err != nil {
