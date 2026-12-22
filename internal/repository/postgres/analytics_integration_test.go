@@ -136,3 +136,37 @@ func TestIntegration_OrgStatsLiveCountsUnaffected(t *testing.T) {
 			stats.TotalDomains, stats.TotalInboxes, stats.ActiveInboxes)
 	}
 }
+
+// The platform's "inboxes created" total is the sum of the per-org counters
+// the org dashboard shows, not the per-domain counts (which vanish with a
+// deleted domain), so Settings and the dashboard agree.
+func TestIntegration_SystemStatsInboxesCreatedMatchesOrgCounters(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	repo := NewAnalyticsRepo(pool)
+
+	before, err := repo.GetSystemStats(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemStats: %v", err)
+	}
+	orgID := seedOrg(t, pool)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO org_analytics_counters (org_id, total_emails_received, total_inboxes_created, total_storage_bytes)
+		 VALUES ($1, 0, 682, 0)`, orgID); err != nil {
+		t.Fatalf("seed counters: %v", err)
+	}
+	after, err := repo.GetSystemStats(ctx)
+	if err != nil {
+		t.Fatalf("GetSystemStats: %v", err)
+	}
+	if got := after.TotalInboxesCreated - before.TotalInboxesCreated; got != 682 {
+		t.Errorf("TotalInboxesCreated grew by %d, want 682 (from org_analytics_counters)", got)
+	}
+	org, err := repo.GetOrgStats(ctx, orgID)
+	if err != nil {
+		t.Fatalf("GetOrgStats: %v", err)
+	}
+	if org.TotalInboxesCreated != 682 {
+		t.Errorf("org TotalInboxesCreated = %d, want 682", org.TotalInboxesCreated)
+	}
+}
