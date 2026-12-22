@@ -25,6 +25,11 @@ type RedisInboxStore interface {
 	Delete(ctx context.Context, fullAddress string) error
 }
 
+// inboxCreateBeforeCommit, when set (tests only), runs inside CreateInbox's
+// transaction after the inbox row and its routing key are written and before
+// the commit, so tests can interleave a concurrent deletion there.
+var inboxCreateBeforeCommit func(ctx context.Context, inbox *domain.Inbox)
+
 // maxActiveInboxesPerUser caps the active inboxes of one ordinary user.
 const maxActiveInboxesPerUser = 50
 
@@ -233,7 +238,19 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 	// locks on the domain and the user, so concurrent creates can't all pass
 	// a "count < limit" check and overshoot it. A count that can't be read
 	// fails the request rather than skipping the limit.
+	//
+	// The SMTP routing key is written inside the transaction, while it still
+	// holds those locks and the row locks LockForInboxCreate takes, and is
+	// removed again if the transaction does not commit. Every path that
+	// removes inboxes and drops their keys (org, domain, team, member and
+	// account removal, unassigning or moving a domain) takes one of those
+	// locks first, so it either sees this inbox, key already written, and
+	// drops the key after its own commit, or commits first and this create
+	// fails. Writing the key after commit, as before, let a deletion collect
+	// the addresses and drop the keys in between, leaving a key smtpd
+	// accepted mail on for an inbox that no longer existed.
 	var evicted []string
+	keyWritten := false
 	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID); err != nil {
 			return err
@@ -242,6 +259,14 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 			return err
 		}
 		inboxTx := s.inboxRepo.WithTx(tx)
+		if err := inboxTx.LockForInboxCreate(ctx, domainID, assignment.ID, teamID, userID); err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				// The domain, the assignment or the caller's membership was
+				// removed since the checks above.
+				return notFound("domain not assigned to this team")
+			}
+			return fmt.Errorf("lock inbox create: %w", err)
+		}
 
 		if isDemo {
 			// Make room by expiring the demo user's oldest inboxes.
@@ -287,9 +312,27 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 			}
 			return err
 		}
+
+		// Store in Redis for SMTP lookups. A failure is logged, not fatal:
+		// smtpd falls back to the database when the key is missing.
+		if err := s.redisInboxRepo.Set(ctx, fullAddress, inbox.ID.String(), ttl); err != nil {
+			slog.Error("redis: failed to cache new inbox", "address", fullAddress, "error", err)
+		} else {
+			keyWritten = true
+		}
+		if inboxCreateBeforeCommit != nil {
+			inboxCreateBeforeCommit(ctx, inbox)
+		}
 		return nil
 	})
 	if err != nil {
+		if keyWritten {
+			// The inbox was not created: take its key back. Use a context
+			// that outlives a cancelled request.
+			if derr := s.redisInboxRepo.Delete(context.WithoutCancel(ctx), fullAddress); derr != nil {
+				slog.Error("redis: failed to remove the key of an inbox that was not created", "address", fullAddress, "error", derr)
+			}
+		}
 		return nil, err
 	}
 	for _, a := range evicted {
@@ -318,11 +361,6 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 		if err := s.counterRepo.UpsertDailyTeamStat(ctx, teamID, 0, 1, 0); err != nil {
 			slog.Error("failed to upsert daily team inbox stat", "team_id", teamID, "error", err)
 		}
-	}
-
-	// Store in Redis for SMTP lookups
-	if err := s.redisInboxRepo.Set(ctx, fullAddress, inbox.ID.String(), ttl); err != nil {
-		slog.Error("redis: failed to cache new inbox", "address", fullAddress, "error", err)
 	}
 
 	inbox.DomainName = dom.DomainName

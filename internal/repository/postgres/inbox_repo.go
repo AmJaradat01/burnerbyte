@@ -415,6 +415,61 @@ func (r *InboxRepo) LockOrgInboxAddresses(ctx context.Context, orgID uuid.UUID) 
 		 WHERE i.domain_id IN (SELECT id FROM domains WHERE org_id = $1)`, orgID)
 }
 
+// LockDomainInboxAddresses locks the domain row and returns the full address
+// of every inbox on it, for the transaction that deletes the domain (see
+// LockTeamInboxAddresses).
+func (r *InboxRepo) LockDomainInboxAddresses(ctx context.Context, domainID uuid.UUID) ([]string, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domains WHERE id = $1 FOR UPDATE`, domainID); err != nil {
+		return nil, fmt.Errorf("lock domain: %w", err)
+	}
+	return r.addresses(ctx,
+		`SELECT i.full_address FROM inboxes i WHERE i.domain_id = $1`, domainID)
+}
+
+// LockTeamAssignments locks the team's domain assignment rows, so an inbox
+// create on them waits for, or fails after, the caller's transaction.
+func (r *InboxRepo) LockTeamAssignments(ctx context.Context, teamID uuid.UUID) error {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
+		return fmt.Errorf("lock team assignments: %w", err)
+	}
+	return nil
+}
+
+// LockForInboxCreate takes the row locks an inbox create holds until it
+// commits: FOR KEY SHARE on the domain, the domain assignment and the
+// creator's team membership, in that order. Every path that removes one of
+// those rows and drops the routing keys of the inboxes going with it (org,
+// domain, team and member removal) locks or deletes the row first, so it
+// either waits for the create to commit and then sees its inbox, or commits
+// first and makes this return ErrNotFound. FOR KEY SHARE does not conflict
+// with other creates or with updates that leave the key alone, so creates
+// do not serialize on it.
+//
+// The order matches the deleters (domains before assignments before
+// memberships), which keeps an org or team deletion and a create from
+// deadlocking on each other.
+func (r *InboxRepo) LockForInboxCreate(ctx context.Context, domainID, assignmentID, teamID, userID uuid.UUID) error {
+	var one int
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`SELECT 1 FROM domains WHERE id = $1 FOR KEY SHARE`, []any{domainID}},
+		{`SELECT 1 FROM domain_assignments WHERE id = $1 AND team_id = $2 AND domain_id = $3 FOR KEY SHARE`, []any{assignmentID, teamID, domainID}},
+		{`SELECT 1 FROM team_memberships WHERE team_id = $1 AND user_id = $2 FOR KEY SHARE`, []any{teamID, userID}},
+	} {
+		if err := r.db.QueryRow(ctx, q.sql, q.args...).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *InboxRepo) addresses(ctx context.Context, query string, args ...any) ([]string, error) {
 	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
@@ -467,29 +522,6 @@ func (r *InboxRepo) CountActiveByUser(ctx context.Context, userID uuid.UUID) (in
 	err := r.db.QueryRow(ctx,
 		`SELECT COUNT(*) FROM inboxes WHERE created_by = $1 AND is_active = TRUE AND expires_at > NOW()`, userID).Scan(&count)
 	return count, err
-}
-
-func (r *InboxRepo) ListActiveAddressesByDomain(ctx context.Context, domainID uuid.UUID) ([]string, error) {
-	rows, err := r.db.Query(ctx,
-		`SELECT i.address || '@' || d.domain_name FROM inboxes i
-		 JOIN domains d ON i.domain_id = d.id
-		 WHERE i.domain_id = $1 AND i.is_active = TRUE AND i.expires_at > NOW()`, domainID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var addresses []string
-	for rows.Next() {
-		var addr string
-		if err := rows.Scan(&addr); err != nil {
-			return nil, err
-		}
-		addresses = append(addresses, addr)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return addresses, nil
 }
 
 // DomainInboxImpact holds an active inbox with its creator email and email count.

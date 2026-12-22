@@ -91,7 +91,9 @@ func (s *AuthService) SetInboxKeyDeleter(d RedisInboxDeleter) {
 //     the cleanup worker, which emits inbox.expired (webhook, audit) and
 //     removes their mail as for any other expiry; their Redis address keys are
 //     dropped after commit, so SMTP refuses new mail for them at once instead
-//     of storing it for an account nobody can sign in to.
+//     of storing it for an account nobody can sign in to. It takes the
+//     inbox-quota lock CreateInbox holds, so an inbox created concurrently
+//     is expired too rather than left active with its key.
 //
 // Self-deletion (DeleteAccount) and a system admin's deletion (DeleteUser)
 // both go through here.
@@ -148,6 +150,13 @@ func (s *AuthService) deleteUserAccount(ctx context.Context, userID uuid.UUID) e
 			return &AccountDeletionBlockedError{Blockers: blockers}
 		}
 
+		// The inbox-quota lock every create by this user takes and holds
+		// until it commits, routing key written: a create in flight finishes
+		// first and its inbox is expired below, key included; a later one
+		// fails once the user row is gone.
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaUser, userID); err != nil {
+			return err
+		}
 		if addresses, err = postgres.NewInboxRepo(tx).ExpireAllForUser(ctx, userID); err != nil {
 			return fmt.Errorf("expire inboxes: %w", err)
 		}

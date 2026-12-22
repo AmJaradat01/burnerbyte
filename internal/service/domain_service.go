@@ -350,21 +350,47 @@ func (s *DomainService) DeleteDomain(ctx context.Context, orgID, id uuid.UUID) e
 		return notFound("domain not found")
 	}
 
-	// Clean up Redis inbox keys for this domain's active inboxes
-	if s.redisInboxRepo != nil && s.inboxRepo != nil {
-		addresses, err := s.inboxRepo.ListActiveAddressesByDomain(ctx, id)
-		if err == nil {
-			for _, addr := range addresses {
-				_ = s.redisInboxRepo.Delete(ctx, addr)
-			}
-		}
-	}
-
-	if err := s.domainRepo.Delete(ctx, id); err != nil {
+	if err := s.deleteDomainAndKeys(ctx, id); err != nil {
 		return err
 	}
 	// Inbox streams on the domain lose their inbox.
 	s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
+	return nil
+}
+
+// deleteDomainAndKeys deletes the domain, and with it every inbox on it, and
+// then drops those inboxes' SMTP routing keys.
+//
+// The domain row is locked and the addresses collected in the deleting
+// transaction, and the keys dropped only after it commits. An inbox create
+// on the domain holds a lock on that row until it commits, routing key
+// written (InboxRepo.LockForInboxCreate), so it either finishes first and
+// its address is collected here, or fails once the domain is gone. Before,
+// the keys were dropped first, outside any transaction: an inbox created in
+// between kept its key after the domain was deleted, and a failed delete
+// left live inboxes without keys.
+func (s *DomainService) deleteDomainAndKeys(ctx context.Context, id uuid.UUID) error {
+	if s.db == nil || s.inboxRepo == nil {
+		return s.domainRepo.Delete(ctx, id)
+	}
+	var addresses []string
+	err := withTx(ctx, s.db, func(tx pgx.Tx) error {
+		var err error
+		if addresses, err = s.inboxRepo.WithTx(tx).LockDomainInboxAddresses(ctx, id); err != nil {
+			return err
+		}
+		return s.domainRepo.WithTx(tx).Delete(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	if s.redisInboxRepo != nil {
+		for _, addr := range addresses {
+			if err := s.redisInboxRepo.Delete(ctx, addr); err != nil {
+				slog.Error("redis: failed to delete inbox address key", "address", addr, "error", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -543,17 +569,7 @@ func (s *DomainService) BulkDelete(ctx context.Context, orgID uuid.UUID, domainI
 			}
 		}
 
-		// Clean up Redis inbox keys
-		if s.redisInboxRepo != nil && s.inboxRepo != nil {
-			addresses, err := s.inboxRepo.ListActiveAddressesByDomain(ctx, did)
-			if err == nil {
-				for _, addr := range addresses {
-					_ = s.redisInboxRepo.Delete(ctx, addr)
-				}
-			}
-		}
-
-		if err := s.domainRepo.Delete(ctx, did); err != nil {
+		if err := s.deleteDomainAndKeys(ctx, did); err != nil {
 			result.Failed = append(result.Failed, domain.BulkFailItem{DomainID: did, Reason: "failed to delete"})
 			continue
 		}

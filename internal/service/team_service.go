@@ -926,7 +926,14 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 		}
 
 		// 1. Expire the team's inboxes before their assignments go away.
+		// Lock the assignments first, so an inbox create on them either
+		// commits before this (and is expired with the rest) or fails;
+		// otherwise its inbox would be removed by the assignment cascade
+		// below without its address being collected for key removal.
 		if s.inboxRepo != nil {
+			if err := s.inboxRepo.WithTx(tx).LockTeamAssignments(ctx, teamID); err != nil {
+				return err
+			}
 			addrs, err = s.inboxRepo.WithTx(tx).ExpireByTeam(ctx, teamID)
 			if err != nil {
 				return fmt.Errorf("expire team inboxes: %w", err)
