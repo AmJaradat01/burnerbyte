@@ -293,7 +293,7 @@ func (d *Dispatcher) prepare(ctx context.Context, teamID uuid.UUID, event string
 	usable := make([]domain.Webhook, 0, len(webhooks))
 	for _, wh := range webhooks {
 		if wh.SecretUnavailable || wh.Secret == "" {
-			slog.Error("webhook delivery skipped: signing secret cannot be decrypted; restore encryption.key or rotate the secret",
+			slog.Error("webhook delivery skipped: signing secret cannot be read (encrypted with a key this server does not have, or ciphertext stored as plaintext); configure ENCRYPTION_KEY or rotate the secret",
 				"webhook_id", wh.ID, "team_id", wh.TeamID, "event", event)
 			continue
 		}

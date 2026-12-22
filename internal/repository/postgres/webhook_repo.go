@@ -25,6 +25,31 @@ var ErrWebhookSecretUnavailable = errors.New("webhook signing secret cannot be d
 // webhooks.previous_secret (VARCHAR(255)).
 const webhookSecretMaxLen = 255
 
+// WebhookSecretLen is the length of every webhook signing secret: 32 random
+// bytes, hex-encoded (64 lowercase hex characters). The server generates
+// every secret, on create and on rotation, and has done so in every
+// release; no endpoint accepts a secret from the user.
+const WebhookSecretLen = 64
+
+// looksSealedSecret reports whether a stored value has the shape of a
+// signing secret encrypted at rest: appcrypto.SealedHexLen(WebhookSecretLen)
+// = 184 lowercase hex characters (nonce, ciphertext and tag). A plaintext
+// secret is 64 characters, so the two never share a shape, and sealSecret
+// refuses to store a plaintext value of this shape at all.
+func looksSealedSecret(v string) bool {
+	return appcrypto.LooksSealed(v, WebhookSecretLen)
+}
+
+// sealedSecretPattern matches looksSealedSecret in SQL.
+var sealedSecretPattern = fmt.Sprintf("^[0-9a-f]{%d}$", appcrypto.SealedHexLen(WebhookSecretLen))
+
+// ErrWebhookSecretMisflagged is returned for a secret flagged as plaintext
+// that has the shape of a sealed one and does not open with the configured
+// key (or no key is configured). It is ciphertext whose flag was lost when
+// 000059 was rolled back and applied again by v1.27.1 or earlier, and must
+// never be used to sign. It matches ErrWebhookSecretUnavailable.
+var ErrWebhookSecretMisflagged = fmt.Errorf("%w: stored as plaintext but holds ciphertext", ErrWebhookSecretUnavailable)
+
 // WebhookRepo stores webhooks. Signing secrets are encrypted at rest with the
 // same Encryptor (encryption.key) as SSO, SMTP and storage secrets. With no
 // key configured they are stored in plaintext, as those are; the caller logs
@@ -52,6 +77,11 @@ func (r *WebhookRepo) WithEncryptor(enc *appcrypto.Encryptor) *WebhookRepo {
 // encrypted.
 func (r *WebhookRepo) sealSecret(plaintext string) (string, bool, error) {
 	if r.encryptor == nil {
+		// Stored unflagged, a value of the sealed shape would read back as
+		// "secret unavailable". The server never generates one.
+		if looksSealedSecret(plaintext) {
+			return "", false, errors.New("refusing to store a plaintext webhook secret shaped like an encrypted one")
+		}
 		return plaintext, false, nil
 	}
 	enc, err := r.encryptor.Encrypt(plaintext)
@@ -62,9 +92,24 @@ func (r *WebhookRepo) sealSecret(plaintext string) (string, bool, error) {
 }
 
 // openSecret returns the plaintext of a stored secret.
+//
+// A value flagged as plaintext that has the shape of a sealed secret (see
+// looksSealedSecret) is ciphertext whose flag was lost: it is opened with the
+// configured key if it can be, and is otherwise unavailable
+// (ErrWebhookSecretMisflagged). It is never returned as the secret, so a
+// webhook can never sign with ciphertext. EncryptPlaintextSecrets restores
+// the flag once a key that opens it is configured.
 func (r *WebhookRepo) openSecret(stored string, encrypted bool) (string, error) {
 	if !encrypted {
-		return stored, nil
+		if !looksSealedSecret(stored) {
+			return stored, nil
+		}
+		if r.encryptor != nil {
+			if plain, err := r.encryptor.Decrypt(stored); err == nil {
+				return plain, nil
+			}
+		}
+		return "", ErrWebhookSecretMisflagged
 	}
 	if r.encryptor == nil {
 		return "", ErrWebhookSecretUnavailable
@@ -87,9 +132,11 @@ const webhookColumns = `id, team_id, created_by, url, secret, secret_encrypted,
 	consecutive_failures, disabled_reason, disabled_at, created_at, updated_at`
 
 // scanWebhook reads one row selected with webhookColumns and decrypts its
-// secrets. A secret that cannot be decrypted does not fail the read (the
-// webhook can still be listed, edited, deleted and rotated): Secret is left
-// empty and SecretUnavailable set, and the dispatcher skips it.
+// secrets. A secret that cannot be decrypted, or that is ciphertext flagged
+// as plaintext with no key to open it (see openSecret), does not fail the
+// read (the webhook can still be listed, edited, deleted and rotated):
+// Secret is left empty and SecretUnavailable set, and the dispatcher skips
+// it.
 func (r *WebhookRepo) scanWebhook(row pgx.Row) (*domain.Webhook, error) {
 	var w domain.Webhook
 	var events []byte
@@ -316,6 +363,10 @@ func (r *WebhookRepo) sealStoredSecret(ctx context.Context, id uuid.UUID, value 
 	if _, err := r.encryptor.Decrypt(value); err == nil {
 		slog.Info("webhook signing secret is already encrypted; restoring its flag",
 			"webhook_id", id, "previous_secret", previous)
+	} else if looksSealedSecret(value) {
+		// Ciphertext under another key: encrypting it again would only bury
+		// it (and overflow the column). It stays unavailable until rotated.
+		return 0, errors.New("the stored value is ciphertext that does not open with the configured key; rotate the secret")
 	} else {
 		enc, err := r.encryptor.Encrypt(value)
 		if err != nil {
@@ -340,10 +391,12 @@ func (r *WebhookRepo) sealStoredSecret(ctx context.Context, id uuid.UUID, value 
 }
 
 // CountEncryptedSecrets returns how many webhooks hold an encrypted signing
-// secret. Used at startup to warn when no key is configured to read them.
+// secret, flagged as such or not (see looksSealedSecret). Used at startup to
+// warn when no key is configured to read them.
 func (r *WebhookRepo) CountEncryptedSecrets(ctx context.Context) (int, error) {
 	var n int
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM webhooks WHERE secret_encrypted`).Scan(&n)
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FROM webhooks WHERE secret_encrypted OR secret ~ $1`, sealedSecretPattern).Scan(&n)
 	return n, err
 }
 

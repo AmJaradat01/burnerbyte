@@ -347,9 +347,10 @@ async function main() {
       hookId[h.key] = unwrap(data).id;
     } catch (e) {
       if (!/resolve/i.test(e.message)) throw e;
-      // The demo host is not in DNS. Store the row the way the API would
-      // (api encrypts the plaintext secret at its next start).
-      const secret = "whsec_" + Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
+      // The demo host is not in DNS. Store the row the way the API would:
+      // a 32-byte hex secret, in plaintext (the API encrypts it at its next
+      // start).
+      const secret = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
       hookId[h.key] = sql(`INSERT INTO webhooks (team_id, created_by, url, secret, secret_encrypted, events, active)
         VALUES (${q(teams.Platform)}, ${q(ownerId)}, ${q(h.url)}, ${q(secret)}, FALSE, ${q(JSON.stringify(h.events))}::jsonb, TRUE) RETURNING id`).split("\n")[0];
     }
