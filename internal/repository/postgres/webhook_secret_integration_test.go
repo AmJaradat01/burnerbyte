@@ -292,3 +292,131 @@ func TestIntegration_WebhookFailureCountIsLifetime(t *testing.T) {
 		t.Fatalf("failure_count=%d consecutive=%d, want 4 and 1", got.FailureCount, got.ConsecutiveFailures)
 	}
 }
+
+// insertStoredWebhook stores a webhook row with its secret exactly as given,
+// flagged as plaintext, as a 000059 rollback and re-upgrade left it.
+func insertStoredWebhook(t *testing.T, pool *pgxpool.Pool, teamID, userID uuid.UUID, stored string, active bool) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO webhooks (id, team_id, created_by, url, secret, secret_encrypted, events, active)
+		 VALUES ($1,$2,$3,'https://example.test/m',$4,FALSE,'["email.received"]'::jsonb,$5)`,
+		id, teamID, userID, stored, active); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM webhooks WHERE id=$1`, id) })
+	return id
+}
+
+// A secret flagged as plaintext that is really ciphertext (its flag lost in
+// a 000059 rollback) is never used to sign. Without a key, or with a key
+// that does not open it, it reads as unavailable; with the key that sealed
+// it, it reads as the real secret. A genuine plaintext secret is never taken
+// for ciphertext: secrets are 64 hex characters, sealed ones 184.
+func TestIntegration_WebhookSecretMisflaggedCiphertext(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	enc, err := appcrypto.NewEncryptor(testEncKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := appcrypto.NewEncryptor(strings.Repeat("5a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, userID := seedWebhookTeam(t, pool)
+	plainRepo := NewWebhookRepo(pool)
+	encRepo := NewWebhookRepo(pool).WithEncryptor(enc)
+	otherRepo := NewWebhookRepo(pool).WithEncryptor(other)
+
+	const realSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	sealed, err := enc.Encrypt(realSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sealed) != 184 {
+		t.Fatalf("sealed secret is %d characters, want 184", len(sealed))
+	}
+	before, err := plainRepo.CountEncryptedSecrets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	misflagged := insertStoredWebhook(t, pool, teamID, userID, sealed, true)
+	genuine := insertStoredWebhook(t, pool, teamID, userID, "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", true)
+
+	// No key: unavailable, and counted among the secrets that need one.
+	got, err := plainRepo.GetByID(ctx, misflagged)
+	if err != nil || !got.SecretUnavailable || got.Secret != "" {
+		t.Fatalf("without a key: unavailable=%v secret=%q err=%v", got.SecretUnavailable, got.Secret, err)
+	}
+	if got, err := plainRepo.GetByID(ctx, genuine); err != nil || got.SecretUnavailable || len(got.Secret) != WebhookSecretLen {
+		t.Fatalf("genuine plaintext secret: unavailable=%v len=%d err=%v", got.SecretUnavailable, len(got.Secret), err)
+	}
+	if after, err := plainRepo.CountEncryptedSecrets(ctx); err != nil || after != before+1 {
+		t.Fatalf("CountEncryptedSecrets = %d (%v), want %d", after, err, before+1)
+	}
+	// The dispatcher's read reports it too, so the delivery is skipped.
+	active, err := plainRepo.ListActiveByTeamAndEvent(ctx, teamID, "email.received")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range active {
+		if w.ID == misflagged && (!w.SecretUnavailable || w.Secret != "") {
+			t.Fatalf("dispatcher view of the misflagged webhook: %+v", w)
+		}
+	}
+
+	// The key that sealed it opens it; another key does not.
+	if got, err := encRepo.GetByID(ctx, misflagged); err != nil || got.SecretUnavailable || got.Secret != realSecret {
+		t.Fatalf("with its key: unavailable=%v err=%v", got.SecretUnavailable, err)
+	}
+	if got, err := otherRepo.GetByID(ctx, misflagged); err != nil || !got.SecretUnavailable || got.Secret != "" {
+		t.Fatalf("with another key: unavailable=%v secret len=%d err=%v", got.SecretUnavailable, len(got.Secret), err)
+	}
+
+	// A misflagged previous secret does not sign the overlap either.
+	if _, err := pool.Exec(ctx,
+		`UPDATE webhooks SET previous_secret = $2, previous_secret_encrypted = FALSE, previous_secret_expires_at = NOW() + interval '1 hour'
+		 WHERE id = $1`, genuine, sealed); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := plainRepo.GetByID(ctx, genuine); err != nil || got.PreviousSecret != "" {
+		t.Fatalf("misflagged previous secret returned: %q (%v)", got.PreviousSecret, err)
+	}
+
+	// Rotation replaces it with a readable plaintext secret and clears the
+	// state.
+	rotated, err := plainRepo.RotateSecret(ctx, misflagged, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.SecretUnavailable || rotated.Secret != "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789" {
+		t.Fatalf("after rotation: unavailable=%v secret=%q", rotated.SecretUnavailable, rotated.Secret)
+	}
+	if got, err := plainRepo.GetByID(ctx, misflagged); err != nil || got.SecretUnavailable {
+		t.Fatalf("re-read after rotation: unavailable=%v err=%v", got.SecretUnavailable, err)
+	}
+}
+
+// Without a key a plaintext secret is stored as-is, so one of the sealed
+// shape would read back as unavailable. The server never generates one, and
+// the repository refuses to store it.
+func TestIntegration_WebhookSecretRefusesSealedShapedPlaintext(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	teamID, userID := seedWebhookTeam(t, pool)
+	repo := NewWebhookRepo(pool)
+	shaped := strings.Repeat("ab", 92)
+	w := &domain.Webhook{ID: uuid.New(), TeamID: teamID, CreatedBy: userID, URL: "https://example.test/s", Secret: shaped, Events: []string{"email.received"}, Active: true}
+	if err := repo.Create(ctx, w); err == nil {
+		t.Fatal("created a webhook with a plaintext secret shaped like ciphertext")
+	}
+	w.Secret = strings.Repeat("ab", 32)
+	if err := repo.Create(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM webhooks WHERE id=$1`, w.ID) })
+	if _, err := repo.RotateSecret(ctx, w.ID, shaped, 0); err == nil {
+		t.Fatal("rotated to a plaintext secret shaped like ciphertext")
+	}
+}

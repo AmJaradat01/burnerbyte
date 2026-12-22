@@ -22,6 +22,10 @@ config.yml
 **/config.yaml
 **/config.yml
 
+# Database dumps from scripts/upgrade-postgres.sh: every row, plus password
+# hashes. The Go builder's COPY . . would otherwise put them in a layer.
+backups/
+
 # TLS material for smtpd is mounted at run time (SMTPD_TLS_DIR), never built in.
 certs/
 *.pem

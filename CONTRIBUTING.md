@@ -12,7 +12,10 @@ issue.
 ### Prerequisites
 
 - Go 1.26.12+ (the `go` directive in `go.mod` is `1.26.12`)
-- Node.js 20.9+ with pnpm
+- Node.js 26 (the version in `.nvmrc`; `web/package.json` requires `>=26`) with
+  pnpm. The pnpm version is pinned by the `packageManager` field and installed
+  by corepack, which Node 25 and later no longer bundle:
+  `npm install --global corepack && corepack enable`
 - Docker and Docker Compose v2.24+
 - [golang-migrate](https://github.com/golang-migrate/migrate) CLI, for the
   `migrate-*` make targets

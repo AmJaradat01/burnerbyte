@@ -8,29 +8,17 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/database"
 )
 
-// purgeBatchSize bounds each retention DELETE so a large backlog is removed
-// in short transactions instead of one long lock-holding statement.
-const purgeBatchSize = 5000
-
 // purgeOlderThan deletes rows of table whose created_at is before cutoff, in
-// batches, and returns how many it removed.
+// batches that skip rows other transactions hold (see deleteSkipLocked), and
+// returns how many it removed. Audit entries are updated by account and
+// organization deletion (actor cleared, names kept), which then never waits
+// on the purge or deadlocks with it.
 func purgeOlderThan(ctx context.Context, db database.DBTX, table string, cutoff time.Time) (int64, error) {
-	var total int64
-	for {
-		tag, err := db.Exec(ctx,
-			`DELETE FROM `+table+` WHERE id IN (
-			   SELECT id FROM `+table+` WHERE created_at < $1 LIMIT $2)`, cutoff, purgeBatchSize)
-		if err != nil {
-			return total, fmt.Errorf("purge %s: %w", table, err)
-		}
-		total += tag.RowsAffected()
-		if tag.RowsAffected() < purgeBatchSize {
-			return total, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
+	n, err := deleteSkipLocked(ctx, db, table, `created_at < $1`, cutoff)
+	if err != nil {
+		return n, fmt.Errorf("purge %s: %w", table, err)
 	}
+	return n, nil
 }
 
 // PurgeOlderThan deletes audit log entries created before cutoff.

@@ -27,6 +27,16 @@ import (
 // now would break the order: the attempt fails with errScopeUsersStale and
 // withScopeRetry starts the transaction over with the larger set.
 
+// Writers that are not on this order stay out of its way in one of two
+// ways. The expired-invite cleanup of InviteMember and BulkInviteMembers
+// takes LockUserAccess of the invites' senders before deleting them. The
+// background deletes (expired inboxes, sessions, reset and verification
+// tokens, API keys and invites, audit and delivery-log retention) never
+// wait for a lock: they lock their rows FOR UPDATE SKIP LOCKED and leave
+// what another transaction holds for their next run. On top of that, the
+// transactions involved run again after a deadlock or serialization failure
+// (postgres.InTx, withTxRetry).
+
 // errScopeUsersStale reports that the scope's users changed between listing
 // them and locking the scope's rows.
 var errScopeUsersStale = errors.New("users with rows in the scope changed while taking the locks")

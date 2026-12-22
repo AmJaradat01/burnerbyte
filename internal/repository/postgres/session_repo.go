@@ -194,12 +194,15 @@ func (r *SessionRepo) UpdateLastUsed(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// DeleteExpired removes expired sessions in batches that skip rows another
+// transaction holds (see deleteSkipLocked), so the cleanup never waits on or
+// deadlocks with an account deletion removing the same sessions.
 func (r *SessionRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM sessions WHERE expires_at < NOW()`)
+	n, err := deleteSkipLocked(ctx, r.db, "sessions", `expires_at < NOW()`)
 	if err != nil {
-		return 0, fmt.Errorf("delete expired: %w", err)
+		return n, fmt.Errorf("delete expired: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
 }
 
 // CountActiveByUser returns the number of non-revoked, non-expired sessions for a user.

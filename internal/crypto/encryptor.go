@@ -9,6 +9,36 @@ import (
 	"io"
 )
 
+// Every value Encrypt returns is the lowercase hex encoding of
+// nonce || ciphertext || tag: a 12-byte nonce, the ciphertext (as long as the
+// plaintext) and a 16-byte authentication tag.
+const (
+	nonceSize = 12 // cipher.NewGCM's standard nonce
+	tagSize   = 16 // cipher.NewGCM's standard tag
+)
+
+// SealedHexLen returns the length of Encrypt's output for a plaintext of n
+// bytes: 2 * (12 + n + 16).
+func SealedHexLen(n int) int {
+	return 2 * (nonceSize + n + tagSize)
+}
+
+// LooksSealed reports whether s has the exact shape Encrypt gives a
+// plaintext of plaintextLen bytes: SealedHexLen(plaintextLen) lowercase hex
+// characters. It says nothing about which key sealed it, or whether any did.
+func LooksSealed(s string, plaintextLen int) bool {
+	if len(s) != SealedHexLen(plaintextLen) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // Encryptor provides AES-256-GCM encryption/decryption for sensitive data at rest.
 type Encryptor struct {
 	gcm cipher.AEAD

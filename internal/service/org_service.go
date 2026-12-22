@@ -11,11 +11,13 @@ import (
 	"net/mail"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
@@ -796,51 +798,68 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 		ExpiresAt:   time.Now().Add(s.inviteExpiry),
 	}
 
-	// Use a transaction to persist invite + team assignments atomically
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
-	orgRepoTx := s.orgRepo.WithTx(tx)
-
-	// A pending invite to this org is never replaced: re-creating it
-	// dropped its team assignments and allowed sign-in methods without a
-	// word. Resending re-issues it with everything on it; revoking clears
-	// the way for a new one. An expired invite is dead and is removed.
-	if err := orgRepoTx.LockInviteAddress(ctx, orgID, input.Email); err != nil {
-		return nil, err
-	}
-	pending, err := orgRepoTx.HasPendingInvite(ctx, orgID, input.Email)
-	if err != nil {
-		return nil, err
-	}
-	if pending {
-		return nil, ErrInviteAlreadyPending
-	}
-	if err := orgRepoTx.DeleteExpiredInvitesByEmail(ctx, orgID, input.Email); err != nil {
-		return nil, err
-	}
-
-	if err := orgRepoTx.CreateInvite(ctx, invite); err != nil {
-		return nil, err
-	}
-
-	if len(input.TeamAssignments) > 0 {
-		if err := orgRepoTx.CreateInviteTeamAssignments(ctx, invite.ID, input.TeamAssignments); err != nil {
-			return nil, fmt.Errorf("create team assignments: %w", err)
+	// One transaction persists the invite and its team assignments. A
+	// pending invite to this org is never replaced: re-creating it dropped
+	// its team assignments and allowed sign-in methods without a word.
+	// Resending re-issues it with everything on it; revoking clears the way
+	// for a new one. An expired invite is dead and is removed.
+	//
+	// Locks follow the global order (see lockScope): the per-address invite
+	// lock, then LockUserAccess of whoever sent the expired invites about to
+	// be removed, since deleting that account clears invited_by on the same
+	// rows, then the rows. A deadlock or serialization failure runs the
+	// whole transaction again.
+	err := withTxRetry(ctx, s.pool, func(tx pgx.Tx) error {
+		invite.TeamAssignments = nil
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		if err := orgRepoTx.LockInviteAddress(ctx, orgID, input.Email); err != nil {
+			return err
 		}
-		invite.TeamAssignments = input.TeamAssignments
-	}
-
-	if err := tx.Commit(ctx); err != nil {
+		pending, err := orgRepoTx.HasPendingInvite(ctx, orgID, input.Email)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrInviteAlreadyPending
+		}
+		senders, err := orgRepoTx.ExpiredInviteSenders(ctx, orgID, []string{input.Email})
+		if err != nil {
+			return err
+		}
+		if err := lockUserAccess(ctx, tx, senders...); err != nil {
+			return err
+		}
+		if err := orgRepoTx.DeleteExpiredInvitesByEmail(ctx, orgID, input.Email, senders); err != nil {
+			return err
+		}
+		if err := orgRepoTx.CreateInvite(ctx, invite); err != nil {
+			return inviterGone(err)
+		}
+		if len(input.TeamAssignments) > 0 {
+			if err := orgRepoTx.CreateInviteTeamAssignments(ctx, invite.ID, input.TeamAssignments); err != nil {
+				return fmt.Errorf("create team assignments: %w", err)
+			}
+			invite.TeamAssignments = input.TeamAssignments
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
 	s.sendInviteEmail(orgID, input.Email, token)
 
 	return invite, nil
+}
+
+// inviterGone maps the foreign-key failure of an invite whose sender's
+// account was deleted meanwhile to ErrInviterGone.
+func inviterGone(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "invites_invited_by_fkey" {
+		return ErrInviterGone
+	}
+	return err
 }
 
 // sendInviteEmail mails the accept link for token. The request context is
@@ -1333,38 +1352,60 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 		validEmails = append(validEmails, email)
 	}
 
-	// Phase 2: Create all valid invites in a single transaction
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(ctx)
-
+	// Phase 2: Create all valid invites in a single transaction. Locks
+	// follow the global order (see InviteMember): every address lock, in
+	// address order so two bulk invites cannot deadlock on them, then
+	// LockUserAccess of the senders of the expired invites to be removed,
+	// then the rows. A deadlock or serialization failure in any row runs
+	// the whole transaction again, its outcomes recorded afresh.
+	slices.Sort(validEmails)
+	skippedBefore, failedBefore := len(result.Skipped), len(result.Failed)
 	var createdTokens []struct {
 		email string
 		token string
 	}
+	err := withTxRetry(ctx, s.pool, func(tx pgx.Tx) error {
+		result.Skipped, result.Failed = result.Skipped[:skippedBefore], result.Failed[:failedBefore]
+		result.Created = 0
+		createdTokens = nil
 
-	for _, email := range validEmails {
-		outcome, token, err := s.createBulkInvite(ctx, tx, orgID, email, input, allowedAuth, inviterID)
-		switch {
-		case err != nil:
-			slog.Error("bulk invite: failed to create invite", "org_id", orgID, "email", email, "error", err)
-			result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: outcome})
-			continue
-		case outcome != "":
-			result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: outcome})
-			continue
+		repo := s.orgRepo.WithTx(tx)
+		for _, email := range validEmails {
+			if err := repo.LockInviteAddress(ctx, orgID, email); err != nil {
+				return err
+			}
 		}
-		createdTokens = append(createdTokens, struct {
-			email string
-			token string
-		}{email: email, token: token})
-		result.Created++
-	}
+		senders, err := repo.ExpiredInviteSenders(ctx, orgID, validEmails)
+		if err != nil {
+			return err
+		}
+		if err := lockUserAccess(ctx, tx, senders...); err != nil {
+			return err
+		}
 
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit bulk invites: %w", err)
+		for _, email := range validEmails {
+			outcome, token, err := s.createBulkInvite(ctx, tx, orgID, email, input, allowedAuth, inviterID, senders)
+			switch {
+			case postgres.IsRetryableConflict(err):
+				return err
+			case err != nil:
+				slog.Error("bulk invite: failed to create invite", "org_id", orgID, "email", email, "error", err)
+				result.Failed = append(result.Failed, domain.BulkInviteFailed{Email: email, Reason: outcome})
+				continue
+			case outcome != "":
+				result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: outcome})
+				continue
+			}
+			createdTokens = append(createdTokens, struct {
+				email string
+				token string
+			}{email: email, token: token})
+			result.Created++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create bulk invites: %w", err)
 	}
 
 	// Phase 3: Send invite emails asynchronously
@@ -1627,7 +1668,10 @@ const (
 // org, re-checked under the per-address lock because one may have been
 // created since the up-front check; the existing invite and its team
 // assignments are kept. On error the returned string is the failure reason.
-func (s *OrgService) createBulkInvite(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, email string, input domain.BulkInviteMemberInput, allowedAuth []string, inviterID uuid.UUID) (outcome, token string, err error) {
+//
+// lockedSenders are the senders of the expired invites whose LockUserAccess
+// the caller holds; only their expired invites are removed.
+func (s *OrgService) createBulkInvite(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, email string, input domain.BulkInviteMemberInput, allowedAuth []string, inviterID uuid.UUID, lockedSenders []uuid.UUID) (outcome, token string, err error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return bulkReasonCreateFailed, "", err
@@ -1645,7 +1689,7 @@ func (s *OrgService) createBulkInvite(ctx context.Context, tx pgx.Tx, orgID uuid
 	if pending {
 		return BulkReasonAlreadyInvited, "", nil
 	}
-	if err := repo.DeleteExpiredInvitesByEmail(ctx, orgID, email); err != nil {
+	if err := repo.DeleteExpiredInvitesByEmail(ctx, orgID, email, lockedSenders); err != nil {
 		return bulkReasonCreateFailed, "", err
 	}
 
@@ -1665,7 +1709,7 @@ func (s *OrgService) createBulkInvite(ctx context.Context, tx pgx.Tx, orgID uuid
 		ExpiresAt:   time.Now().Add(s.inviteExpiry),
 	}
 	if err := repo.CreateInvite(ctx, invite); err != nil {
-		return bulkReasonCreateFailed, "", err
+		return bulkReasonCreateFailed, "", inviterGone(err)
 	}
 	if len(input.TeamAssignments) > 0 {
 		if err := repo.CreateInviteTeamAssignments(ctx, invite.ID, input.TeamAssignments); err != nil {

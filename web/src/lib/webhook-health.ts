@@ -26,12 +26,36 @@ export function webhookHealth(w: Webhook): WebhookHealth {
   // Warn in the last quarter of the budget (at least the last 3 failures).
   const nearDisable = remaining !== null && streak > 0 && remaining <= Math.max(3, Math.ceil(threshold / 4));
   let state: WebhookHealthState;
-  if (!w.active) state = w.disabled_reason ? "auto-disabled" : "disabled";
-  else if (w.secret_unavailable) state = "secret-unavailable";
+  // An unreadable secret comes first, on or off: turning the webhook on is
+  // refused until the secret is rotated, and the reason a 000059 rollback
+  // left on it ("upgrade again") no longer applies once upgraded.
+  if (w.secret_unavailable) state = "secret-unavailable";
+  else if (!w.active) state = w.disabled_reason ? "auto-disabled" : "disabled";
   else if (streak > 0) state = "failing";
   else if (w.last_status && w.last_status >= 200 && w.last_status < 300) state = "healthy";
   else state = "idle";
   return { state, streak, threshold, remaining, nearDisable };
+}
+
+/**
+ * Whether the webhook may be turned on from here. The API answers 409 for a
+ * webhook whose signing secret it cannot read (secret_unavailable); the
+ * secret must be rotated first.
+ */
+export function canEnableWebhook(w: Pick<Webhook, "active" | "secret_unavailable">): boolean {
+  return w.active || !w.secret_unavailable;
+}
+
+/** Explanation shown for a webhook whose signing secret cannot be read. */
+export function secretUnavailableMessage(w: Pick<Webhook, "active">): { title: string; detail: string } {
+  return {
+    title: "The signing secret cannot be read on this server.",
+    detail:
+      (w.active
+        ? "Deliveries are skipped. "
+        : "Deliveries are skipped, and the webhook cannot be turned on until this is fixed. ") +
+      "Rotate the secret and give the new one to your receiver, or configure the server's ENCRYPTION_KEY it was encrypted with.",
+  };
 }
 
 /** "3 of 20 consecutive failures", or "3 consecutive failures" without a limit. */

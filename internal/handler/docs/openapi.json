@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API",
-    "version": "1.27.2",
+    "version": "1.28.0",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -277,7 +277,7 @@
           },
           "secret_unavailable": {
             "type": "boolean",
-            "description": "The stored secret cannot be decrypted (encryption key missing or changed); deliveries are skipped until the key is restored or the secret is rotated."
+            "description": "The stored secret cannot be used to sign: it is encrypted and the server's encryption key is missing or changed, or it is ciphertext that lost its encryption flag (migration 000059 rolled back and applied again) and no configured key opens it. Deliveries are skipped, and the webhook cannot be turned on (409), until the key is configured or the secret is rotated. Rotating clears it."
           },
           "created_at": {
             "type": "string",
@@ -4009,7 +4009,7 @@
             "description": "Forbidden"
           },
           "409": {
-            "description": "The address is already a member, or already has a pending invite to this organization. A pending invite is never replaced: resend or revoke it."
+            "description": "The address is already a member, or already has a pending invite to this organization (a pending invite is never replaced: resend or revoke it), or the inviting account was deleted while the invite was being created."
           }
         },
         "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
@@ -5466,6 +5466,7 @@
           "Webhooks"
         ],
         "summary": "Update webhook",
+        "description": "Changes the URL, the events or whether the webhook is active. Turning on a webhook whose `secret_unavailable` is true is refused with 409: rotate the secret (or configure the ENCRYPTION_KEY it was encrypted with) first. Other changes are accepted.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -5484,6 +5485,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Turning on a webhook whose signing secret cannot be read on this server (`secret_unavailable`); rotate the secret or configure ENCRYPTION_KEY first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5529,7 +5540,7 @@
           "Webhooks"
         ],
         "summary": "Rotate the signing secret",
-        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
+        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. Rotating is also how a webhook whose `secret_unavailable` is true recovers: the new secret is readable, so the webhook can be turned on again (rotate it without an overlap: the unreadable secret cannot sign one). The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"

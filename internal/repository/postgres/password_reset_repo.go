@@ -60,10 +60,8 @@ func (r *PasswordResetRepo) InvalidateForUser(ctx context.Context, userID uuid.U
 	return err
 }
 
+// DeleteExpired removes expired reset tokens in batches that skip rows
+// another transaction holds (see deleteSkipLocked).
 func (r *PasswordResetRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM password_reset_tokens WHERE expires_at < NOW()`)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	return deleteSkipLocked(ctx, r.db, "password_reset_tokens", `expires_at < NOW()`)
 }

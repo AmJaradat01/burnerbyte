@@ -184,7 +184,7 @@ export interface Webhook {
   secret_rotated_at?: string;
   /** While set, deliveries are also signed with the previous secret. */
   previous_secret_expires_at?: string;
-  /** The stored secret cannot be decrypted; deliveries are skipped. */
+  /** The stored secret cannot be read on this server (encrypted with a key it lacks, or ciphertext that lost its encryption flag); deliveries are skipped and the webhook cannot be turned on until the secret is rotated. */
   secret_unavailable?: boolean;
   /** Only in the responses of create and rotate-secret. */
   secret?: string;
