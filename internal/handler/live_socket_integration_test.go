@@ -416,7 +416,7 @@ func TestIntegration_LiveSockets_SessionRevocation(t *testing.T) {
 		uid, email := s.liveUser(false)
 		in := s.signIn(email, "x")
 		ws := s.open("/ws/notifications", in.access)
-		if err := s.authSvc.DeleteAccount(ctx, uid, in.sessionID, domain.DeleteAccountInput{Password: liveTestPassword}); err != nil {
+		if err := s.authSvc.DeleteAccount(ctx, uid, in.sessionID, domain.DeleteAccountInput{Password: liveTestPassword}, "198.51.100.7"); err != nil {
 			t.Fatal(err)
 		}
 		wantClose(t, ws, closeAuthRevoked)
