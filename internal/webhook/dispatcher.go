@@ -33,6 +33,8 @@
 // An event arriving while the queue is full is dropped and logged rather than
 // starting another goroutine and socket; an SMTP flood into an inbox whose
 // team has slow endpoints can no longer pile them up without limit.
+// Background jobs use DispatchWait instead, which waits for room (bounded)
+// so a burst of events they produce is paced by the pool, not dropped.
 //
 // A delivery makes 1 + maxRetries attempts with backoff between them. After
 // disableAfter consecutive deliveries that exhausted every attempt, the
@@ -47,6 +49,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -222,30 +225,81 @@ type EventPayload struct {
 
 // Dispatch sends an event to all active webhooks for the team.
 func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event string, data any) {
-	if d.store == nil {
+	webhooks, body, err := d.prepare(ctx, teamID, event, data)
+	if err != nil {
 		return
+	}
+	for _, wh := range webhooks {
+		d.enqueue(delivery{wh: wh, event: event, body: body})
+	}
+}
+
+// ErrQueueFull is returned by DispatchWait when deliveries could not be
+// queued before its wait ran out. The dropped deliveries are logged and
+// counted in Dropped.
+var ErrQueueFull = errors.New("webhook delivery queue is full")
+
+// DispatchWait is Dispatch for background jobs that can afford to wait: when
+// the queue is full it blocks for a free slot, up to maxWait for the whole
+// event (and never past ctx), instead of dropping the delivery at once. That
+// lets a job emitting many events, such as the cleanup worker expiring
+// thousands of inboxes, keep pace with the delivery pool rather than
+// overflow it. Deliveries still unqueued when the wait ends are dropped,
+// logged and counted, and the error wraps ErrQueueFull, so the caller can
+// stop producing more. maxWait <= 0 waits for nothing (like Dispatch, but
+// reporting drops). A failure to list the team's webhooks is returned too.
+func (d *Dispatcher) DispatchWait(ctx context.Context, teamID uuid.UUID, event string, data any, maxWait time.Duration) error {
+	webhooks, body, err := d.prepare(ctx, teamID, event, data)
+	if err != nil {
+		return err
+	}
+	if len(webhooks) == 0 {
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, max(maxWait, 0))
+	defer cancel()
+	dropped := 0
+	for _, wh := range webhooks {
+		if !d.enqueueWait(waitCtx, delivery{wh: wh, event: event, body: body}) {
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		return fmt.Errorf("%w: %d of %d deliveries of %s dropped", ErrQueueFull, dropped, len(webhooks), event)
+	}
+	return nil
+}
+
+// prepare lists the team's active webhooks for event and encodes the payload.
+// Errors are logged here; a nil store yields no webhooks.
+func (d *Dispatcher) prepare(ctx context.Context, teamID uuid.UUID, event string, data any) ([]domain.Webhook, []byte, error) {
+	if d.store == nil {
+		return nil, nil, nil
 	}
 	webhooks, err := d.store.ListActiveByTeamAndEvent(ctx, teamID, event)
 	if err != nil {
 		slog.Error("webhook dispatch: list failed", "error", err)
-		return
+		return nil, nil, fmt.Errorf("list webhooks: %w", err)
 	}
-
+	if len(webhooks) == 0 {
+		return nil, nil, nil
+	}
 	payload := EventPayload{Event: event, Timestamp: d.now().UTC(), Data: data}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		slog.Error("webhook: failed to marshal payload", "event", event, "error", err)
-		return
+		return nil, nil, fmt.Errorf("marshal payload: %w", err)
 	}
-
+	usable := make([]domain.Webhook, 0, len(webhooks))
 	for _, wh := range webhooks {
 		if wh.SecretUnavailable || wh.Secret == "" {
 			slog.Error("webhook delivery skipped: signing secret cannot be decrypted; restore encryption.key or rotate the secret",
 				"webhook_id", wh.ID, "team_id", wh.TeamID, "event", event)
 			continue
 		}
-		d.enqueue(delivery{wh: wh, event: event, body: body})
+		usable = append(usable, wh)
 	}
+	return usable, body, nil
 }
 
 // Dropped reports how many deliveries were dropped because the queue was full.
@@ -259,12 +313,40 @@ func (d *Dispatcher) enqueue(job delivery) {
 	select {
 	case d.queue <- job:
 	default:
-		n := d.dropped.Add(1)
-		slog.Warn("webhook delivery dropped: delivery queue is full",
-			"webhook_id", job.wh.ID, "team_id", job.wh.TeamID, "event", job.event,
-			"queue_size", cap(d.queue), "workers", d.maxWorkers, "dropped_total", n)
+		d.drop(job)
 		return
 	}
+	d.ensureWorker()
+}
+
+// enqueueWait queues a delivery, waiting for a free slot until ctx is done.
+// It reports whether the delivery was queued; a delivery that was not is
+// dropped and logged.
+func (d *Dispatcher) enqueueWait(ctx context.Context, job delivery) bool {
+	select {
+	case d.queue <- job:
+	default:
+		select {
+		case d.queue <- job:
+		case <-ctx.Done():
+			d.drop(job)
+			return false
+		}
+	}
+	d.ensureWorker()
+	return true
+}
+
+func (d *Dispatcher) drop(job delivery) {
+	n := d.dropped.Add(1)
+	slog.Warn("webhook delivery dropped: delivery queue is full",
+		"webhook_id", job.wh.ID, "team_id", job.wh.TeamID, "event", job.event,
+		"queue_size", cap(d.queue), "workers", d.maxWorkers, "dropped_total", n)
+}
+
+// ensureWorker starts a worker for a job just queued unless enough are
+// running already.
+func (d *Dispatcher) ensureWorker() {
 	d.mu.Lock()
 	if d.workers >= d.maxWorkers {
 		// A running worker will reach the job: workers only exit after

@@ -352,6 +352,24 @@ type DefaultsConfig struct {
 	DateFormat           string        `mapstructure:"date_format"`
 	TimeFormat           string        `mapstructure:"time_format"`
 	MaxSessionsPerUser   int           `mapstructure:"max_sessions_per_user"`
+	// ReservedInboxAliases are local parts no inbox may use on any domain,
+	// whether chosen or generated: the administrative mailboxes certificate
+	// authorities send domain-validation mail to (CA/Browser Forum Baseline
+	// Requirements 3.2.2.4.4) and the role mailboxes of RFC 2142, among
+	// others. Matching is case-insensitive. An empty list reserves nothing.
+	ReservedInboxAliases []string `mapstructure:"reserved_inbox_aliases"`
+}
+
+// DefaultReservedInboxAliases is the default for
+// defaults.reserved_inbox_aliases. Whoever receives mail at these addresses
+// can obtain TLS certificates for the domain (admin, administrator,
+// webmaster, hostmaster, postmaster: CA/B BR 3.2.2.4.4), receives abuse and
+// security reports for it (RFC 2142: abuse, noc, security) or impersonates
+// the mail system itself (root, mailer-daemon, noreply).
+var DefaultReservedInboxAliases = []string{
+	"abuse", "admin", "administrator", "hostmaster", "mailer-daemon",
+	"no-reply", "noc", "noreply", "postmaster", "root", "security",
+	"ssl-admin", "webmaster",
 }
 
 type EmailVerificationConfig struct {
@@ -638,6 +656,7 @@ func Load() (*Config, error) {
 	v.SetDefault("defaults.password_reset_ttl", "1h")
 	v.SetDefault("defaults.invite_expiry_ttl", "48h")
 	v.SetDefault("defaults.invite_mx_check", "on")
+	v.SetDefault("defaults.reserved_inbox_aliases", DefaultReservedInboxAliases)
 	v.SetDefault("defaults.presigned_url_ttl", "15m")
 	v.SetDefault("defaults.webhook_timeout", "10s")
 	v.SetDefault("defaults.analytics_cache_ttl", "2h")

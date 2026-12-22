@@ -241,8 +241,34 @@ func (s *OrgService) UpdateOrg(ctx context.Context, orgID uuid.UUID, input domai
 	return org, nil
 }
 
+// DeleteOrg deletes the organization with everything it owns. Its inboxes go
+// with its domains, and their SMTP routing keys are dropped afterwards, so
+// smtpd stops accepting mail for them at once instead of accepting and then
+// dropping it until each key's TTL ran out.
 func (s *OrgService) DeleteOrg(ctx context.Context, orgID uuid.UUID) error {
-	return s.orgRepo.Delete(ctx, orgID)
+	if s.inboxRepo == nil {
+		return s.orgRepo.Delete(ctx, orgID)
+	}
+	var addrs []string
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		addrs, err = s.inboxRepo.WithTx(tx).LockOrgInboxAddresses(ctx, orgID)
+		if err != nil {
+			return err
+		}
+		return s.orgRepo.WithTx(tx).Delete(ctx, orgID)
+	})
+	if err != nil {
+		return err
+	}
+	if s.redisInboxRepo != nil {
+		for _, a := range addrs {
+			if err := s.redisInboxRepo.Delete(ctx, a); err != nil {
+				slog.Error("redis: failed to delete inbox address key", "address", a, "error", err)
+			}
+		}
+	}
+	return nil
 }
 
 // ErrQuotaSettingRequiresSystemAdmin is returned when a non-system-admin tries

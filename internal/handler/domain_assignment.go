@@ -26,20 +26,12 @@ func NewDomainAssignmentHandler(svc *service.DomainAssignmentService, inboxRepo 
 
 func (h *DomainAssignmentHandler) ListMyDomains(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
+	// The service returns only assignments the caller can create inboxes
+	// on; an API key is limited to its own team there.
 	assignments, err := h.svc.ListByUser(r.Context(), uc.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list domains")
 		return
-	}
-	// An API key sees only its own team's domains.
-	if uc.IsAPIKey() {
-		scoped := make([]domain.DomainAssignment, 0, len(assignments))
-		for _, a := range assignments {
-			if a.TeamID == uc.APIKeyTeamID {
-				scoped = append(scoped, a)
-			}
-		}
-		assignments = scoped
 	}
 	if assignments == nil {
 		assignments = []domain.DomainAssignment{}

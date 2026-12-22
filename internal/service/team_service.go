@@ -520,7 +520,27 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 			slog.Warn("failed to cascade invite revocation on team delete", "team_id", id, "error", err)
 		}
 	}
-	return s.teamRepo.Delete(ctx, id)
+	if s.inboxRepo == nil {
+		return s.teamRepo.Delete(ctx, id)
+	}
+	// The team's assignments, and with them its inboxes, go with the team.
+	// Their SMTP routing keys must go too: smtpd answers RCPT from Redis, so
+	// a key left behind accepts mail for an inbox that no longer exists and
+	// the message is then dropped without a bounce.
+	var addrs []string
+	err = withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		addrs, err = s.inboxRepo.WithTx(tx).LockTeamInboxAddresses(ctx, id)
+		if err != nil {
+			return err
+		}
+		return s.teamRepo.WithTx(tx).Delete(ctx, id)
+	})
+	if err != nil {
+		return err
+	}
+	s.dropInboxKeys(ctx, addrs)
+	return nil
 }
 
 func (s *TeamService) ArchiveTeam(ctx context.Context, orgID, id uuid.UUID) (*domain.Team, error) {

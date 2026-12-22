@@ -17,6 +17,9 @@ type DomainAssignment struct {
 	UpdatedAt   time.Time          `json:"updated_at"`
 	// Joined fields
 	DomainName string `json:"domain_name,omitempty"`
+	// TeamName is set by the /my/domains listing, where one domain can
+	// appear once per team it is assigned to.
+	TeamName string `json:"team_name,omitempty"`
 	// Resolved TTL settings (populated by handler, not DB)
 	DefaultTTL string `json:"default_ttl,omitempty"`
 	MaxTTL     string `json:"max_ttl,omitempty"`

@@ -24,6 +24,7 @@ import { Pagination } from "@/components/pagination";
 import { Check, ChevronDown, Clock, Copy, ExternalLink, Mail, RefreshCw, Search, Timer, Trash2, Zap } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { copyToClipboard } from "@/lib/clipboard";
+import { myDomainLabel } from "@/lib/assignments";
 import { LandingPage } from "@/components/landing/landing-page";
 import type { Inbox, PaginatedResponse, DomainAssignment } from "@/types";
 
@@ -588,7 +589,7 @@ function QuickCreateCard() {
               </SelectTrigger>
               <SelectContent>
                 {assignments?.data?.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>{a.domain_name || a.domain_id}</SelectItem>
+                  <SelectItem key={a.id} value={a.id}>{myDomainLabel(a, assignments?.data ?? [])}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

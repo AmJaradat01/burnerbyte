@@ -44,6 +44,13 @@ func (e *notFoundError) Is(target error) bool { return target == postgres.ErrNot
 // notFound returns an error reading msg that is errors.Is(postgres.ErrNotFound).
 func notFound(msg string) error { return &notFoundError{msg: msg} }
 
+// conflictError carries a client-facing message and matches
+// postgres.ErrConflict under errors.Is, so writeServiceError answers 409.
+type conflictError struct{ msg string }
+
+func (e *conflictError) Error() string        { return e.msg }
+func (e *conflictError) Is(target error) bool { return target == postgres.ErrConflict }
+
 // Sentinel errors shared by services and matched by handlers.
 var (
 	// ErrNotOrgMember is returned when a user being added to a team (or
@@ -61,4 +68,8 @@ var (
 	// team assignments and allowed sign-in methods) is kept; resend or
 	// revoke it instead. The text maps to 409 in the handlers.
 	ErrInviteAlreadyPending = errors.New("a pending invite for this address already exists in this organization; resend or revoke it instead")
+	// ErrInboxExpired is returned when extending an inbox that has expired
+	// or been deactivated. It is a 409: the inbox exists but can no longer
+	// be renewed; create a new one instead.
+	ErrInboxExpired error = &conflictError{msg: "inbox has expired or been deactivated and can no longer be extended"}
 )

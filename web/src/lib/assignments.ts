@@ -59,3 +59,15 @@ export function assignmentPatch(
   if (Object.keys(settings).length > 0) body.settings = settings;
   return Object.keys(body).length > 0 ? body : null;
 }
+
+/**
+ * The label of a /my/domains entry in the create-inbox picker. The listing has
+ * one entry per team a domain is assigned to, so when the same domain appears
+ * more than once the team name tells the entries apart.
+ */
+export function myDomainLabel(a: DomainAssignment, all: readonly DomainAssignment[]): string {
+  const name = a.domain_name || a.domain_id;
+  const shared = all.filter((o) => (o.domain_name || o.domain_id) === name).length > 1;
+  if (!shared) return name;
+  return `${name} (${a.team_name || a.team_id})`;
+}

@@ -355,6 +355,32 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "domain_name": {
+            "type": "string"
+          },
+          "team_name": {
+            "type": "string",
+            "description": "Set by GET /my/domains"
+          },
+          "settings": {
+            "type": "object",
+            "properties": {
+              "attachments_enabled": {
+                "type": "string"
+              },
+              "max_inbox_ttl": {
+                "type": "string"
+              }
+            }
+          },
+          "default_ttl": {
+            "type": "string",
+            "description": "Effective default TTL for a new inbox (GET /my/domains)"
+          },
+          "max_ttl": {
+            "type": "string",
+            "description": "Effective maximum TTL, team settings included (GET /my/domains)"
           }
         }
       },
@@ -2771,8 +2797,19 @@
         "responses": {
           "201": {
             "description": "Inbox created"
+          },
+          "400": {
+            "description": "Invalid or reserved alias, invalid TTL, or a TTL above the effective maximum",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Creates an inbox on a domain assignment. A custom alias is lower-cased; reserved local parts (defaults.reserved_inbox_aliases: by default admin, administrator, webmaster, hostmaster, postmaster, abuse, noc, security, root, noreply, no-reply, mailer-daemon, ssl-admin) are refused for every caller, and random addresses never use them."
       },
       "get": {
         "tags": [
@@ -2914,8 +2951,39 @@
         "responses": {
           "200": {
             "description": "TTL extended"
+          },
+          "400": {
+            "description": "Invalid duration, or the extension would exceed the maximum TTL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Inbox not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The inbox has expired or been deactivated and can no longer be extended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Extends a live inbox. The new expiry is capped at created_at plus the effective maximum TTL (assignment, domain, org and platform limits, narrowed by the team's max_inbox_ttl), the same cap creation uses."
       }
     },
     "/invites/{token}/accept": {
@@ -2983,12 +3051,21 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PaginatedResponse"
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DomainAssignment"
+                      }
+                    }
+                  }
                 }
               }
             }
           }
-        }
+        },
+        "description": "Domain assignments the caller can create inboxes on: one entry per assignment (a domain assigned to several of the caller's teams appears once per team, with team_name), only for active teams whose role grants team.inboxes.create, with MX verified and an access level that allows creating. An API key sees only its own team's assignments, and only with the team.inboxes.create scope. default_ttl and max_ttl are the effective limits creation applies, team settings included."
       }
     },
     "/notifications": {
@@ -3518,11 +3595,32 @@
           },
           {
             "$ref": "#/components/parameters/domainId"
+          },
+          {
+            "name": "force",
+            "in": "query",
+            "description": "Also delete the domain's active inboxes",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
-          "200": {
+          "204": {
             "description": "Domain deleted"
+          },
+          "404": {
+            "description": "Domain not found in this organization (unknown ids and other organizations' domains alike)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The domain has active inboxes and force was not set; carries active_inboxes"
           }
         }
       }
