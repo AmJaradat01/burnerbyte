@@ -120,7 +120,7 @@
       "getStarted": "Get started",
       "docs": "Read the docs",
       "tryIt": "Try it live",
-      "spec": "6-level RBAC · Real-time WebSocket · HMAC webhooks · Docker · Apache-2.0"
+      "spec": "RBAC with custom roles · Real-time WebSocket · HMAC webhooks · Docker · Apache-2.0"
     },
     "demo": {
       "label": "Live inbox",
@@ -210,7 +210,7 @@
     "register": "Register",
     "brandMasthead": "Self-hosted mail infrastructure",
     "brandHeadline": "Disposable inboxes for teams who keep their own data.",
-    "brandSpec": "6-level RBAC · Real-time · Apache-2.0",
+    "brandSpec": "RBAC · Real-time · Apache-2.0",
     "brandTagline": "Self-hosted temporary email"
   }
 }
