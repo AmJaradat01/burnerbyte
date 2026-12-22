@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Password re-verification is locked out like sign-in.** `PUT /auth/me/password`, `DELETE /auth/me` and `DELETE /orgs/{orgId}` checked the current password with only the 300/min per-user limiter in front, so a stolen access token could guess it at hundreds of attempts a minute, and a hit on the password change took the account over. These checks now use the sign-in lockout, keyed on the account address and client IP: their failures and failed sign-ins share one count (and the same "account locked" email), a correct password clears this IP's failures as a sign-in does, and while locked the password is not checked at all. The answer is `423` with code `locked`, `retry_after` in seconds and `Retry-After`, the same body sign-in now returns, and each refusal is audited as `user.reauth_locked`.
+- **Deleting an account no longer orphans organizations, teams or the platform.** `DELETE /auth/me` and `DELETE /admin/users/{userId}` skipped the last-owner and last-lead checks that demoting or removing a member makes, and self-deletion could remove the only system admin. Both now run one guarded flow under the same locks and answer `409 account_deletion_blocked` with `blockers` (organizations to transfer, teams to hand a lead, the admin role) until those are handed over. Clearing the last system admin's flag through `PATCH /admin/users/{userId}` is refused the same way.
+- **A deleted account's inboxes stop receiving mail.** They stayed active, with their Redis delivery keys, so SMTP kept storing mail for addresses nobody could read until their TTL ran out. Deletion now expires them in the same transaction, drops their delivery keys so SMTP refuses new mail at once, and leaves the rows to the cleanup worker, which emits `inbox.expired` and removes their mail as for any other expiry. The deleted account's access tokens are revoked immediately.
+- **The public read endpoints are rate limited.** `/roles`, the invite preview, `/setup/status`, `/auth/sso-status`, `/try/status` and the API docs had no limiter, and several read the database. They share a per-IP bucket, `rate_limit.public` (default 120 per minute).
+
+### Fixed
+- **API keys no longer share their creator's rate limit.** A CI job polling with one key throttled its creator's browser session and every other key they had made. Each key now has its own bucket, `rate_limit.api_key` (default 300 per minute); signed-in sessions keep the per-user `rate_limit.authenticated` budget.
+- **A Redis rate-limit counter can no longer refuse a client for good.** The limiter ran `INCR`, `EXPIRE` and `TTL` as separate calls, so a failure between the first two left a counter without expiry. One Lua script now counts, starts the window and reports the time left atomically, and repairs a counter found without an expiry.
+- **The admin users screens and the profile delete page explain a refused deletion,** listing what to hand over, and a locked password attempt says how long to wait.
+
+### Added
+- **Real-Redis integration tests.** With `TEST_REDIS_URL` set, a suite exercises the Lua rate limiter, the lockout's `SET NX` account lock and config-reload pub/sub against a real server; it skips otherwise. CI sets it for the job that already started a Redis service no test used.
+
 ## v1.26.1 (December 2026) — Patched Go toolchain, dependencies and container images
 
 ### Security
