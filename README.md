@@ -222,20 +222,20 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 162 operations across 122 paths, in these groups:
+which are served at the root. 168 operations across 128 paths, in these groups:
 
 | Group | Base path |
 |---|---|
 | Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage` |
-| Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}` |
+| Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/login/pending-sessions`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}`, `/auth/resend-verification` |
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
-| SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso` |
+| SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
 | Orgs | `/orgs`, `/orgs/{orgId}`, `/orgs/{orgId}/settings` |
-| Members | `/orgs/{orgId}/members`, `.../members/me`, `.../members/search`, `.../members/{userId}` |
-| Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `/invites/{token}/preview`, `/invites/{token}/accept` |
+| Members | `/orgs/{orgId}/members`, `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
+| Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
 | Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete` |
 | Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
-| Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains` |
+| Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes`, `/inboxes/{id}`, `/inboxes/{id}/extend` |
 | Emails | `/inboxes/{id}/emails` (`?q=` searches), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}` |
 | Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
@@ -243,10 +243,10 @@ which are served at the root. 162 operations across 122 paths, in these groups:
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
 | Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights}` |
 | Audit | `/orgs/{orgId}/audit`, `/orgs/{orgId}/audit/export` |
-| Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}/read` |
+| Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
-| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -351,7 +351,7 @@ lifetime number of failed deliveries and is never reset.
 
 ## Database
 
-49 migrations produce 36 tables, 74 indexes and 8 triggers. Migrations are
+59 migrations produce 37 tables, 77 indexes and 10 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -365,7 +365,8 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `permissions`, `role_permissions`, `notifications`, `sso_providers`,
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
-`daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`
+`daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
+`storage_deletion_queue`
 
 </details>
 
