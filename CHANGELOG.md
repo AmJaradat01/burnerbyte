@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## v1.27.1 (December 2026) — Updated Go build image, Go libraries, migrate and CI actions
+
+### Changed
+- **The API and smtpd images are built with Go 1.27.5** (`golang:1.27.5-alpine3.25`). The `go` directive stays at 1.26.12, so building from source still works with Go 1.26.12 or newer.
+- **Go libraries updated:** `pgx` 5.13.0, `chi` 5.5.0, `go-redis` 9.24.1, `minio-go` 7.4.1, `go-oidc` 3.22.0, `golang-jwt` 5.4.0, `golang.org/x/oauth2` 0.37.0, `prometheus/client_golang` 1.25.0, `go.yaml.in/yaml/v3` 3.0.5 and `rapid` 1.3.0, with their indirect dependencies.
+- **The Compose `migrate` service uses `migrate/migrate` v4.20.1** (was v4.18.3).
+- **CI actions updated:** `actions/checkout` 7.0.1, `actions/setup-go` 7.1.0, `actions/setup-node` 7.2.0, `pnpm/action-setup` 6.1.1 and `golangci/golangci-lint-action` 9.3.0, still pinned by commit.
+
+### Fixed
+- **The pgx test doubles implement `Rows.TypeMap`,** which pgx 5.13 added to its interface.
+
+### Notes
+- No migrations and no configuration changes. Rebuild the images with `docker compose build --pull`.
+
 ## v1.27.0 (December 2026) — Live session revocation, account protection, webhook secret rotation and inbox lifecycle fixes
 
 ### Security
