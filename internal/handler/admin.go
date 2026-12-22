@@ -116,7 +116,15 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.authSvc.DeleteUser(r.Context(), userID); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete user")
+		var blockedErr *service.AccountDeletionBlockedError
+		switch {
+		case errors.As(err, &blockedErr):
+			writeDeletionBlocked(w, blockedErr)
+		case errors.Is(err, postgres.ErrNotFound):
+			writeError(w, http.StatusNotFound, "user not found")
+		default:
+			writeInternalError(w, err)
+		}
 		return
 	}
 	auditRecordEnhanced(r, uuid.Nil, "admin.user_deleted", "user", userID, targetEmail, map[string]any{"target_user_id": userID.String(), "email": targetEmail, "display_name": targetDisplayName})
@@ -463,7 +471,14 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.authSvc.AdminUpdateUser(r.Context(), userID, update)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to update user")
+		switch {
+		case errors.Is(err, service.ErrLastSystemAdmin):
+			writeError(w, http.StatusConflict, "cannot remove the last system admin: make another user a system admin first")
+		case errors.Is(err, postgres.ErrNotFound):
+			writeError(w, http.StatusNotFound, "user not found")
+		default:
+			writeError(w, http.StatusInternalServerError, "failed to update user")
+		}
 		return
 	}
 

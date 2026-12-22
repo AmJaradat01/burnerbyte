@@ -80,7 +80,7 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 
 	t.Run("recent sign-in and typed email delete the account", func(t *testing.T) {
 		uid, sid, email := seedSSOOnlyUser(t, pool, ago(time.Minute))
-		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: "  " + email + " "}); err != nil {
+		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: "  " + email + " "}, "203.0.113.5"); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		if userExists(t, pool, uid) {
@@ -90,7 +90,7 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 
 	t.Run("wrong email is refused", func(t *testing.T) {
 		uid, sid, _ := seedSSOOnlyUser(t, pool, ago(time.Minute))
-		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: "someone@else.com"}); !errors.Is(err, ErrDeleteEmailMismatch) {
+		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: "someone@else.com"}, "203.0.113.5"); !errors.Is(err, ErrDeleteEmailMismatch) {
 			t.Fatalf("want ErrDeleteEmailMismatch, got %v", err)
 		}
 		if !userExists(t, pool, uid) {
@@ -101,11 +101,11 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 	t.Run("stale or unknown sign-in requires re-authentication", func(t *testing.T) {
 		for name, a := range map[string]*time.Duration{"stale": ago(time.Hour), "unknown": nil} {
 			uid, sid, email := seedSSOOnlyUser(t, pool, a)
-			if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: email}); !errors.Is(err, ErrReauthRequired) {
+			if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: email}, "203.0.113.5"); !errors.Is(err, ErrReauthRequired) {
 				t.Fatalf("%s: want ErrReauthRequired, got %v", name, err)
 			}
 			// Another session's recent sign-in does not count either.
-			if err := svc.DeleteAccount(ctx, uid, uuid.New(), domain.DeleteAccountInput{ConfirmEmail: email}); !errors.Is(err, ErrReauthRequired) {
+			if err := svc.DeleteAccount(ctx, uid, uuid.New(), domain.DeleteAccountInput{ConfirmEmail: email}, "203.0.113.5"); !errors.Is(err, ErrReauthRequired) {
 				t.Fatalf("%s: unknown session: want ErrReauthRequired, got %v", name, err)
 			}
 			if !userExists(t, pool, uid) {
@@ -133,7 +133,7 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 		if err := svc.ConfirmSSOReauth(ctx, uid, sid, &domain.SSOCallbackResult{Provider: "okta", Subject: "sub-" + uid.String(), AuthTime: &now}); err != nil {
 			t.Fatalf("reauth: %v", err)
 		}
-		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: email}); err != nil {
+		if err := svc.DeleteAccount(ctx, uid, sid, domain.DeleteAccountInput{ConfirmEmail: email}, "203.0.113.5"); err != nil {
 			t.Fatalf("delete after reauth: %v", err)
 		}
 	})
@@ -144,13 +144,13 @@ func TestDeleteAccountIntegration_SSOOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "nope", ConfirmEmail: email}); !errors.Is(err, ErrIncorrectPassword) {
+		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "nope", ConfirmEmail: email}, "203.0.113.5"); !errors.Is(err, ErrIncorrectPassword) {
 			t.Fatalf("want ErrIncorrectPassword, got %v", err)
 		}
-		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{ConfirmEmail: email}); !errors.Is(err, ErrPasswordRequired) {
+		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{ConfirmEmail: email}, "203.0.113.5"); !errors.Is(err, ErrPasswordRequired) {
 			t.Fatalf("want ErrPasswordRequired, got %v", err)
 		}
-		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "Str0ng-Passw0rd!"}); err != nil {
+		if err := svc.DeleteAccount(ctx, u.ID, uuid.Nil, domain.DeleteAccountInput{Password: "Str0ng-Passw0rd!"}, "203.0.113.5"); err != nil {
 			t.Fatalf("delete with password: %v", err)
 		}
 	})
@@ -248,13 +248,13 @@ func TestConfirmIdentityIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "Str0ng-Passw0rd!"); err != nil {
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "Str0ng-Passw0rd!", "203.0.113.5"); err != nil {
 			t.Fatalf("right password: %v", err)
 		}
-		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "nope"); !errors.Is(err, ErrIncorrectPassword) {
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "nope", "203.0.113.5"); !errors.Is(err, ErrIncorrectPassword) {
 			t.Fatalf("wrong password: want ErrIncorrectPassword, got %v", err)
 		}
-		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, ""); !errors.Is(err, ErrPasswordRequired) {
+		if err := svc.ConfirmIdentity(ctx, u.ID, uuid.Nil, "", "203.0.113.5"); !errors.Is(err, ErrPasswordRequired) {
 			t.Fatalf("missing password: want ErrPasswordRequired, got %v", err)
 		}
 	})
@@ -269,22 +269,22 @@ func TestConfirmIdentityIntegration(t *testing.T) {
 		sid := uuid.New()
 		mustExec(t, pool, `INSERT INTO sessions (id, user_id, refresh_token_hash, token_family, expires_at, authenticated_at)
 			VALUES ($1,$2,$3,$4,NOW() + interval '1 day',NOW())`, sid, u.ID, uuid.NewString(), uuid.New())
-		if err := svc.ConfirmIdentity(ctx, u.ID, sid, ""); !errors.Is(err, ErrPasswordRequired) {
+		if err := svc.ConfirmIdentity(ctx, u.ID, sid, "", "203.0.113.5"); !errors.Is(err, ErrPasswordRequired) {
 			t.Fatalf("want ErrPasswordRequired despite a recent sign-in, got %v", err)
 		}
 	})
 
 	t.Run("passwordless account needs a recent sign-in on this session", func(t *testing.T) {
 		uid, sid, _ := seedSSOOnlyUser(t, pool, ago(time.Minute))
-		if err := svc.ConfirmIdentity(ctx, uid, sid, ""); err != nil {
+		if err := svc.ConfirmIdentity(ctx, uid, sid, "", "203.0.113.5"); err != nil {
 			t.Fatalf("recent sign-in: %v", err)
 		}
 		// A password typed by a passwordless account changes nothing.
-		if err := svc.ConfirmIdentity(ctx, uid, uuid.New(), "anything"); !errors.Is(err, ErrReauthRequired) {
+		if err := svc.ConfirmIdentity(ctx, uid, uuid.New(), "anything", "203.0.113.5"); !errors.Is(err, ErrReauthRequired) {
 			t.Fatalf("other session: want ErrReauthRequired, got %v", err)
 		}
 		stale, staleSID, _ := seedSSOOnlyUser(t, pool, ago(time.Hour))
-		if err := svc.ConfirmIdentity(ctx, stale, staleSID, ""); !errors.Is(err, ErrReauthRequired) {
+		if err := svc.ConfirmIdentity(ctx, stale, staleSID, "", "203.0.113.5"); !errors.Is(err, ErrReauthRequired) {
 			t.Fatalf("stale sign-in: want ErrReauthRequired, got %v", err)
 		}
 	})

@@ -360,6 +360,12 @@ func (r *InboxRepo) ExpireForUserInOrg(ctx context.Context, userID, orgID uuid.U
 		`i.created_by = $1 AND i.domain_id IN (SELECT id FROM domains WHERE org_id = $2)`, userID, orgID)
 }
 
+// ExpireAllForUser expires every active inbox the user created, on any
+// domain. Used when the account is deleted, before created_by is cleared.
+func (r *InboxRepo) ExpireAllForUser(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx, `i.created_by = $1`, userID)
+}
+
 // ExpireOldestForUser expires the user's oldest active inboxes so that at most
 // keep remain active. Used to bound the public demo user's inboxes.
 func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, keep int) ([]string, error) {

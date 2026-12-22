@@ -216,6 +216,8 @@ func main() {
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
 	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
+	// Deleting an account expires its inboxes; this drops their delivery keys.
+	authSvc.SetInboxKeyDeleter(redisInboxRepo)
 	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
 	domainSvc := service.NewDomainService(pool, domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)

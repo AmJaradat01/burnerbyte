@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -216,8 +217,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &lockedErr) {
 			auditRecordEnhanced(r, uuid.Nil, "user.locked", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "lockout_duration": lockedErr.RetryAfter.String()})
 			auditRecordEnhanced(r, uuid.Nil, "user.login_failed", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "reason": "account_locked"})
-			w.Header().Set("Retry-After", strconv.Itoa(int(lockedErr.RetryAfter.Seconds())))
-			writeError(w, http.StatusLocked, err.Error())
+			writeLocked(w, lockedErr)
 			return
 		}
 		var limitErr *service.SessionLimitError
@@ -571,6 +571,12 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	// caller stays signed in.
 	tokens, err := h.svc.ChangePassword(r.Context(), uc.UserID, input.ChangePasswordInput, uc.SessionID, clientip.From(r), r.UserAgent())
 	if err != nil {
+		var lockedErr *service.LockedError
+		if errors.As(err, &lockedErr) {
+			auditReauthLocked(r, uc, "password_change", lockedErr)
+			writeLocked(w, lockedErr)
+			return
+		}
 		writeServiceError(w, err)
 		return
 	}
@@ -604,12 +610,19 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		displayName = user.DisplayName
 	}
 
-	if err := h.svc.DeleteAccount(r.Context(), uc.UserID, uc.SessionID, input); err != nil {
+	if err := h.svc.DeleteAccount(r.Context(), uc.UserID, uc.SessionID, input, clientip.From(r)); err != nil {
+		var lockedErr *service.LockedError
+		var blockedErr *service.AccountDeletionBlockedError
 		switch {
 		case errors.Is(err, service.ErrPasswordRequired), errors.Is(err, service.ErrIncorrectPassword), errors.Is(err, service.ErrDeleteEmailMismatch):
 			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, service.ErrReauthRequired):
 			writeReauthRequired(w, err, h.cfg.Security.ReauthWindow())
+		case errors.As(err, &lockedErr):
+			auditReauthLocked(r, uc, "account_delete", lockedErr)
+			writeLocked(w, lockedErr)
+		case errors.As(err, &blockedErr):
+			writeDeletionBlocked(w, blockedErr)
 		default:
 			writeServiceError(w, err)
 		}
@@ -1267,6 +1280,44 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 		code = "internal_error"
 	}
 	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+// writeLocked answers a password attempt refused by the lockout: 423 with
+// code "locked", a Retry-After header and the same delay in seconds as
+// retry_after. Sign-in and the password re-verification of sensitive actions
+// answer alike, so neither says more than the other.
+func writeLocked(w http.ResponseWriter, err *service.LockedError) {
+	secs := int(math.Ceil(err.RetryAfter.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeJSON(w, http.StatusLocked, map[string]any{
+		"error":       err.Error(),
+		"code":        "locked",
+		"retry_after": secs,
+	})
+}
+
+// auditReauthLocked records a password re-verification refused by the
+// lockout. action names what the caller was confirming.
+func auditReauthLocked(r *http.Request, uc *auth.UserContext, action string, err *service.LockedError) {
+	auditRecordEnhanced(r, uuid.Nil, "user.reauth_locked", "user", uc.UserID, uc.Email, map[string]any{
+		"email": uc.Email, "ip_address": clientip.From(r), "action": action,
+		"lockout_duration": err.RetryAfter.String(),
+	})
+}
+
+// writeDeletionBlocked answers an account deletion refused because the
+// account still holds a role nobody else does: 409 with code
+// "account_deletion_blocked" and the organizations, teams and system-admin
+// role to hand over first.
+func writeDeletionBlocked(w http.ResponseWriter, err *service.AccountDeletionBlockedError) {
+	writeJSON(w, http.StatusConflict, map[string]any{
+		"error":    err.Error(),
+		"code":     "account_deletion_blocked",
+		"blockers": err.Blockers,
+	})
 }
 
 // writeReauthRequired answers an irreversible action whose caller has no

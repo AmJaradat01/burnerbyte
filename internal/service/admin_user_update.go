@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -130,6 +131,28 @@ func (in AdminUserUpdate) apply(user *domain.User) {
 func (s *AuthService) AdminUpdateUser(ctx context.Context, userID uuid.UUID, in AdminUserUpdate) (*domain.User, error) {
 	if err := in.Validate(); err != nil {
 		return nil, err
+	}
+	if in.IsSystemAdmin != nil && !*in.IsSystemAdmin {
+		// Clearing the flag must not leave the platform without a system
+		// admin; checked under the lock account deletion takes.
+		var user *domain.User
+		err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := s.guardSystemAdminRemoval(ctx, tx, userID); err != nil {
+				return err
+			}
+			users := s.userRepo.WithTx(tx)
+			u, err := users.GetByID(ctx, userID)
+			if err != nil {
+				return err
+			}
+			in.apply(u)
+			user = u
+			return users.Update(ctx, u)
+		})
+		if err != nil {
+			return nil, err
+		}
+		return user, nil
 	}
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
