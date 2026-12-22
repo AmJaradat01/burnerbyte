@@ -322,17 +322,27 @@ func (s *DomainAssignmentService) Unassign(ctx context.Context, orgID, teamID, d
 		return res, ErrAssignmentHasActiveInboxes
 	}
 
+	// Lock order (see scope_locking.go): the access lock of every user with
+	// rows on the assignment, the domain's inbox-quota lock, then the
+	// assignment and its inboxes.
 	var addresses []string
-	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID); err != nil {
-			return err
-		}
-		addrs, err := s.inboxRepo.WithTx(tx).ExpireByAssignment(ctx, a.ID)
-		if err != nil {
-			return fmt.Errorf("expire inboxes: %w", err)
-		}
-		addresses = addrs
-		return s.assignmentRepo.WithTx(tx).Delete(ctx, a.ID)
+	err = withScopeRetry(func() error {
+		return withTx(ctx, s.db, func(tx pgx.Tx) error {
+			if err := lockScope(ctx, tx, postgres.RowScope{AssignmentIDs: []uuid.UUID{a.ID}}, func() error {
+				return postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID)
+			}); err != nil {
+				if errors.Is(err, postgres.ErrNotFound) {
+					return notFound("domain assignment not found")
+				}
+				return err
+			}
+			addrs, err := s.inboxRepo.WithTx(tx).ExpireByAssignment(ctx, a.ID)
+			if err != nil {
+				return fmt.Errorf("expire inboxes: %w", err)
+			}
+			addresses = addrs
+			return s.assignmentRepo.WithTx(tx).Delete(ctx, a.ID)
+		})
 	})
 	if err != nil {
 		return nil, err
