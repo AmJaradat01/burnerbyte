@@ -423,6 +423,9 @@ func TestIntegration_LiveSockets_SessionRevocation(t *testing.T) {
 	})
 
 	t.Run("system admin demoted", func(t *testing.T) {
+		// Another system admin, so the demotion is not refused as removing
+		// the last one.
+		s.liveUser(true)
 		uid, email := s.liveUser(true)
 		in := s.signIn(email, "x")
 		adminWS := s.open("/ws/admin-stats", in.access)
