@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -439,5 +440,107 @@ func TestPoolDefaults(t *testing.T) {
 	d := testDispatcher(nil, time.Second, 1, nil, WithWorkers(0), WithQueueSize(-1))
 	if d.maxWorkers != DefaultWorkers || cap(d.queue) != DefaultQueueSize {
 		t.Fatalf("workers=%d queue=%d", d.maxWorkers, cap(d.queue))
+	}
+}
+
+// DispatchWait applies backpressure: a burst larger than the queue is paced
+// by the workers instead of overflowing, so every delivery gets through and
+// none is dropped.
+func TestDispatchWaitBlocksInsteadOfDropping(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Millisecond)
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const workers, queue, events = 2, 3, 40
+	st := multiStore(srv.URL)
+	group := bgtask.New()
+	d := testDispatcher(st, 5*time.Second, 1, []time.Duration{time.Millisecond},
+		WithWorkers(workers), WithQueueSize(queue), withTaskGroup(group))
+
+	for i := 0; i < events; i++ {
+		if err := d.DispatchWait(context.Background(), uuid.New(), "inbox.expired", map[string]int{"i": i}, 10*time.Second); err != nil {
+			t.Fatalf("event %d: %v", i, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := group.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d.Dropped() != 0 {
+		t.Fatalf("dropped %d deliveries, want 0", d.Dropped())
+	}
+	if got := hits.Load(); got != events {
+		t.Fatalf("delivered %d of %d", got, events)
+	}
+}
+
+// When the pool stays saturated past the wait, DispatchWait gives up, drops
+// (and counts) only what it could not queue, and says so with ErrQueueFull,
+// so the caller can stop producing events.
+func TestDispatchWaitReportsOverflow(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	const workers, queue, fanout = 1, 2, 6
+	urls := make([]string, fanout)
+	for i := range urls {
+		urls[i] = srv.URL
+	}
+	st := multiStore(urls...)
+	group := bgtask.New()
+	d := testDispatcher(st, 5*time.Second, 1, []time.Duration{time.Millisecond},
+		WithWorkers(workers), WithQueueSize(queue), withTaskGroup(group))
+
+	start := time.Now()
+	err := d.DispatchWait(context.Background(), uuid.New(), "inbox.expired", nil, 50*time.Millisecond)
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("err = %v, want ErrQueueFull", err)
+	}
+	if waited := time.Since(start); waited < 50*time.Millisecond || waited > 5*time.Second {
+		t.Fatalf("waited %v, want about the 50ms bound", waited)
+	}
+	dropped := d.Dropped()
+	// One delivery is in flight, `queue` wait; the rest are dropped.
+	if dropped < fanout-workers-queue || dropped > fanout-queue {
+		t.Fatalf("dropped %d, want between %d and %d", dropped, fanout-workers-queue, fanout-queue)
+	}
+
+	// A zero wait never blocks: with the pool still saturated everything is
+	// dropped at once and reported.
+	err = d.DispatchWait(context.Background(), uuid.New(), "inbox.expired", nil, 0)
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("zero wait: err = %v, want ErrQueueFull", err)
+	}
+	if d.Dropped() != dropped+fanout {
+		t.Fatalf("zero wait dropped %d, want %d", d.Dropped()-dropped, fanout)
+	}
+
+	close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := group.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A team without webhooks, or a dispatcher without a store, is not an error.
+func TestDispatchWaitNoWebhooks(t *testing.T) {
+	d := testDispatcher(nil, time.Second, 1, nil)
+	if err := d.DispatchWait(context.Background(), uuid.New(), "inbox.expired", nil, time.Second); err != nil {
+		t.Fatalf("nil store: %v", err)
+	}
+	st := multiStore()
+	d = testDispatcher(st, time.Second, 1, nil)
+	if err := d.DispatchWait(context.Background(), uuid.New(), "inbox.expired", nil, time.Second); err != nil {
+		t.Fatalf("no webhooks: %v", err)
 	}
 }

@@ -484,27 +484,46 @@ func (r *InboxRepo) listImpact(ctx context.Context, where string, args ...any) (
 	return result, rows.Err()
 }
 
-func (r *InboxRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM inboxes WHERE expires_at < NOW()`)
-	if err != nil {
-		return 0, err
+// DeleteExpiredBatch deletes up to limit inboxes whose TTL has elapsed and
+// returns exactly the rows it removed, joined to their domain, org and team,
+// so the cleanup worker can announce inbox.expired for each of them.
+//
+// Selecting and deleting happen in one statement under row locks, so an
+// inbox is announced if and only if it was deleted: one that expires a
+// moment later waits for the next batch, and one being extended right now
+// (its row locked by the extend's UPDATE) is skipped rather than announced
+// and kept alive. SKIP LOCKED also lets several workers run side by side
+// without deleting or announcing the same row twice. The org and team come
+// from LEFT JOINs, so a row is returned (with zero ids) even when its
+// domain or assignment is already gone.
+func (r *InboxRepo) DeleteExpiredBatch(ctx context.Context, limit int) ([]domain.Inbox, error) {
+	if limit <= 0 {
+		limit = 1
 	}
-	return tag.RowsAffected(), nil
-}
-
-// ListExpired returns inboxes whose TTL has elapsed, joined to their org and
-// team, so the cleanup worker can emit inbox.expired events before the rows are
-// removed. The assignment join is a LEFT JOIN so an inbox is still returned
-// (with a zero team) even if its assignment was already deleted.
-func (r *InboxRepo) ListExpired(ctx context.Context) ([]domain.Inbox, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
-		        i.expires_at, i.created_at, d.domain_name, d.org_id,
+		`WITH victims AS (
+		   SELECT id FROM inboxes
+		   WHERE expires_at < NOW()
+		   ORDER BY expires_at
+		   LIMIT $1
+		   FOR UPDATE SKIP LOCKED
+		 ), deleted AS (
+		   DELETE FROM inboxes i
+		   USING victims v
+		   WHERE i.id = v.id AND i.expires_at < NOW()
+		   RETURNING i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+		             i.expires_at, i.created_at
+		 )
+		 SELECT del.id, del.domain_assignment_id, del.domain_id,
+		        COALESCE(del.created_by, '00000000-0000-0000-0000-000000000000'::uuid),
+		        del.address, del.full_address, del.expires_at, del.created_at,
+		        COALESCE(d.domain_name, ''),
+		        COALESCE(d.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
 		        COALESCE(da.team_id, '00000000-0000-0000-0000-000000000000'::uuid)
-		 FROM inboxes i
-		 JOIN domains d ON i.domain_id = d.id
-		 LEFT JOIN domain_assignments da ON i.domain_assignment_id = da.id
-		 WHERE i.expires_at < NOW()`)
+		 FROM deleted del
+		 LEFT JOIN domains d ON d.id = del.domain_id
+		 LEFT JOIN domain_assignments da ON da.id = del.domain_assignment_id
+		 ORDER BY del.expires_at`, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
+	"github.com/amjaradat01/burnerbyte/internal/webhook"
 )
 
 // Feature: enhanced-api-keys, Property 14: Expired Key Cleanup Correctness
@@ -261,11 +264,26 @@ type dispatchCall struct {
 	event  string
 	data   map[string]any
 }
-type fakeDispatcher struct{ calls []dispatchCall }
 
-func (f *fakeDispatcher) Dispatch(_ context.Context, teamID uuid.UUID, event string, data any) {
+// fakeDispatcher records dispatches. After fullAfter successful calls
+// (when > 0) it behaves like a saturated queue: it reports ErrQueueFull and
+// records the wait it was offered.
+type fakeDispatcher struct {
+	calls     []dispatchCall
+	waits     []time.Duration
+	fullAfter int
+	full      int
+}
+
+func (f *fakeDispatcher) DispatchWait(_ context.Context, teamID uuid.UUID, event string, data any, maxWait time.Duration) error {
+	f.waits = append(f.waits, maxWait)
+	if f.fullAfter > 0 && len(f.calls) >= f.fullAfter {
+		f.full++
+		return fmt.Errorf("%w: 1 of 1 deliveries dropped", webhook.ErrQueueFull)
+	}
 	m, _ := data.(map[string]any)
 	f.calls = append(f.calls, dispatchCall{teamID, event, m})
+	return nil
 }
 
 type auditCall struct {
@@ -298,7 +316,9 @@ func TestEmitInboxExpired(t *testing.T) {
 	aud := &fakeAudit{}
 	pub := &fakePublisher{}
 
-	emitInboxExpired(context.Background(), []domain.Inbox{withTeam, noTeam}, disp, aud, pub)
+	if emitInboxExpired(context.Background(), []domain.Inbox{withTeam, noTeam}, time.Minute, disp, aud, pub) {
+		t.Fatal("reported a saturated queue")
+	}
 
 	// Webhook fires only for the inbox whose team is known.
 	if len(disp.calls) != 1 {
@@ -333,5 +353,109 @@ func TestEmitInboxExpired(t *testing.T) {
 func TestEmitInboxExpired_NilSinks(t *testing.T) {
 	ib := domain.Inbox{ID: uuid.New(), TeamID: uuid.New(), FullAddress: "a@example.com", ExpiresAt: time.Now()}
 	// Optional sinks may be nil (e.g. before wiring); must not panic.
-	emitInboxExpired(context.Background(), []domain.Inbox{ib}, nil, nil, nil)
+	emitInboxExpired(context.Background(), []domain.Inbox{ib}, time.Minute, nil, nil, nil)
+}
+
+// fakeExpiredDeleter hands out pending inboxes in batches, the way
+// DeleteExpiredBatch does, and records the batch sizes asked for.
+type fakeExpiredDeleter struct {
+	pending []domain.Inbox
+	limits  []int
+	err     error
+}
+
+func (f *fakeExpiredDeleter) DeleteExpiredBatch(_ context.Context, limit int) ([]domain.Inbox, error) {
+	f.limits = append(f.limits, limit)
+	if f.err != nil {
+		return nil, f.err
+	}
+	n := min(limit, len(f.pending))
+	out := f.pending[:n]
+	f.pending = f.pending[n:]
+	return out, nil
+}
+
+func expiredInboxes(n int) []domain.Inbox {
+	out := make([]domain.Inbox, n)
+	for i := range out {
+		out[i] = domain.Inbox{ID: uuid.New(), TeamID: uuid.New(), OrgID: uuid.New(), FullAddress: fmt.Sprintf("x%d@example.com", i), ExpiresAt: time.Now()}
+	}
+	return out
+}
+
+// A mass expiry is worked off in bounded batches until none are left, with
+// one event per deleted inbox on every channel.
+func TestExpireInboxes_Batches(t *testing.T) {
+	repo := &fakeExpiredDeleter{pending: expiredInboxes(23)}
+	disp, aud, pub := &fakeDispatcher{}, &fakeAudit{}, &fakePublisher{}
+
+	n, err := expireInboxes(context.Background(), repo, 10, time.Minute, disp, aud, pub)
+	if err != nil || n != 23 {
+		t.Fatalf("expired %d (err %v), want 23", n, err)
+	}
+	if want := []int{10, 10, 10}; fmt.Sprint(repo.limits) != fmt.Sprint(want) {
+		t.Fatalf("batch limits %v, want %v", repo.limits, want)
+	}
+	if len(disp.calls) != 23 || len(aud.calls) != 23 || len(pub.calls) != 23 {
+		t.Fatalf("events: webhooks=%d audit=%d realtime=%d, want 23 each", len(disp.calls), len(aud.calls), len(pub.calls))
+	}
+
+	// An exact multiple needs one more (empty) batch to know it is done.
+	repo = &fakeExpiredDeleter{pending: expiredInboxes(20)}
+	if n, err := expireInboxes(context.Background(), repo, 10, time.Minute, nil, nil, nil); err != nil || n != 20 || len(repo.limits) != 3 {
+		t.Fatalf("exact multiple: n=%d err=%v batches=%d", n, err, len(repo.limits))
+	}
+}
+
+// When the webhook queue stays full the worker stops deleting: the rows still
+// expired stay in the table for the next run instead of being deleted with
+// their events dropped. Only the batch in hand can lose deliveries, and
+// audit and realtime events still go out for every deleted inbox.
+func TestExpireInboxes_StopsWhenWebhookQueueIsFull(t *testing.T) {
+	repo := &fakeExpiredDeleter{pending: expiredInboxes(50)}
+	disp, aud, pub := &fakeDispatcher{fullAfter: 4}, &fakeAudit{}, &fakePublisher{}
+
+	n, err := expireInboxes(context.Background(), repo, 10, time.Minute, disp, aud, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 10 || len(repo.limits) != 1 {
+		t.Fatalf("deleted %d in %d batches, want one batch of 10", n, len(repo.limits))
+	}
+	if len(repo.pending) != 40 {
+		t.Fatalf("%d inboxes left for the next run, want 40", len(repo.pending))
+	}
+	if len(disp.calls) != 4 || disp.full != 6 {
+		t.Fatalf("dispatched %d, refused %d; want 4 and 6", len(disp.calls), disp.full)
+	}
+	if len(aud.calls) != 10 || len(pub.calls) != 10 {
+		t.Fatalf("audit=%d realtime=%d, want 10 each", len(aud.calls), len(pub.calls))
+	}
+}
+
+// The batch shares one dispatch budget: each event is offered only what is
+// left of it, so a saturated queue holds the worker for about the budget,
+// not the budget per inbox.
+func TestEmitInboxExpired_SharesDispatchBudget(t *testing.T) {
+	disp := &fakeDispatcher{}
+	emitInboxExpired(context.Background(), expiredInboxes(5), 50*time.Millisecond, disp, nil, nil)
+	if len(disp.waits) != 5 {
+		t.Fatalf("%d dispatches", len(disp.waits))
+	}
+	for i, w := range disp.waits {
+		if w > 50*time.Millisecond {
+			t.Fatalf("dispatch %d offered %v, more than the batch budget", i, w)
+		}
+		if i > 0 && w > disp.waits[i-1] {
+			t.Fatalf("dispatch %d offered %v after %v: the budget must only shrink", i, w, disp.waits[i-1])
+		}
+	}
+}
+
+// A failing delete stops the run and is reported.
+func TestExpireInboxes_DeleteError(t *testing.T) {
+	repo := &fakeExpiredDeleter{err: errors.New("boom")}
+	if _, err := expireInboxes(context.Background(), repo, 10, time.Minute, nil, nil, nil); err == nil {
+		t.Fatal("want the delete error")
+	}
 }
