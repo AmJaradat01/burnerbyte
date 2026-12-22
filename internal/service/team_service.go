@@ -614,6 +614,9 @@ func (s *TeamService) GetImpact(ctx context.Context, orgID, id uuid.UUID) (*doma
 // hold the team-leads lock, refusing to remove the last lead. It expires the
 // member's inboxes on the team's assignments and returns their addresses.
 func (s *TeamService) removeMemberLocked(ctx context.Context, tx pgx.Tx, teamID, userID uuid.UUID, lastLeadMsg string) ([]string, error) {
+	if err := lockUserAccess(ctx, tx, userID); err != nil {
+		return nil, err
+	}
 	teamRepoTx := s.teamRepo.WithTx(tx)
 	membership, err := teamRepoTx.GetMembership(ctx, userID, teamID)
 	if err != nil {
@@ -761,6 +764,9 @@ func (s *TeamService) BulkRemoveMembers(ctx context.Context, teamID uuid.UUID, u
 		}
 		if leadCount-leadsToRemove <= 0 {
 			return fmt.Errorf("cannot remove: would leave the team with zero leads")
+		}
+		if err := lockUserAccess(ctx, tx, toRemove...); err != nil {
+			return err
 		}
 		for _, uid := range toRemove {
 			if err := teamRepoTx.DeleteMembership(ctx, uid, teamID); err != nil {
@@ -930,6 +936,15 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 		// commits before this (and is expired with the rest) or fails;
 		// otherwise its inbox would be removed by the assignment cascade
 		// below without its address being collected for key removal.
+		// The members whose memberships and inboxes this touches, in the
+		// order account deletion and member removal take them.
+		members, err := teamRepoTx.ListMemberUserIDs(ctx, teamID)
+		if err != nil {
+			return err
+		}
+		if err := lockUserAccess(ctx, tx, members...); err != nil {
+			return err
+		}
 		if s.inboxRepo != nil {
 			if err := s.inboxRepo.WithTx(tx).LockTeamAssignments(ctx, teamID); err != nil {
 				return err

@@ -95,73 +95,22 @@ func (s *AuthService) SetInboxKeyDeleter(d RedisInboxDeleter) {
 //     inbox-quota lock CreateInbox holds, so an inbox created concurrently
 //     is expired too rather than left active with its key.
 //
+// The lock order is documented on deleteUserAccountTx.
+//
 // Self-deletion (DeleteAccount) and a system admin's deletion (DeleteUser)
 // both go through here.
 func (s *AuthService) deleteUserAccount(ctx context.Context, userID uuid.UUID) error {
 	var addresses []string
-	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		users := s.userRepo.WithTx(tx)
-
-		// Lock every guarded group the user belongs to, in a fixed order
-		// (system admins, then orgs, then teams, each by id).
-		user, err := users.GetByID(ctx, userID)
-		if err != nil {
-			return err
+	var err error
+	for attempt := 1; ; attempt++ {
+		addresses, err = s.deleteUserAccountTx(ctx, userID)
+		if !errors.Is(err, errDeletionLocksStale) {
+			break
 		}
-		if user.IsSystemAdmin {
-			if err := postgres.AdvisoryXactLockKey(ctx, tx, postgres.LockSystemAdmins, "all"); err != nil {
-				return err
-			}
+		if attempt == deletionLockAttempts {
+			return errors.New("the account's roles kept changing while it was being deleted; try again")
 		}
-		ownedOrgs, err := users.OrgIDsWithRole(ctx, userID, rbac.OrgOwner)
-		if err != nil {
-			return err
-		}
-		for _, id := range ownedOrgs {
-			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, id); err != nil {
-				return err
-			}
-		}
-		ledTeams, err := users.TeamIDsWithRole(ctx, userID, rbac.TeamLead)
-		if err != nil {
-			return err
-		}
-		for _, id := range ledTeams {
-			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, id); err != nil {
-				return err
-			}
-		}
-
-		var blockers AccountDeletionBlockers
-		if blockers.Orgs, err = users.OrgsWhereSoleHolder(ctx, userID, rbac.OrgOwner); err != nil {
-			return err
-		}
-		if blockers.Teams, err = users.TeamsWhereSoleHolder(ctx, userID, rbac.TeamLead); err != nil {
-			return err
-		}
-		if user.IsSystemAdmin {
-			n, err := users.CountSystemAdmins(ctx)
-			if err != nil {
-				return err
-			}
-			blockers.LastSystemAdmin = n <= 1
-		}
-		if !blockers.Empty() {
-			return &AccountDeletionBlockedError{Blockers: blockers}
-		}
-
-		// The inbox-quota lock every create by this user takes and holds
-		// until it commits, routing key written: a create in flight finishes
-		// first and its inbox is expired below, key included; a later one
-		// fails once the user row is gone.
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaUser, userID); err != nil {
-			return err
-		}
-		if addresses, err = postgres.NewInboxRepo(tx).ExpireAllForUser(ctx, userID); err != nil {
-			return fmt.Errorf("expire inboxes: %w", err)
-		}
-		return users.Delete(ctx, userID)
-	})
+	}
 	if err != nil {
 		return err
 	}
@@ -184,6 +133,123 @@ func (s *AuthService) deleteUserAccount(ctx context.Context, userID uuid.UUID) e
 	// Close the account's live sockets and drop its cached access now too.
 	s.accessChanged(ctx, auth.AccessChange{UserID: userID})
 	return nil
+}
+
+// errDeletionLocksStale reports that the account gained a role whose guard
+// lock deleteUserAccountTx did not take; the transaction is retried.
+var errDeletionLocksStale = errors.New("account roles changed while taking the deletion locks")
+
+// deletionLockAttempts bounds the retries for errDeletionLocksStale. Each
+// retry needs a concurrent promotion of the user, so a second attempt
+// practically always succeeds.
+const deletionLockAttempts = 5
+
+// deleteUserAccountTx is one attempt at deleting the account. Locks are
+// taken in a fixed order shared with the other paths that touch the same
+// rows:
+//
+//  1. the guard locks (system admins, then the orgs the user owns, then the
+//     teams the user leads, each by id), chosen from an unlocked read;
+//  2. LockUserAccess, which DeactivateUser and team member removal also take
+//     before deleting memberships and expiring inboxes. Without it this
+//     path (inboxes, then memberships through the user cascade) and those
+//     (memberships, then inboxes) could deadlock;
+//  3. LockInboxQuotaUser, which every inbox create by the user holds until
+//     it commits with its routing key written, so an inbox created
+//     concurrently is expired below rather than left active with its key;
+//  4. the user row and every membership row, FOR UPDATE. The roles are read
+//     again from those rows. A role gained since step 1 (a concurrent
+//     promotion) means a guard lock is missing: the attempt rolls back and
+//     starts over (errDeletionLocksStale). With the rows locked no further
+//     promotion or demotion of the user can happen before commit, so the
+//     blocker checks below hold until then.
+func (s *AuthService) deleteUserAccountTx(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	var addresses []string
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		users := s.userRepo.WithTx(tx)
+
+		user, err := users.GetByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		lockedAdmins := user.IsSystemAdmin
+		if lockedAdmins {
+			if err := postgres.AdvisoryXactLockKey(ctx, tx, postgres.LockSystemAdmins, "all"); err != nil {
+				return err
+			}
+		}
+		ownedOrgs, err := users.OrgIDsWithRole(ctx, userID, rbac.OrgOwner)
+		if err != nil {
+			return err
+		}
+		lockedOrgs := make(map[uuid.UUID]bool, len(ownedOrgs))
+		for _, id := range ownedOrgs {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, id); err != nil {
+				return err
+			}
+			lockedOrgs[id] = true
+		}
+		ledTeams, err := users.TeamIDsWithRole(ctx, userID, rbac.TeamLead)
+		if err != nil {
+			return err
+		}
+		lockedTeams := make(map[uuid.UUID]bool, len(ledTeams))
+		for _, id := range ledTeams {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, id); err != nil {
+				return err
+			}
+			lockedTeams[id] = true
+		}
+
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockUserAccess, userID); err != nil {
+			return err
+		}
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaUser, userID); err != nil {
+			return err
+		}
+
+		rows, err := users.LockAccountAccessRows(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if rows.IsSystemAdmin && !lockedAdmins {
+			return errDeletionLocksStale
+		}
+		for id, role := range rows.OrgRoles {
+			if role == rbac.OrgOwner && !lockedOrgs[id] {
+				return errDeletionLocksStale
+			}
+		}
+		for id, role := range rows.TeamRoles {
+			if role == rbac.TeamLead && !lockedTeams[id] {
+				return errDeletionLocksStale
+			}
+		}
+
+		var blockers AccountDeletionBlockers
+		if blockers.Orgs, err = users.OrgsWhereSoleHolder(ctx, userID, rbac.OrgOwner); err != nil {
+			return err
+		}
+		if blockers.Teams, err = users.TeamsWhereSoleHolder(ctx, userID, rbac.TeamLead); err != nil {
+			return err
+		}
+		if rows.IsSystemAdmin {
+			n, err := users.CountSystemAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			blockers.LastSystemAdmin = n <= 1
+		}
+		if !blockers.Empty() {
+			return &AccountDeletionBlockedError{Blockers: blockers}
+		}
+
+		if addresses, err = postgres.NewInboxRepo(tx).ExpireAllForUser(ctx, userID); err != nil {
+			return fmt.Errorf("expire inboxes: %w", err)
+		}
+		return users.Delete(ctx, userID)
+	})
+	return addresses, err
 }
 
 // guardSystemAdminRemoval takes the system-admin lock inside tx and returns

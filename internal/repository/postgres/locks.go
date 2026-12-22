@@ -22,6 +22,13 @@ const (
 	LockDomainName       = "domain-name"        // claiming a domain name
 	LockDemoInboxes      = "demo-inboxes"       // demo inbox cap + eviction
 	LockSystemAdmins     = "system-admins"      // last-system-admin protection
+	// LockUserAccess serializes the changes that remove a user's memberships
+	// and expire their inboxes (account deletion, org deactivation, team
+	// member removal and transfer). Each touches the same membership and
+	// inbox rows, some in the opposite order; holding this per-user lock
+	// first keeps them from deadlocking. Take it after the guard locks above
+	// (owners, leads, admins) and before the inbox-quota user lock.
+	LockUserAccess = "user-access"
 )
 
 // AdvisoryXactLock takes a transaction-scoped advisory lock on (namespace, id).

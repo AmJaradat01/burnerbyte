@@ -1,10 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -73,3 +76,17 @@ var (
 	// be renewed; create a new one instead.
 	ErrInboxExpired error = &conflictError{msg: "inbox has expired or been deactivated and can no longer be extended"}
 )
+
+// lockUserAccess takes postgres.LockUserAccess for each user, in id order so
+// two callers locking overlapping sets cannot deadlock.
+func lockUserAccess(ctx context.Context, tx pgx.Tx, userIDs ...uuid.UUID) error {
+	ids := slices.Clone(userIDs)
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	ids = slices.Compact(ids)
+	for _, id := range ids {
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockUserAccess, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}

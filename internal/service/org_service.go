@@ -598,6 +598,11 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
 			return err
 		}
+		// Same per-user lock as account deletion, which touches these
+		// membership and inbox rows in the opposite order.
+		if err := lockUserAccess(ctx, tx, targetUserID); err != nil {
+			return err
+		}
 		orgRepoTx := s.orgRepo.WithTx(tx)
 		m, err := orgRepoTx.GetMembership(ctx, targetUserID, orgID)
 		if err != nil {
