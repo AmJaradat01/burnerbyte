@@ -134,7 +134,9 @@ cd web && pnpm install && pnpm dev    # :3000   (separate terminal)
 `.env.example` carries fixed development credentials for Postgres, Redis and
 MinIO so the host-mode URLs in it match what `make docker-infra` creates.
 
-Prerequisites: Go 1.26.12+ (the `go` directive in `go.mod`), Node 20.9+ with pnpm,
+Prerequisites: Go 1.26.12+ (the `go` directive in `go.mod`), Node 26 (`.nvmrc`)
+with pnpm through corepack (Node 25 and later no longer bundle it:
+`npm install --global corepack && corepack enable`),
 Docker with Compose v2.24+, and
 [golang-migrate](https://github.com/golang-migrate/migrate) for the `migrate-*`
 targets.

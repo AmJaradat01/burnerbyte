@@ -2,11 +2,13 @@
 # pnpm-workspace.yaml must be copied alongside the manifest: it carries the
 # build-script policy, and without it pnpm 10+ aborts with ERR_PNPM_IGNORED_BUILDS.
 # The pnpm version itself comes from the "packageManager" field via corepack, so
-# the image installs exactly the pnpm that produced pnpm-lock.yaml.
+# the image installs exactly the pnpm that produced pnpm-lock.yaml. Node 25 and
+# later no longer bundle corepack, so a pinned release is installed from npm.
 # Pinned by digest (tag kept for readability); Dependabot proposes updates.
+# Keep the major in step with .nvmrc.
 FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS deps
 WORKDIR /app
-RUN corepack enable
+RUN npm install --global corepack@0.37.0 && corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 # --ignore-scripts because this stage has the manifest but not the source: the
 # postinstall runs fumadocs-mdx, which needs source.config.ts and fails without
@@ -17,7 +19,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 # ── Build stage ──
 FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 WORKDIR /app
-RUN corepack enable
+RUN npm install --global corepack@0.37.0 && corepack enable
 COPY --from=deps /app/node_modules ./node_modules
 COPY web/ .
 # NEXT_PUBLIC_* are inlined into the client bundle at build time, so they must be
@@ -46,10 +48,11 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 # The server runs as `node server.js` and never installs anything, so the
-# package managers bundled with the base image (npm, npx, corepack, yarn) are
-# removed: they are not needed at runtime and carry their own dependency tree
-# into every vulnerability scan. `apk upgrade` applies Alpine security fixes
-# released after the pinned base image.
+# package managers bundled with the base image (npm and npx; corepack and yarn
+# too, on images that still ship them) are removed: they are not needed at
+# runtime and carry their own dependency tree into every vulnerability scan.
+# `apk upgrade` applies Alpine security fixes released after the pinned base
+# image.
 RUN apk upgrade --no-cache \
  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
