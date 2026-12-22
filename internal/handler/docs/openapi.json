@@ -452,6 +452,88 @@
             "description": "ID of the session to revoke"
           }
         }
+      },
+      "LockedError": {
+        "type": "object",
+        "description": "Password attempts refused by the account lockout (shared by sign-in and the password re-verification of sensitive actions).",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "locked"
+            ]
+          },
+          "retry_after": {
+            "type": "integer",
+            "description": "Seconds until attempts are accepted again; also sent as Retry-After."
+          }
+        }
+      },
+      "AccountDeletionBlocked": {
+        "type": "object",
+        "description": "Account deletion refused: the account still holds a role nobody else does. Hand these over (or delete the organizations/teams) first.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "account_deletion_blocked"
+            ]
+          },
+          "blockers": {
+            "type": "object",
+            "properties": {
+              "orgs": {
+                "type": "array",
+                "description": "Organizations the account is the last owner of.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "teams": {
+                "type": "array",
+                "description": "Teams the account is the last lead of.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "org_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "org_name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "last_system_admin": {
+                "type": "boolean",
+                "description": "The account is the only system admin."
+              }
+            }
+          }
+        }
       }
     },
     "parameters": {
@@ -1293,13 +1375,27 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "User deleted"
+          },
+          "400": {
+            "description": "Invalid user ID, or the caller's own account"
           },
           "404": {
-            "description": "Not found"
+            "description": "User not found"
+          },
+          "409": {
+            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletionBlocked"
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Permanently deletes another user's account (system admin). Same rules as DELETE /auth/me: refused with 409 while the user is the last owner of an organization, the last lead of a team or the last system admin; the user's active inboxes are expired and stop accepting mail at once."
       },
       "patch": {
         "tags": [
@@ -1325,6 +1421,9 @@
           },
           "400": {
             "description": "Invalid field, or the requested auth-method lock cannot be applied"
+          },
+          "409": {
+            "description": "is_system_admin: false would remove the last system admin"
           }
         },
         "requestBody": {
@@ -1541,7 +1640,22 @@
             }
           },
           "423": {
-            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); see Retry-After"
+            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); code `locked`, see `retry_after` / Retry-After",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until attempts are accepted again"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LockedError"
+                }
+              }
+            }
           },
           "403": {
             "description": "Cross-origin browser request rejected (Origin not in cors.allowed_origins)"
@@ -1724,9 +1838,37 @@
           },
           "403": {
             "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
+          },
+          "423": {
+            "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until attempts are accepted again"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LockedError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeletionBlocked"
+                }
+              }
+            }
           }
         },
-        "description": "Permanently deletes the caller's account. Accounts with a password send it in `password`. Accounts without one (SSO only) send their email address in `confirm_email` and must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age (default 10 minutes); otherwise the answer is 403 with code `reauth_required`. Not available to API keys.",
+        "description": "Permanently deletes the caller's account. Accounts with a password send it in `password`. Accounts without one (SSO only) send their email address in `confirm_email` and must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age (default 10 minutes); otherwise the answer is 403 with code `reauth_required`. Not available to API keys. Refused with 409 while the account is the last owner of an organization, the last lead of a team or the last system admin. On deletion every active inbox the account created is expired and stops accepting mail at once.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1790,6 +1932,24 @@
           },
           "403": {
             "description": "Password changes disabled (SSO enforced) or API key used"
+          },
+          "423": {
+            "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until attempts are accepted again"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LockedError"
+                }
+              }
+            }
           }
         },
         "description": "Changes the password, revokes every other session and keeps the caller's own session. Because the change invalidates all access tokens issued before it, a fresh access token is returned in `tokens`. If the caller's session cannot be identified, all sessions are revoked and a new session is created; `tokens` then also carries a refresh token (or, with use_cookie, sets the refresh cookie). API keys are refused.",
@@ -2130,6 +2290,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         },
         "security": [
@@ -2324,6 +2487,9 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         },
         "security": []
@@ -2338,6 +2504,9 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         },
         "security": []
@@ -2628,6 +2797,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         },
         "security": []
@@ -2871,6 +3043,24 @@
           },
           "500": {
             "description": "Identity could not be verified or the organization could not be deleted"
+          },
+          "423": {
+            "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until attempts are accepted again"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LockedError"
+                }
+              }
+            }
           }
         },
         "description": "Permanently deletes the organization (permission `org.delete`). The caller confirms it is them as for DELETE /auth/me: accounts with a password send it in `password` (400 when missing, 403 `incorrect password` when wrong); accounts without one must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age, otherwise the answer is 403 with code `reauth_required` and `max_age_seconds`. Not available to API keys.",
@@ -4896,6 +5086,9 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         },
         "security": []
@@ -4932,6 +5125,9 @@
         "responses": {
           "200": {
             "description": "Setup status"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         }
       }
@@ -5025,6 +5221,9 @@
         "responses": {
           "200": {
             "description": "Always 200; `{\"enabled\": false}` when the demo is off"
+          },
+          "429": {
+            "description": "Rate limited (rate_limit.public, per IP per minute)"
           }
         }
       }
