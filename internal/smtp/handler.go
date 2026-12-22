@@ -10,15 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/microcosm-cc/bluemonday"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 )
-
-var htmlSanitizer = bluemonday.UGCPolicy()
 
 // Blocked file extensions for security
 var blockedExtensions = map[string]bool{
@@ -156,6 +153,10 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		slog.Error("redis inbox lookup failed, falling back to PG", "error", err)
 	}
 
+	// routed: Redis maps the address to an inbox. CreateInbox writes that
+	// key before its transaction commits, so a routed address whose row is
+	// not visible may belong to an inbox that is being created right now.
+	routed := false
 	var inbox *domain.Inbox
 	if inboxID != "" {
 		id, err := uuid.Parse(inboxID)
@@ -163,6 +164,7 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 			slog.Warn("corrupt inbox ID in redis, falling back to PG lookup", "raw", inboxID)
 			inboxID = "" // Force PG fallback
 		} else {
+			routed = true
 			inbox, err = h.inboxRepoPG.GetByID(ctx, id)
 			if errors.Is(err, postgres.ErrNotFound) {
 				inboxID = "" // stale cache entry; confirm by address below
@@ -174,6 +176,16 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	if inboxID == "" {
 		// Fallback to PG
 		inbox, err = h.inboxRepoPG.GetByFullAddress(ctx, toAddr)
+		if errors.Is(err, postgres.ErrNotFound) && routed {
+			// Wait for the creations in flight on the domain to commit or
+			// roll back, then look again: a committed inbox is delivered
+			// to, one that rolled back is not (its key is removed on
+			// rollback), and the answer no longer depends on timing.
+			if werr := h.inboxRepoPG.WaitForCreates(ctx, domainOf(toAddr)); werr != nil {
+				return fmt.Errorf("inbox lookup for %s: %w", toAddr, werr)
+			}
+			inbox, err = h.inboxRepoPG.GetByFullAddress(ctx, toAddr)
+		}
 		if errors.Is(err, postgres.ErrNotFound) {
 			return permanentf("inbox not found for %s", toAddr)
 		}
@@ -313,6 +325,11 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 
 	slog.Info("email stored", "email_id", e.ID, "inbox", toAddr, "from", email.From)
 	return nil
+}
+
+// domainOf returns the part of addr after the last "@".
+func domainOf(addr string) string {
+	return addr[strings.LastIndex(addr, "@")+1:]
 }
 
 // calcSpamScore returns a basic spam score (0.0 = clean, higher = spammier).

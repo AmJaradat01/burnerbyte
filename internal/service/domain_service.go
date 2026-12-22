@@ -350,21 +350,58 @@ func (s *DomainService) DeleteDomain(ctx context.Context, orgID, id uuid.UUID) e
 		return notFound("domain not found")
 	}
 
-	// Clean up Redis inbox keys for this domain's active inboxes
-	if s.redisInboxRepo != nil && s.inboxRepo != nil {
-		addresses, err := s.inboxRepo.ListActiveAddressesByDomain(ctx, id)
-		if err == nil {
-			for _, addr := range addresses {
-				_ = s.redisInboxRepo.Delete(ctx, addr)
-			}
-		}
-	}
-
-	if err := s.domainRepo.Delete(ctx, id); err != nil {
+	if err := s.deleteDomainAndKeys(ctx, id); err != nil {
 		return err
 	}
 	// Inbox streams on the domain lose their inbox.
 	s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
+	return nil
+}
+
+// deleteDomainAndKeys deletes the domain, and with it every inbox on it, and
+// then drops those inboxes' SMTP routing keys.
+//
+// The domain row is locked and the addresses collected in the deleting
+// transaction, and the keys dropped only after it commits. An inbox create
+// on the domain holds a lock on that row until it commits, routing key
+// written (InboxRepo.LockForInboxCreate), so it either finishes first and
+// its address is collected here, or fails once the domain is gone. Before,
+// the keys were dropped first, outside any transaction: an inbox created in
+// between kept its key after the domain was deleted, and a failed delete
+// left live inboxes without keys.
+func (s *DomainService) deleteDomainAndKeys(ctx context.Context, id uuid.UUID) error {
+	if s.db == nil || s.inboxRepo == nil {
+		return s.domainRepo.Delete(ctx, id)
+	}
+	// Under the global lock order (see scope_locking.go): the access lock
+	// of every user with rows on the domain (inbox creators, who assigned
+	// it, ...), then the domain, its assignments and inboxes.
+	var addresses []string
+	err := withScopeRetry(func() error {
+		return withTx(ctx, s.db, func(tx pgx.Tx) error {
+			if err := lockScope(ctx, tx, postgres.RowScope{DomainIDs: []uuid.UUID{id}}, nil); err != nil {
+				if errors.Is(err, postgres.ErrNotFound) {
+					return notFound("domain not found")
+				}
+				return err
+			}
+			var err error
+			if addresses, err = s.inboxRepo.WithTx(tx).LockDomainInboxAddresses(ctx, id); err != nil {
+				return err
+			}
+			return s.domainRepo.WithTx(tx).Delete(ctx, id)
+		})
+	})
+	if err != nil {
+		return err
+	}
+	if s.redisInboxRepo != nil {
+		for _, addr := range addresses {
+			if err := s.redisInboxRepo.Delete(ctx, addr); err != nil {
+				slog.Error("redis: failed to delete inbox address key", "address", addr, "error", err)
+			}
+		}
+	}
 	return nil
 }
 
@@ -543,17 +580,7 @@ func (s *DomainService) BulkDelete(ctx context.Context, orgID uuid.UUID, domainI
 			}
 		}
 
-		// Clean up Redis inbox keys
-		if s.redisInboxRepo != nil && s.inboxRepo != nil {
-			addresses, err := s.inboxRepo.ListActiveAddressesByDomain(ctx, did)
-			if err == nil {
-				for _, addr := range addresses {
-					_ = s.redisInboxRepo.Delete(ctx, addr)
-				}
-			}
-		}
-
-		if err := s.domainRepo.Delete(ctx, did); err != nil {
+		if err := s.deleteDomainAndKeys(ctx, did); err != nil {
 			result.Failed = append(result.Failed, domain.BulkFailItem{DomainID: did, Reason: "failed to delete"})
 			continue
 		}
@@ -601,35 +628,46 @@ func (s *DomainService) TransferDomain(ctx context.Context, orgID, domainID, tar
 	// the assignments also removes the (already expired) inbox rows.
 	var addresses []string
 	var removedAssignments int
-	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgDomains, targetOrgID); err != nil {
-			return err
-		}
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID); err != nil {
-			return err
-		}
-		domainRepoTx := s.domainRepo.WithTx(tx)
-		targetCount, err := domainRepoTx.CountByOrg(ctx, targetOrgID)
-		if err != nil {
-			return err
-		}
-		if targetCount >= maxDomains {
-			return fmt.Errorf("target organization domain limit reached (%d)", maxDomains)
-		}
-		if s.inboxRepo != nil {
-			addresses, err = s.inboxRepo.WithTx(tx).ExpireByDomain(ctx, domainID)
-			if err != nil {
-				return fmt.Errorf("expire inboxes: %w", err)
+	// Lock order (see scope_locking.go): the target's domain-limit guard,
+	// the access lock of every user with rows on the domain, the domain's
+	// inbox-quota lock, then the domain, its assignments and inboxes.
+	err = withScopeRetry(func() error {
+		addresses, removedAssignments = nil, 0
+		return withTx(ctx, s.db, func(tx pgx.Tx) error {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgDomains, targetOrgID); err != nil {
+				return err
 			}
-		}
-		removedAssignments, err = domainRepoTx.DeleteAssignmentsByDomain(ctx, domainID)
-		if err != nil {
-			return fmt.Errorf("remove assignments: %w", err)
-		}
-		if err := domainRepoTx.UpdateOrgID(ctx, domainID, targetOrgID); err != nil {
-			return fmt.Errorf("transfer domain: %w", err)
-		}
-		return nil
+			if err := lockScope(ctx, tx, postgres.RowScope{DomainIDs: []uuid.UUID{domainID}}, func() error {
+				return postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaDomain, domainID)
+			}); err != nil {
+				if errors.Is(err, postgres.ErrNotFound) {
+					return notFound("domain not found")
+				}
+				return err
+			}
+			domainRepoTx := s.domainRepo.WithTx(tx)
+			targetCount, err := domainRepoTx.CountByOrg(ctx, targetOrgID)
+			if err != nil {
+				return err
+			}
+			if targetCount >= maxDomains {
+				return fmt.Errorf("target organization domain limit reached (%d)", maxDomains)
+			}
+			if s.inboxRepo != nil {
+				addresses, err = s.inboxRepo.WithTx(tx).ExpireByDomain(ctx, domainID)
+				if err != nil {
+					return fmt.Errorf("expire inboxes: %w", err)
+				}
+			}
+			removedAssignments, err = domainRepoTx.DeleteAssignmentsByDomain(ctx, domainID)
+			if err != nil {
+				return fmt.Errorf("remove assignments: %w", err)
+			}
+			if err := domainRepoTx.UpdateOrgID(ctx, domainID, targetOrgID); err != nil {
+				return fmt.Errorf("transfer domain: %w", err)
+			}
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

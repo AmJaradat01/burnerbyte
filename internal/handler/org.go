@@ -177,6 +177,7 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password, clientip.From(r)); err != nil {
 		var lockedErr *service.LockedError
 		switch {
+		case reauthSessionRevoked(w, r, uc, "org_delete", err):
 		case errors.As(err, &lockedErr):
 			auditReauthLocked(r, uc, "org_delete", lockedErr)
 			writeLocked(w, lockedErr)

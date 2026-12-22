@@ -23,13 +23,14 @@ func PrepareSecrets(ctx context.Context, store secretStore, encryptionEnabled bo
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if encryptionEnabled {
+		// A partial failure still encrypts every other secret; n counts
+		// those.
 		n, err := store.EncryptPlaintextSecrets(ctx)
-		if err != nil {
-			slog.Error("failed to encrypt plaintext webhook signing secrets; the webhook maintenance job will retry", "error", err)
-			return
-		}
 		if n > 0 {
 			slog.Info("encrypted plaintext webhook signing secrets at rest", "count", n)
+		}
+		if err != nil {
+			slog.Error("failed to encrypt plaintext webhook signing secrets; the webhook maintenance job will retry", "error", err)
 		}
 		return
 	}

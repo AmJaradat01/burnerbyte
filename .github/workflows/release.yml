@@ -1,0 +1,120 @@
+name: Release
+
+# Tags and publishes a release when a gitflow release or hotfix branch is
+# merged into main. The merge commit's subject names the version:
+#
+#   Merge branch 'release/1.28.0'
+#   Merge branch 'hotfix/1.27.2'
+#
+# The notes are that version's section of CHANGELOG.md (`## v1.28.0 (...) — title`),
+# and the release title is the version plus the heading's title. Without a
+# CHANGELOG section, the first line of the merge commit's body is the title and
+# GitHub writes the notes from the merged pull requests and commits.
+# A tag that already exists (pushed by hand with main) is kept and only the
+# release is published. Nothing happens for any other push, or when the
+# release already exists.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Tag and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: startsWith(github.event.head_commit.message, 'Merge branch ''release/') || startsWith(github.event.head_commit.message, 'Merge branch ''hotfix/')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version, title and notes
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          subject=$(printf '%s\n' "$MESSAGE" | head -n1)
+          if [[ ! "$subject" =~ ^Merge\ branch\ \'(release|hotfix)/([0-9]+\.[0-9]+\.[0-9]+)\' ]]; then
+            echo "Not a release merge: $subject"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="${BASH_REMATCH[2]}"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag_exists=false
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag_exists=true
+          fi
+
+          notes="$RUNNER_TEMP/notes.md"
+          title=""
+          generate=false
+          if [ -f CHANGELOG.md ] && grep -q "^## $tag " CHANGELOG.md; then
+            heading=$(grep -m1 "^## $tag " CHANGELOG.md)
+            title=$(printf '%s' "$heading" | sed -E 's/^## [^ ]+ (\([^)]*\) )?(— )?//')
+            awk -v h="$heading" '
+              $0 == h { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' CHANGELOG.md | sed -e '/./,$!d' > "$notes"
+          else
+            title=$(printf '%s\n' "$MESSAGE" | tail -n +2 | sed -e '/^[[:space:]]*$/d' | head -n1)
+            : > "$notes"
+            generate=true
+          fi
+
+          name="$tag"
+          if [ -n "$title" ]; then name="$tag — $title"; fi
+
+          {
+            echo "skip=false"
+            echo "tag=$tag"
+            echo "name=$name"
+            echo "notes=$notes"
+            echo "generate=$generate"
+            echo "tag_exists=$tag_exists"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $name"
+
+      - name: Create the tag
+        if: steps.meta.outputs.skip != 'true' && steps.meta.outputs.tag_exists != 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          NAME: ${{ steps.meta.outputs.name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "$NAME" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
+      - name: Publish the release
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          NAME: ${{ steps.meta.outputs.name }}
+          NOTES: ${{ steps.meta.outputs.notes }}
+          GENERATE: ${{ steps.meta.outputs.generate }}
+        run: |
+          set -euo pipefail
+          if [ "$GENERATE" = "true" ]; then
+            gh release create "$TAG" --verify-tag --title "$NAME" --generate-notes
+          else
+            gh release create "$TAG" --verify-tag --title "$NAME" --notes-file "$NOTES"
+          fi

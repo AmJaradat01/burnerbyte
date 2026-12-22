@@ -97,7 +97,9 @@ function setupOrgView() {
   vi.mocked(useOrgStore).mockReturnValue({
     currentOrg: MOCK_ORG,
     teams: MOCK_TEAMS,
-  } as ReturnType<typeof useOrgStore>);
+    roleLoaded: true,
+    hasPermission: () => true,
+  } as unknown as ReturnType<typeof useOrgStore>);
 
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.includes("/analytics/emails-per-day")) return MOCK_TIME_SERIES as never;
@@ -111,7 +113,9 @@ function setupTeamView() {
   vi.mocked(useOrgStore).mockReturnValue({
     currentOrg: MOCK_ORG,
     teams: MOCK_TEAMS,
-  } as ReturnType<typeof useOrgStore>);
+    roleLoaded: true,
+    hasPermission: () => true,
+  } as unknown as ReturnType<typeof useOrgStore>);
 
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.includes("/teams/") && path.includes("/analytics/emails-per-day")) {
@@ -136,18 +140,19 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
 
       // Wait for data to load
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
-      // Bug condition: storage_used_bytes=1073741824 and total_storage_bytes=5368709120
-      // should be rendered as a storage metric (e.g., "1.0 GB / 5.0 GB" or similar)
-      // On unfixed code, this will NOT be present
+      // storage_used_bytes=1073741824 is rendered as a single, human-readable
+      // storage metric.
       const hasStorageMetric =
         container.textContent?.includes("1.0 GB") ||
         container.textContent?.includes("1 GB") ||
         container.textContent?.includes("1,073,741,824");
 
       expect(hasStorageMetric).toBe(true);
+      // One value, not "used / total" with the same counter on both sides.
+      expect(container.textContent).not.toMatch(/GB \/ \d/);
     });
 
     it("should render total_members count in a dedicated metric element", async () => {
@@ -155,7 +160,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: total_members=12 should appear in a dedicated metric card
@@ -178,7 +183,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: total_teams=4 should appear in a dedicated metric card
@@ -194,7 +199,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: total_emails_received=45230 should be rendered
@@ -206,12 +211,27 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       expect(hasEmailsReceived).toBe(true);
     });
 
+    it("shows the email counter once and the live inbox count", async () => {
+      setupOrgView();
+      const { container } = renderWithClient(<AnalyticsPage />);
+      await waitFor(() => {
+        expect(container.textContent).toContain("45,230");
+      });
+      const labels = Array.from(container.querySelectorAll("span.text-label")).map((el) => el.textContent);
+      // total_emails repeats total_emails_received for an org: one card only.
+      expect(labels).not.toContain("Total Emails");
+      expect(labels.filter((l) => l === "Emails Received")).toHaveLength(1);
+      expect(labels).toContain("Active Inboxes");
+      expect(container.textContent).toContain("89");
+      expect(labels).toHaveLength(8);
+    });
+
     it("should render total_inboxes_created cumulative counter", async () => {
       setupOrgView();
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: total_inboxes_created=312 should be rendered
@@ -233,7 +253,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       expect(container.textContent).not.toContain("--");
@@ -244,7 +264,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // A percentage is only shown where the series supports a comparison.
@@ -258,7 +278,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: insights response has storage_per_day data but no chart renders it
@@ -281,7 +301,7 @@ describe("Bug Condition Exploration: Missing Analytics Data Not Rendered", () =>
       const { container } = renderWithClient(<AnalyticsPage />);
 
       await waitFor(() => {
-        expect(container.textContent).toContain("5,000");
+        expect(container.textContent).toContain("45,230");
       });
 
       // Bug condition: The ChartTooltip component is now used, which includes "% vs avg" text.

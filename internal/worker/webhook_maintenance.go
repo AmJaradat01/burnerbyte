@@ -28,10 +28,12 @@ type webhookSecretStore interface {
 func WebhookMaintenanceJob(store webhookSecretStore) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		var errs []error
-		if n, err := store.EncryptPlaintextSecrets(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("encrypt webhook secrets: %w", err))
-		} else if n > 0 {
+		n, err := store.EncryptPlaintextSecrets(ctx)
+		if n > 0 {
 			slog.Info("webhook maintenance: encrypted plaintext signing secrets", "count", n)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("encrypt webhook secrets: %w", err))
 		}
 		if n, err := store.ClearExpiredPreviousSecrets(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("clear expired webhook secrets: %w", err))

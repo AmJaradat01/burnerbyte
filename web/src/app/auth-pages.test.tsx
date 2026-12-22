@@ -16,7 +16,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/components/layout/auth-shell", () => ({ AuthShell: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 
 import { api, ApiError } from "@/lib/api";
-import { useAuthStore } from "@/stores/auth-store";
+import { useAuthStore, REAUTH_REVOKED_NOTICE } from "@/stores/auth-store";
 import RegisterPage from "./register/page";
 import InvitePage from "./invite/page";
 import LoginPage from "./login/page";
@@ -30,7 +30,7 @@ const ssoStatus = {
 beforeEach(() => {
   vi.clearAllMocks();
   nav.params = new URLSearchParams();
-  useAuthStore.setState({ user: null, loading: false, reconnecting: false, sessionConflict: null });
+  useAuthStore.setState({ user: null, loading: false, reconnecting: false, sessionConflict: null, signedOutNotice: null });
   mocked.get.mockImplementation(async (path: string) => {
     if (path === "/auth/sso-status") return ssoStatus;
     if (path.startsWith("/invites/")) {
@@ -104,5 +104,19 @@ describe("login page", () => {
     renderWithClient(<LoginPage />);
     const button = await screen.findByRole("button", { name: /sign in with okta/i });
     expect(button.closest("a")).toHaveAttribute("href", "https://api.example.com/api/v1/auth/sso/okta");
+  });
+});
+
+describe("login page: signed out for repeated wrong passwords", () => {
+  it("explains why the user was signed out", async () => {
+    useAuthStore.setState({ signedOutNotice: REAUTH_REVOKED_NOTICE });
+    renderWithClient(<LoginPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/signed out because the password was entered incorrectly too many times/i);
+  });
+
+  it("shows no notice otherwise", async () => {
+    renderWithClient(<LoginPage />);
+    await screen.findByLabelText("Email");
+    expect(screen.queryByText(/entered incorrectly too many times/i)).not.toBeInTheDocument();
   });
 });

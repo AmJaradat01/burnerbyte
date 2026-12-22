@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { api, setAccessToken, getAccessToken, setSessionHint, hasSession, ApiError, isCredentialEndpoint, onSessionExpired } from "./api";
+import { api, setAccessToken, getAccessToken, setSessionHint, hasSession, ApiError, isCredentialEndpoint, onSessionExpired, isSessionRevokedReauth } from "./api";
 
 type MockResp = { status?: number; ok?: boolean; json?: unknown };
 
@@ -80,14 +80,45 @@ describe("api request / token refresh", () => {
     // Hard refresh: the access token is gone, the cookie + hint persist.
     setAccessToken(null);
     setSessionHint(true);
-    mockFetchSequence([
-      { status: 401 },
+    const fetchMock = mockFetchSequence([
       { json: { access_token: "boot-at" } },
       { json: { user: "x" } },
     ]);
     const out = await api.get<{ user: string }>("/auth/me");
     expect(out).toEqual({ user: "x" });
     expect(getAccessToken()).toBe("boot-at");
+    // The refresh goes first, so the request is never sent without a token
+    // (an expected 401 the browser would log on every page load).
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/refresh");
+    expect(authHeader(fetchMock.mock.calls[1])).toBe("Bearer boot-at");
+  });
+
+  it("signs out after one refused refresh when bootstrapping", async () => {
+    setAccessToken(null);
+    setSessionHint(true);
+    window.history.pushState({}, "", "/login"); // public path -> no navigation attempt
+    const expired = vi.fn();
+    const off = onSessionExpired(expired);
+    const fetchMock = mockFetchSequence([
+      { status: 401 }, // refresh refused: the session is gone
+      { status: 401 }, // the request itself, now without a session hint
+    ]);
+    await expect(api.get("/auth/me")).rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(2); // no second refresh
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/refresh");
+    expect(hasSession()).toBe(false);
+    expect(expired).toHaveBeenCalledOnce();
+    off();
+  });
+
+  it("does not refresh first for a credential endpoint", async () => {
+    setAccessToken(null);
+    setSessionHint(true);
+    const fetchMock = mockFetchSequence([{ json: { access_token: "a" } }]);
+    await api.post("/auth/login", { email: "a@example.com", password: "x" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toContain("/auth/login");
   });
 
   it("does not attempt a refresh without any session signal", async () => {
@@ -202,5 +233,42 @@ describe("credential endpoints", () => {
     expect(expired).toHaveBeenCalledTimes(1);
     expect(window.location.pathname).toBe("/inboxes"); // routing is the app shell's job
     off();
+  });
+
+  it("ends the session at once on session_revoked_reauth, without trying a refresh", async () => {
+    setAccessToken("live");
+    setSessionHint(true);
+    const ended = vi.fn();
+    const off = onSessionExpired(ended);
+    const msg = "too many incorrect passwords: this session has been signed out";
+    const fetchMock = mockFetchSequence([{ status: 401, json: { error: msg, code: "session_revoked_reauth" } }]);
+    const err = await api.put("/auth/me/password", { current_password: "x" }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 401, message: msg });
+    expect(isSessionRevokedReauth(err)).toBe(true);
+    // No /auth/refresh: the sign-in is revoked, refreshing cannot revive it.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ended).toHaveBeenCalledWith("reauth_revoked");
+    expect(getAccessToken()).toBeNull();
+    expect(hasSession()).toBe(false);
+    off();
+  });
+
+  it("reports an ordinary expiry with the 'expired' reason", async () => {
+    setAccessToken("expired");
+    setSessionHint(true);
+    const ended = vi.fn();
+    const off = onSessionExpired(ended);
+    mockFetchSequence([{ status: 401 }, { status: 401 }]);
+    const err = await api.get("/inboxes").catch((e) => e);
+    expect(ended).toHaveBeenCalledWith("expired");
+    expect(isSessionRevokedReauth(err)).toBe(false);
+    off();
+  });
+
+  it("does not treat other 401 or lockout answers as a reauth sign-out", () => {
+    expect(isSessionRevokedReauth(new ApiError("locked", 423, { code: "locked" }))).toBe(false);
+    expect(isSessionRevokedReauth(new ApiError("x", 401, { code: "other" }))).toBe(false);
+    expect(isSessionRevokedReauth(new Error("x"))).toBe(false);
   });
 });

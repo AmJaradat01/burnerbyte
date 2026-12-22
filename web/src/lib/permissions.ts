@@ -84,7 +84,9 @@ export function visibleManageHrefs(ctx: PermissionContext, hasOrg: boolean): Nav
   if (hasOrg) {
     if (canOrg(ctx, "org.analytics.view")) out.push("/dashboard");
     if (canOrg(ctx, "org.domains.view")) out.push("/domains");
-    if (canOrg(ctx, "org.view") || Object.keys(ctx.teamPermissions).length > 0) out.push("/teams");
+    // A member without org.view still lists their own teams there (GET
+    // /orgs/{id}/teams answers them with just their teams).
+    if (canOrg(ctx, "org.view") || hasTeams(ctx)) out.push("/teams");
     if (canAnyTeam(ctx, "team.webhooks.view")) out.push("/webhooks");
     if (canAnyTeam(ctx, "team.apikeys.view")) out.push("/api-keys");
     if (canOrg(ctx, "org.audit.view")) out.push("/audit");
@@ -105,4 +107,28 @@ export function visibleManageHrefs(ctx: PermissionContext, hasOrg: boolean): Nav
 export function pickTeam<T extends { id: string }>(allowed: readonly T[], current: T | null | undefined): T | null {
   if (current && allowed.some((t) => t.id === current.id)) return current;
   return allowed[0] ?? null;
+}
+
+/**
+ * Where to send a member from an org page they may not use. A member whose
+ * role lacks org.view (custom roles can leave it out) but who belongs to a
+ * team gets their teams list; everyone else their inbox home.
+ */
+export function orgFallbackHref(ctx: PermissionContext): "/teams" | "/" {
+  return !canOrg(ctx, "org.view") && hasTeams(ctx) ? "/teams" : "/";
+}
+
+/** Whether the caller belongs to at least one team in the current org. */
+function hasTeams(ctx: PermissionContext): boolean {
+  return Object.keys(ctx.teamPermissions).length > 0;
+}
+
+/**
+ * The redirect for the org landing page (/dashboard, the org overview), or
+ * null when the caller may use it. Before, every member without
+ * org.analytics.view went to the inbox home; a member without org.view now
+ * goes to their teams instead.
+ */
+export function dashboardRedirect(ctx: PermissionContext): "/teams" | "/" | null {
+  return canOrg(ctx, "org.analytics.view") ? null : orgFallbackHref(ctx);
 }

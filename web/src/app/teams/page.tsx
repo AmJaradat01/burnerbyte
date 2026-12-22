@@ -1,5 +1,6 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/time";
@@ -96,7 +97,7 @@ export default function TeamsPage() {
 
   const isOrgMember = !!currentRole || perms.isSystemAdmin;
   const canCreate = perms.can("org.teams.create");
-  if (!isOrgMember) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (!isOrgMember) return perms.loaded ? <NoAccessState what="this organization's teams" fallback="/" /> : null;
 
   // Team detail view
   if (selectedTeam) {

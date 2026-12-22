@@ -577,6 +577,9 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			writeLocked(w, lockedErr)
 			return
 		}
+		if reauthSessionRevoked(w, r, uc, "password_change", err) {
+			return
+		}
 		writeServiceError(w, err)
 		return
 	}
@@ -614,6 +617,7 @@ func (h *AuthHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		var lockedErr *service.LockedError
 		var blockedErr *service.AccountDeletionBlockedError
 		switch {
+		case reauthSessionRevoked(w, r, uc, "account_delete", err):
 		case errors.Is(err, service.ErrPasswordRequired), errors.Is(err, service.ErrIncorrectPassword), errors.Is(err, service.ErrDeleteEmailMismatch):
 			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, service.ErrReauthRequired):
@@ -1306,6 +1310,27 @@ func auditReauthLocked(r *http.Request, uc *auth.UserContext, action string, err
 		"email": uc.Email, "ip_address": clientip.From(r), "action": action,
 		"lockout_duration": err.RetryAfter.String(),
 	})
+}
+
+// reauthSessionRevoked handles service.ErrReauthSessionRevoked: too many
+// wrong passwords in a row on this session while confirming action, so the
+// service signed the session out. It records user.reauth_session_revoked and
+// answers 401 with code "session_revoked_reauth", which tells the client to
+// sign out rather than try to refresh. It reports whether err was that
+// error.
+func reauthSessionRevoked(w http.ResponseWriter, r *http.Request, uc *auth.UserContext, action string, err error) bool {
+	if !errors.Is(err, service.ErrReauthSessionRevoked) {
+		return false
+	}
+	auditRecordEnhanced(r, uuid.Nil, "user.reauth_session_revoked", "user", uc.UserID, uc.Email, map[string]any{
+		"email": uc.Email, "ip_address": clientip.From(r), "action": action,
+		"session_id": uc.SessionID.String(),
+	})
+	writeJSON(w, http.StatusUnauthorized, map[string]string{
+		"error": err.Error(),
+		"code":  "session_revoked_reauth",
+	})
+	return true
 }
 
 // writeDeletionBlocked answers an account deletion refused because the

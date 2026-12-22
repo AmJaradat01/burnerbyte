@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,11 +13,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
 // One origin rule for every socket, compared case-insensitively.
@@ -175,8 +179,10 @@ func TestInboxStreamVerdict(t *testing.T) {
 		code  int
 	}{
 		{"still allowed", live, nil, 0},
-		{"role lost", nil, errors.New("forbidden: your team role does not allow this action"), closeForbidden},
+		{"role lost", nil, service.ErrTeamPermission, closeForbidden},
+		{"role lost, wrapped", nil, fmt.Errorf("authorize: %w", service.ErrTeamPermission), closeForbidden},
 		{"deleted or out of reach", nil, postgres.ErrNotFound, closeNotFound},
+		{"deleted, service error", nil, fmt.Errorf("lookup: %w", postgres.ErrNotFound), closeNotFound},
 		{"expired", &domain.Inbox{IsActive: true, ExpiresAt: now.Add(-time.Second)}, nil, closeGone},
 		{"deactivated", &domain.Inbox{IsActive: false, ExpiresAt: now.Add(time.Hour)}, nil, closeGone},
 	}
@@ -189,8 +195,34 @@ func TestInboxStreamVerdict(t *testing.T) {
 			t.Errorf("%s: verdict %+v, want code %d", c.name, v, c.code)
 		}
 	}
-	if _, err := inboxStreamVerdict(nil, errors.New("connection refused"), now); err == nil {
-		t.Error("an unexpected error must be reported as undecided, not as a close")
+
+	// A check that could not be completed is never a close: clients treat
+	// 4403/4404/4410 as final, so a database blip would end the stream for
+	// good. The guard retries these and closes with 1013 only if they go on.
+	dbDown := fmt.Errorf("get membership: %w", context.DeadlineExceeded)
+	undecided := []struct {
+		name string
+		err  error
+	}{
+		{"connection refused", errors.New("connection refused")},
+		{"query timed out", context.DeadlineExceeded},
+		{"rbac lookup failed", fmt.Errorf("%w: %w", rbac.ErrCheckFailed, dbDown)},
+		// A failed lookup must not become a verdict even if its text
+		// happens to read like one.
+		{"failed check that mentions forbidden and not found", fmt.Errorf("%w: %w", rbac.ErrCheckFailed,
+			errors.New("forbidden: relation not found"))},
+		{"untyped forbidden text", errors.New("forbidden: pool exhausted")},
+		{"driver error", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}},
+	}
+	for _, c := range undecided {
+		v, err := inboxStreamVerdict(nil, c.err, now)
+		if v != nil || err == nil {
+			t.Errorf("%s: verdict %+v err %v, want undecided (no verdict, the error)", c.name, v, err)
+			continue
+		}
+		if !errors.Is(err, c.err) {
+			t.Errorf("%s: error %v does not carry the cause", c.name, err)
+		}
 	}
 }
 

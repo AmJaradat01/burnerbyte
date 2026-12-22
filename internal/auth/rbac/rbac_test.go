@@ -11,6 +11,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 // ── Mock implementations ──
@@ -100,7 +101,7 @@ func (m *mockOrgMembershipRepoByUser) GetMembership(_ context.Context, userID, _
 	if m.defaultErr != nil {
 		return nil, m.defaultErr
 	}
-	return nil, errors.New("not found")
+	return nil, postgres.ErrNotFound
 }
 
 // --- Test Case: Custom role with permission granted via RequireOrgPermission ---
@@ -318,7 +319,7 @@ func TestSecurity_TeamOrgBinding_BlocksCrossTenantTeamAccess(t *testing.T) {
 	}
 	// The team belongs to victimOrgID, and the user is not a member of it.
 	teamRepo := &mockTeamMembershipRepo{
-		err:       errors.New("not a team member"),
+		err:       postgres.ErrNotFound,
 		teamOrgID: victimOrgID,
 	}
 	checker := NewChecker(orgRepo, teamRepo, cache)

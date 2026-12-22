@@ -257,14 +257,32 @@ func (s *OrgService) DeleteOrg(ctx context.Context, orgID uuid.UUID) error {
 		s.accessChanged(ctx, auth.AccessChange{OrgID: orgID})
 		return nil
 	}
+	// One transaction under the global lock order (see scope_locking.go):
+	// the owners guard lock, then the access lock of every user with rows in
+	// the org, then the org's rows (org, teams, domains, assignments,
+	// inboxes). Account deletion, member deactivation and removal, team
+	// deletion and transfers take the same per-user locks before the rows
+	// they share with the org's cascade, so none of them can hold a row the
+	// org delete needs while waiting for one it holds.
 	var addrs []string
-	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		addrs, err = s.inboxRepo.WithTx(tx).LockOrgInboxAddresses(ctx, orgID)
-		if err != nil {
-			return err
-		}
-		return s.orgRepo.WithTx(tx).Delete(ctx, orgID)
+	err := withScopeRetry(func() error {
+		return withTx(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
+				return err
+			}
+			if err := lockScope(ctx, tx, postgres.RowScope{OrgID: orgID}, nil); err != nil {
+				if errors.Is(err, postgres.ErrNotFound) {
+					return notFound("organization not found")
+				}
+				return err
+			}
+			var err error
+			addrs, err = s.inboxRepo.WithTx(tx).LockOrgInboxAddresses(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			return s.orgRepo.WithTx(tx).Delete(ctx, orgID)
+		})
 	})
 	if err != nil {
 		return err
@@ -596,6 +614,11 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 	var remainingOrgs int
 	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
+			return err
+		}
+		// Same per-user lock as account deletion, which touches these
+		// membership and inbox rows in the opposite order.
+		if err := lockUserAccess(ctx, tx, targetUserID); err != nil {
 			return err
 		}
 		orgRepoTx := s.orgRepo.WithTx(tx)
