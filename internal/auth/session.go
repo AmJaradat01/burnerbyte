@@ -183,15 +183,46 @@ func (l *Lockout) RecordFailure(ctx context.Context, email, ip string) (FailureR
 	return res, nil
 }
 
+// incrWindowScript counts one failure in a fixed window atomically: it
+// increments the counter, starts the window when the key is new (and
+// repairs a counter that has no expiry), and returns the count with the
+// window's remaining milliseconds. A separate INCR then EXPIRE left a gap: a
+// failure between them (Redis restart, timeout, cancelled context) produced
+// a counter that never expired, so the address or IP stayed locked out for
+// good once it reached the limit. Same shape as the rate limiter's
+// fixedWindowScript in internal/middleware.
+var incrWindowScript = redis.NewScript(`
+local n = redis.call('INCR', KEYS[1])
+local ttl = redis.call('PTTL', KEYS[1])
+if n == 1 or ttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {n, ttl}
+`)
+
+// incrWithWindow counts one event under key in a window that starts with
+// the first event, and returns the count and the time left in the window.
 func (l *Lockout) incrWithWindow(ctx context.Context, key string, window time.Duration) (int64, error) {
-	n, err := l.rdb.Incr(ctx, key).Result()
+	n, _, err := incrWindow(ctx, l.rdb, key, window)
+	return n, err
+}
+
+// incrWindow runs incrWindowScript. The window is at least one millisecond:
+// PEXPIRE with zero would delete the key and lose the count.
+func incrWindow(ctx context.Context, rdb redis.Scripter, key string, window time.Duration) (int64, time.Duration, error) {
+	ms := window.Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	res, err := incrWindowScript.Run(ctx, rdb, []string{key}, ms).Int64Slice()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if n == 1 {
-		l.rdb.Expire(ctx, key, window)
+	if len(res) != 2 {
+		return 0, 0, errors.New("lockout: unexpected counter script reply")
 	}
-	return n, nil
+	return res[0], time.Duration(res[1]) * time.Millisecond, nil
 }
 
 // RecordSuccess clears this IP's failures for email and marks the IP as
