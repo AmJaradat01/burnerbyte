@@ -192,6 +192,57 @@ func (r *UserRepo) TeamIDsWithRole(ctx context.Context, userID uuid.UUID, role s
 	return r.ids(ctx, `SELECT team_id FROM team_memberships WHERE user_id = $1 AND role = $2 ORDER BY team_id`, userID, role)
 }
 
+// AccountAccessRows is what LockAccountAccessRows read under lock.
+type AccountAccessRows struct {
+	IsSystemAdmin bool
+	// OrgRoles and TeamRoles map every org and team the user belongs to to
+	// the user's role there.
+	OrgRoles  map[uuid.UUID]string
+	TeamRoles map[uuid.UUID]string
+}
+
+// LockAccountAccessRows locks the user's row and every one of its org and
+// team membership rows FOR UPDATE, and returns what they hold. Run in the
+// transaction that deletes the account: while it holds these rows nothing
+// can promote or demote the user, so roles read here stay true until commit.
+// Returns ErrNotFound when the user does not exist.
+func (r *UserRepo) LockAccountAccessRows(ctx context.Context, userID uuid.UUID) (*AccountAccessRows, error) {
+	out := &AccountAccessRows{OrgRoles: map[uuid.UUID]string{}, TeamRoles: map[uuid.UUID]string{}}
+	err := r.db.QueryRow(ctx, `SELECT is_system_admin FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&out.IsSystemAdmin)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	for _, q := range []struct {
+		sql string
+		dst map[uuid.UUID]string
+	}{
+		{`SELECT org_id, role FROM org_memberships WHERE user_id = $1 ORDER BY org_id FOR UPDATE`, out.OrgRoles},
+		{`SELECT team_id, role FROM team_memberships WHERE user_id = $1 ORDER BY team_id FOR UPDATE`, out.TeamRoles},
+	} {
+		rows, err := r.db.Query(ctx, q.sql, userID)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id uuid.UUID
+			var role string
+			if err := rows.Scan(&id, &role); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			q.dst[id] = role
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func (r *UserRepo) ids(ctx context.Context, sql string, args ...any) ([]uuid.UUID, error) {
 	rows, err := r.db.Query(ctx, sql, args...)
 	if err != nil {

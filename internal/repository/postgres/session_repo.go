@@ -13,7 +13,7 @@ import (
 )
 
 // sessionColumns is the select list every session scan reads, in scan order.
-const sessionColumns = `id, user_id, refresh_token_hash, token_family, ip_address::text, user_agent,
+const sessionColumns = `id, user_id, refresh_token_hash, token_family, host(ip_address), user_agent,
 		        last_used_at, expires_at, revoked, created_at, sso_provider_name,
 		        rotated_at, replaced_by, authenticated_at`
 

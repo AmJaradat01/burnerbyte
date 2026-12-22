@@ -1,5 +1,6 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
@@ -35,10 +36,11 @@ import { diffOrgIdentity, diffOrgSettings } from "@/lib/org-settings";
 import { buildSSOProviderPayload } from "@/lib/sso-provider-payload";
 
 export default function SettingsPage() {
-  const { currentOrg, fetchOrgs, hasPermission } = useOrgStore();
+  const { currentOrg, fetchOrgs, hasPermission, roleLoaded } = useOrgStore();
   const user = useAuthStore((s) => s.user);
   const isAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
-  if (!isAdmin) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access settings.</p></div>;
+  // Until the role is loaded an empty permission list means "unknown".
+  if (!isAdmin) return roleLoaded ? <NoAccessState what="the organization's settings" /> : null;
 
   const isSysAdmin = user?.is_system_admin ?? false;
   // Org-scoped settings (General, Users) need an organization; platform settings
@@ -368,8 +370,8 @@ function OverviewTab() {
     { label: "Teams", value: (data.total_teams ?? 0).toLocaleString(), href: "/teams" },
     { label: "Domains", value: data.total_domains.toLocaleString(), href: "/domains" },
     { label: "Active Inboxes", value: (data.active_inboxes ?? 0).toLocaleString(), href: "/" },
-    { label: "Total Created", value: (data.total_inboxes_created ?? 0).toLocaleString() },
-    { label: "Total Emails", value: data.total_emails.toLocaleString(), href: "/analytics" },
+    { label: "Inboxes Created", value: (data.total_inboxes_created ?? 0).toLocaleString() },
+    { label: "Emails Received", value: data.total_emails.toLocaleString(), href: "/analytics" },
     { label: "Storage", value: formatBytes(data.storage_used_bytes ?? 0) },
     { label: "Active Sessions", value: (data.total_sessions ?? 0).toLocaleString(), href: "/profile/sessions" },
     { label: "Webhooks", value: (data.total_webhooks ?? 0).toLocaleString() },

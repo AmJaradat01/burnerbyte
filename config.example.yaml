@@ -274,6 +274,10 @@ security:
   # the API close sockets at once; this bounds everything else (a key reaching
   # its expiry, a change made directly in the database). Minimum 1s.
   ws_revalidate_interval: 30s
+  # Sign the session out after this many wrong passwords in a row (within
+  # lockout.duration) when confirming a password change, account deletion or
+  # organization deletion. 0 disables it.
+  reauth_max_failures: 5
 
 workers:
   dns_recheck_interval: 1h

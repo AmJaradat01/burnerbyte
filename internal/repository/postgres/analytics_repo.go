@@ -135,7 +135,10 @@ func (r *AnalyticsRepo) GetSystemStats(ctx context.Context) (*domain.SystemStats
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE revoked = FALSE AND expires_at > NOW()`).Scan(&stats.TotalSessions); err != nil {
 		return nil, err
 	}
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(inboxes_created_count), 0) FROM domains`).Scan(&stats.TotalInboxesCreated); err != nil {
+	// The same per-org counter the org dashboard reads, summed. The per-domain
+	// inboxes_created_count is lost with its domain, so the two pages used to
+	// disagree once a domain had been deleted.
+	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(total_inboxes_created), 0) FROM org_analytics_counters`).Scan(&stats.TotalInboxesCreated); err != nil {
 		return nil, err
 	}
 	// Use cumulative counters for storage (emails table gets cleaned up)

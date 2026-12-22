@@ -5,7 +5,8 @@
 -- plaintext secret. Existing rows are plaintext; the API encrypts them in
 -- place at startup and on every webhook maintenance run once a key is
 -- configured. Without a key, secrets keep being stored in plaintext, as the
--- other secrets are.
+-- other secrets are. After a rollback the down migration leaves
+-- secret_encrypted in place, and ADD COLUMN IF NOT EXISTS keeps its values.
 --
 -- Rotation keeps the replaced secret in previous_secret (in the same stored
 -- form) until previous_secret_expires_at. Deliveries in that window carry a

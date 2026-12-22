@@ -8,13 +8,15 @@ import { cn } from "@/lib/utils";
 import { NoOrgState } from "@/components/no-org-state";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
+import { usePermissions } from "@/hooks/use-permissions";
+import { dashboardRedirect } from "@/lib/permissions";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
 import { ChartTooltip } from "../analytics/chart-tooltip";
-import { computeTrend } from "../analytics/page";
+import { computeTrend } from "@/lib/trend";
 import type { AnalyticsStats, AuditEntry, EmailsPerDay, PaginatedResponse, SystemStats, User } from "@/types";
 import { createReconnectingSocket, type SocketStatus } from "@/lib/reconnecting-socket";
 import { canStreamPlatformStats, parseAdminStatsMessage } from "@/lib/admin-stats";
@@ -94,11 +96,14 @@ export default function DashboardPage() {
     return "Good evening";
   });
 
-  // Non-admin users are redirected to the home page (/) which has the
-  // QuickCreate + inbox list — the dashboard is admin-only.
+  // The dashboard is for roles with org.analytics.view. Everyone else goes
+  // to the inbox home (QuickCreate + inbox list), or, when their role lacks
+  // org.view, to their teams (see dashboardRedirect).
+  const { ctx } = usePermissions();
+  const redirectTo = dashboardRedirect(ctx);
   useEffect(() => {
-    if (accessKnown && !isAdmin) router.replace("/");
-  }, [accessKnown, isAdmin, router]);
+    if (accessKnown && !isAdmin && redirectTo) router.replace(redirectTo);
+  }, [accessKnown, isAdmin, redirectTo, router]);
 
   if (!org) return <NoOrgState />;
   if (!accessKnown || !isAdmin) return null;
@@ -161,7 +166,9 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
   const chartData = chart?.data ?? [];
   const chartAvg = chartData.length > 0 ? Math.round(chartData.reduce((s, d) => s + d.count, 0) / chartData.length) : 0;
 
-  const emailTrend = computeTrend(chartWeek?.data ?? []);
+  // Week over week from the 30-day series, so both sides cover the same
+  // weekdays; the 7-day inbox series falls back to equal halves.
+  const emailTrend = computeTrend(chartData, 7);
   const inboxTrend = computeTrend(insights?.inboxes_per_day ?? []);
 
   const topSenders = stats?.top_sender_domains?.slice(0, 5);

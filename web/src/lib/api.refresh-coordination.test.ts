@@ -102,9 +102,15 @@ describe("refresh failures that are not a sign-out", () => {
       const tab = await openTab();
       const expired = vi.fn();
       tab.onSessionExpired(expired);
-      const fetchMock = vi.fn()
-        .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({}), headers: { get: () => null } })
-        .mockResolvedValueOnce({ ok: false, status, json: async () => ({ error: "rate limit exceeded" }), headers: { get: () => null } });
+      // Every refresh answers `status`; the request itself, sent without a
+      // token while the refresh is unavailable, is refused.
+      const fetchMock = vi.fn((url: string) =>
+        Promise.resolve(
+          url.includes("/auth/refresh")
+            ? { ok: false, status, json: async () => ({ error: "rate limit exceeded" }), headers: { get: () => null } }
+            : { ok: false, status: 401, json: async () => ({}), headers: { get: () => null } },
+        ),
+      );
       vi.stubGlobal("fetch", fetchMock);
 
       const err = (await tab.api.get("/auth/me").catch((e: unknown) => e)) as InstanceType<ApiModule["ApiError"]>;

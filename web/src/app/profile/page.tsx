@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useAuthStore } from "@/stores/auth-store";
-import { api, setAccessToken, setSessionHint } from "@/lib/api";
+import { api, isSessionRevokedReauth, setAccessToken, setSessionHint } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -216,7 +216,12 @@ function PasswordCard() {
       setConfirmPassword("");
       setChanging(false);
       toast.success("Password changed. Other sessions were signed out.");
-    } catch (e: unknown) { toast.error(e instanceof Error ? e.message : "Failed"); setChanging(false); }
+    } catch (e: unknown) {
+      setChanging(false);
+      // Signed out for repeated wrong passwords: the sign-in page explains.
+      if (isSessionRevokedReauth(e)) return;
+      toast.error(e instanceof Error ? e.message : "Failed");
+    }
   };
 
   return (

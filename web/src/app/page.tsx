@@ -25,6 +25,8 @@ import { Check, ChevronDown, Clock, Copy, ExternalLink, Mail, RefreshCw, Search,
 import { useTranslations } from "next-intl";
 import { copyToClipboard } from "@/lib/clipboard";
 import { myDomainLabel } from "@/lib/assignments";
+import { pickAssignment, readLastAssignment, rememberLastAssignment } from "@/lib/last-assignment";
+import { useOrgStore } from "@/stores/org-store";
 import { LandingPage } from "@/components/landing/landing-page";
 import type { Inbox, PaginatedResponse, DomainAssignment } from "@/types";
 
@@ -399,9 +401,18 @@ function QuickCreateCard() {
     queryFn: () => api.get<{ data: DomainAssignment[] }>("/my/domains"),
   });
 
-  // Until the user picks one, the first assigned domain is selected. Derived
-  // during render, so there is no empty first frame to correct afterwards.
-  const assignmentId = chosenAssignmentId || assignments?.data?.[0]?.id || "";
+  // Until the user picks one here, the assignment they last chose in this
+  // org (if it is still listed) is selected, else the first one. Derived
+  // during render, so there is no empty first frame to correct afterwards;
+  // the list only arrives on the client, so this never differs from the
+  // server render.
+  const userId = useAuthStore((s) => s.user?.id);
+  const orgId = useOrgStore((s) => s.currentOrg?.id);
+  const assignmentId = pickAssignment(assignments?.data, chosenAssignmentId, readLastAssignment(userId, orgId));
+  const chooseAssignment = (id: string) => {
+    setAssignmentId(id);
+    rememberLastAssignment(userId, orgId, id);
+  };
 
   const selected = assignments?.data?.find((a) => a.id === assignmentId);
   const maxMins = durationToMinutes(selected?.max_ttl);
@@ -583,7 +594,7 @@ function QuickCreateCard() {
           )}
           <span className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground/40">@</span>
           {(assignments?.data?.length ?? 0) > 1 ? (
-            <Select value={assignmentId} onValueChange={setAssignmentId}>
+            <Select value={assignmentId} onValueChange={chooseAssignment}>
               <SelectTrigger className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold text-primary shadow-none gap-1 w-auto">
                 <SelectValue />
               </SelectTrigger>

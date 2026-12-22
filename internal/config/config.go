@@ -429,6 +429,12 @@ type SecurityConfig struct {
 	// such as a key reaching its expiry or a change made directly in the
 	// database, can go unnoticed.
 	WSRevalidateInterval time.Duration `mapstructure:"ws_revalidate_interval"`
+	// ReauthMaxFailures revokes the session after this many wrong passwords
+	// in a row, within the lockout window, when confirming a password
+	// change, an account deletion or an organization deletion. The lockout
+	// alone throttles guessing per IP; this ends the session a stolen access
+	// token rides on. 0 disables it.
+	ReauthMaxFailures int `mapstructure:"reauth_max_failures"`
 }
 
 // WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
@@ -713,6 +719,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.enforce_sso_for_system_admins", false)
 	v.SetDefault("security.reauth_max_age", "10m")
 	v.SetDefault("security.ws_revalidate_interval", "30s")
+	v.SetDefault("security.reauth_max_failures", 5)
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")

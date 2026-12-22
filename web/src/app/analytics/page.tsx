@@ -1,5 +1,7 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
+import { useAuthStore } from "@/stores/auth-store";
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { api } from "@/lib/api";
@@ -14,6 +16,7 @@ import { ErrorState } from "@/components/error-state";
 import { BarChart3, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Globe } from "lucide-react";
 import { ChartTooltip } from "./chart-tooltip";
 import { DomainDetailChart } from "./domain-detail-chart";
+import { computeTrend } from "@/lib/trend";
 
 const StorageTrendChart = dynamic(() => import('./storage-trend-chart'), {
   ssr: false,
@@ -58,34 +61,15 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(1)} ${units[index]}`;
 }
 
-/**
- * Computes a trend percentage by splitting time-series data into two halves
- * and comparing the sum of the second half (recent) to the first half (earlier).
- * Returns null if insufficient data or if the first half sums to zero.
- * Result is capped at +/-999%.
- */
-export function computeTrend(data: { count: number }[]): number | null {
-  if (!data || data.length < 2) return null;
-
-  const midpoint = Math.floor(data.length / 2);
-  const firstHalf = data.slice(0, midpoint);
-  const secondHalf = data.slice(midpoint);
-
-  const previousSum = firstHalf.reduce((sum, point) => sum + point.count, 0);
-  const currentSum = secondHalf.reduce((sum, point) => sum + point.count, 0);
-
-  if (previousSum === 0) return null;
-
-  const trend = ((currentSum - previousSum) / previousSum) * 100;
-
-  // Cap at +/-999%
-  return Math.max(-999, Math.min(999, trend));
-}
-
 export default function AnalyticsPage() {
-  const { currentOrg, teams } = useOrgStore();
+  const { currentOrg, teams, roleLoaded, hasPermission } = useOrgStore();
+  const isSystemAdmin = useAuthStore((s) => !!s.user?.is_system_admin);
   const [selectedTeamId, setSelectedTeamId] = useState<string>("");
   if (!currentOrg) return <NoOrgState />;
+  // The org analytics need org.analytics.view; without it every request
+  // would fail with 403. Until the role is loaded, permissions are unknown.
+  if (!isSystemAdmin && !roleLoaded) return null;
+  if (!isSystemAdmin && !hasPermission("org.analytics.view")) return <NoAccessState what="analytics" />;
 
   const selectedTeam = teams.find((t) => t.id === selectedTeamId);
 
@@ -156,14 +140,21 @@ function OrgAnalytics({ orgId }: { orgId: string }) {
     <div className="space-y-6">
       {stats && (
         <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-4">
-          <MetricCard label="Total Emails" value={stats.total_emails.toLocaleString()} trend={computeTrend(timeSeries?.data ?? [])} />
-          <MetricCard label="Total Inboxes" value={stats.total_inboxes.toLocaleString()} trend={computeTrend(insights?.inboxes_per_day ?? [])} />
+          {/* For an org, total_emails is the same all-time counter as
+              total_emails_received, so it is shown once. Active Inboxes is
+              the live count; Total Inboxes counts the inbox rows kept; the creation
+              trend sits on Inboxes Created. */}
+          <MetricCard label="Emails Received" value={stats.total_emails_received.toLocaleString()} trend={computeTrend(timeSeries?.data ?? [])} />
+          <MetricCard label="Inboxes Created" value={stats.total_inboxes_created.toLocaleString()} trend={computeTrend(insights?.inboxes_per_day ?? [])} />
+          <MetricCard label="Active Inboxes" value={stats.active_inboxes.toLocaleString()} trend={null} />
+          <MetricCard label="Total Inboxes" value={stats.total_inboxes.toLocaleString()} trend={null} />
           <MetricCard label="Total Domains" value={stats.total_domains.toLocaleString()} trend={null} />
-          <MetricCard label="Storage Used" value={`${formatBytes(stats.storage_used_bytes)} / ${formatBytes(stats.total_storage_bytes)}`} trend={null} />
+          {/* The org's storage figure is the all-time counter (it survives inbox
+              expiry), the same number the dashboard shows; storage_used_bytes
+              and total_storage_bytes carry the same value for an org. */}
+          <MetricCard label="Storage" value={formatBytes(stats.storage_used_bytes)} trend={null} />
           <MetricCard label="Members" value={stats.total_members.toLocaleString()} trend={null} />
           <MetricCard label="Teams" value={stats.total_teams.toLocaleString()} trend={null} />
-          <MetricCard label="Emails Received" value={stats.total_emails_received.toLocaleString()} trend={null} />
-          <MetricCard label="Inboxes Created" value={stats.total_inboxes_created.toLocaleString()} trend={null} />
         </div>
       )}
 
@@ -467,7 +458,15 @@ function EmailChart({ data, average }: { data: TimeSeriesPoint[]; average?: numb
 
   return (
     <Card>
-      <CardContent className="pt-6">
+      <CardContent className="pt-4">
+        {avg > 0 && (
+          <div className="mb-2 flex justify-end">
+            <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span aria-hidden="true" className="inline-block w-4 border-t border-dashed border-muted-foreground" />
+              Avg {avg.toLocaleString()}/day
+            </span>
+          </div>
+        )}
         <ResponsiveContainer width="100%" height={300}>
           <BarChart data={data}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
@@ -475,7 +474,7 @@ function EmailChart({ data, average }: { data: TimeSeriesPoint[]; average?: numb
             <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} allowDecimals={false} />
             <Tooltip content={<ChartTooltip average={avg} unit="emails" labelFormatter={(v) => `Date: ${v}`} />} />
             {avg > 0 && (
-              <ReferenceLine y={avg} stroke="var(--muted-foreground)" strokeDasharray="6 4" label={{ value: `Avg: ${avg}`, position: "insideTopRight", fontSize: 11, fill: "var(--muted-foreground)" }} />
+              <ReferenceLine y={avg} stroke="var(--muted-foreground)" strokeDasharray="6 4" />
             )}
             <Bar dataKey="count" fill="var(--chart-1)" radius={[4, 4, 0, 0]} />
           </BarChart>
@@ -489,7 +488,7 @@ function MetricCard({ label, value, trend }: { label: string; value: string; tre
   return (
     <div className="border-t pt-4 space-y-1">
       <span className="text-label text-muted-foreground">{label}</span>
-      <p className="text-lg font-semibold tabular-nums">{value}</p>
+      <p className="text-lg font-semibold tabular-nums whitespace-nowrap truncate" title={value}>{value}</p>
       <div className="flex h-4 items-center gap-1">
         {trend === null ? null : trend > 0 ? (
           <span className="flex items-center gap-1 text-[oklch(0.45_0.15_145)]">

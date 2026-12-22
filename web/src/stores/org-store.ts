@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
+import { useAuthStore } from "@/stores/auth-store";
 import { listAll } from "@/lib/pagination";
 import { resolveTeamPermissions, type MyTeamRole } from "@/lib/permissions";
 import type { Organization, Team } from "@/types";
@@ -83,6 +84,15 @@ let roleRetryAttempts = 0;
 function cancelRoleRetry() {
   if (roleRetryTimer) clearTimeout(roleRetryTimer);
   roleRetryTimer = undefined;
+}
+
+/**
+ * Whether a /members/me failure says the caller is not a member of the org
+ * (403 for a member, 404 for a system admin who does not belong to it), as
+ * opposed to a failure worth retrying (network, 429, 5xx).
+ */
+export function isNotMemberAnswer(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 403 || err.status === 404);
 }
 
 /** Delay before the next role retry, doubling from 2s up to 30s. */
@@ -170,6 +180,31 @@ export const useOrgStore = create<OrgState>((set, get) => ({
       const myTeams = teamsRes.value?.data ?? [];
       const teamPermissions = resolveTeamPermissions(myTeams, catalogue.team_roles ?? []);
       set({ currentRole: role, permissions, roleLoaded: true, roleError: false, myTeams, teamPermissions });
+      return;
+    }
+
+    // 403/404 from /members/me is permanent, not a blip: the caller is not
+    // (or no longer) a member of this org, e.g. removed or deactivated while
+    // the app was open. Retrying would only show "Retrying…" forever with the
+    // old role's navigation. Stop, drop the role and reload the org list, so
+    // the org disappears and the bootstrap selects another one (or sends a
+    // user left with none to onboarding). A system admin may open an org
+    // without belonging to it (404): nothing to retry and nothing to drop.
+    const meErr = meRes.status === "rejected" ? meRes.reason : undefined;
+    if (isNotMemberAnswer(meErr)) {
+      cancelRoleRetry();
+      roleRetryAttempts = 0;
+      if (useAuthStore.getState().user?.is_system_admin) {
+        set({ ...clearedRole });
+        return;
+      }
+      set({ ...clearedRole, teams: [], currentTeam: null });
+      await get().fetchOrgs().catch(() => {});
+      // Normally the org is gone from the list now and another is selected.
+      // If it is still there (the list could not be loaded, or membership
+      // came back meanwhile), settle on a state that grants nothing rather
+      // than waiting forever; the next selection or reload resolves again.
+      if (get().currentOrg?.id === orgId) set({ roleLoaded: true });
       return;
     }
 

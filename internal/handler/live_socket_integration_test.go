@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +75,14 @@ func (a liveRoleSource) ListRoles(ctx context.Context, scope string) ([]rbac.Rol
 // whether access changes are announced to open sockets.
 func newLiveStack(t *testing.T, interval time.Duration, push bool) *liveStack {
 	t.Helper()
+	return newLiveStackWith(t, interval, push, nil)
+}
+
+// newLiveStackWith is newLiveStack with the team repository the inbox
+// permission checker reads through replaced by wrapTeam's result (nil keeps
+// the real one), so a case can make those lookups fail.
+func newLiveStackWith(t *testing.T, interval time.Duration, push bool, wrapTeam func(*postgres.TeamRepo) rbac.TeamMembershipRepo) *liveStack {
+	t.Helper()
 	pool := handlerTestPool(t)
 	ctx := context.Background()
 
@@ -118,7 +128,11 @@ func newLiveStack(t *testing.T, interval time.Duration, push bool) *liveStack {
 	prev := rbac.DefaultCache()
 	rbac.SetDefaultCache(permCache)
 	t.Cleanup(func() { rbac.SetDefaultCache(prev) })
-	inboxSvc.SetTeamPermissionChecker(rbac.NewChecker(orgRepo, teamRepo, permCache))
+	var checkerTeams rbac.TeamMembershipRepo = teamRepo
+	if wrapTeam != nil {
+		checkerTeams = wrapTeam(teamRepo)
+	}
+	inboxSvc.SetTeamPermissionChecker(rbac.NewChecker(orgRepo, checkerTeams, permCache))
 
 	if push {
 		revCache.SetAccessNotifier(publisher)
@@ -543,6 +557,65 @@ func TestIntegration_LiveSockets_PeriodicSafetyNet(t *testing.T) {
 	time.Sleep(600 * time.Millisecond) // several checks pass
 	s.exec(`UPDATE sessions SET revoked = TRUE WHERE id = $1`, in.sessionID)
 	wantClose(t, ws, closeAuthRevoked)
+}
+
+// flakyTeamRepo makes the permission checker's team lookup fail while fail
+// is set, as a database timeout, a dropped connection or an exhausted pool
+// would.
+type flakyTeamRepo struct {
+	*postgres.TeamRepo
+	fail             atomic.Bool
+	failed, answered atomic.Int32
+}
+
+func (f *flakyTeamRepo) GetTeamOrgID(ctx context.Context, teamID uuid.UUID) (uuid.UUID, error) {
+	if f.fail.Load() {
+		f.failed.Add(1)
+		return uuid.Nil, fmt.Errorf("get team org: %w", context.DeadlineExceeded)
+	}
+	f.answered.Add(1)
+	return f.TeamRepo.GetTeamOrgID(ctx, teamID)
+}
+
+// A permission check on an inbox stream that cannot be completed is not a
+// denial. The socket stays open through a short outage, and only an outage
+// longer than liveSocketUnverifiedLimit intervals closes it, with 1013 (try
+// again later), which clients retry; never with the final 4403/4404.
+func TestIntegration_LiveSockets_InboxCheckFailures(t *testing.T) {
+	const interval = 300 * time.Millisecond
+	var flaky *flakyTeamRepo
+	s := newLiveStackWith(t, interval, false, func(r *postgres.TeamRepo) rbac.TeamMembershipRepo {
+		flaky = &flakyTeamRepo{TeamRepo: r}
+		return flaky
+	})
+
+	t.Run("transient failure, then recovery", func(t *testing.T) {
+		w := s.inboxWorld("member")
+		ws := s.open("/ws/inboxes/"+w.inbox.String(), s.signIn(w.email, "x").access)
+		flaky.fail.Store(true)
+		defer flaky.fail.Store(false)
+		failedBefore := flaky.failed.Load()
+		// Two re-checks fail: within the limit.
+		waitFor(t, func() bool { return flaky.failed.Load() >= failedBefore+2 })
+		flaky.fail.Store(false)
+		answeredBefore := flaky.answered.Load()
+		stillOpen(t, ws, 3*interval+interval/2)
+		if flaky.answered.Load() == answeredBefore {
+			t.Fatal("no re-check completed after the recovery")
+		}
+	})
+
+	t.Run("failure that lasts", func(t *testing.T) {
+		w := s.inboxWorld("member")
+		start := time.Now()
+		ws := s.open("/ws/inboxes/"+w.inbox.String(), s.signIn(w.email, "x").access)
+		flaky.fail.Store(true)
+		defer flaky.fail.Store(false)
+		wantClose(t, ws, websocket.CloseTryAgainLater)
+		if elapsed := time.Since(start); elapsed < 2*interval {
+			t.Fatalf("closed after %v, before the unverified limit", elapsed)
+		}
+	})
 }
 
 // seedLiveTeamRole creates a team role holding exactly perms.

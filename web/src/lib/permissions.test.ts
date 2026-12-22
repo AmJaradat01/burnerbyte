@@ -3,6 +3,8 @@ import {
   canAnyTeam,
   canOrg,
   canTeam,
+  dashboardRedirect,
+  orgFallbackHref,
   pickTeam,
   resolveTeamPermissions,
   teamsWith,
@@ -127,5 +129,37 @@ describe("visibleManageHrefs", () => {
 
   it("shows nothing to a user with no org", () => {
     expect(visibleManageHrefs(ctx({ orgPermissions: [], teamPermissions: {} }), false)).toEqual([]);
+  });
+});
+
+describe("members whose role lacks org.view", () => {
+  // A custom org role may leave org.view out; the member still has teams.
+  const noView = () => ctx({ orgPermissions: ["org.members.view"] });
+
+  it("keeps the teams page in the navigation, and nothing org-level they cannot use", () => {
+    expect(visibleManageHrefs(noView(), true)).toEqual(["/teams", "/webhooks", "/api-keys"]);
+    // Without any team either, there is nothing to manage.
+    expect(visibleManageHrefs(ctx({ orgPermissions: [], teamPermissions: {} }), true)).toEqual([]);
+  });
+
+  it("sends them from the org landing page to their teams", () => {
+    expect(dashboardRedirect(noView())).toBe("/teams");
+    expect(orgFallbackHref(noView())).toBe("/teams");
+  });
+
+  it("sends a member without org.view and without teams to the inbox home", () => {
+    const c = ctx({ orgPermissions: [], teamPermissions: {} });
+    expect(dashboardRedirect(c)).toBe("/");
+    expect(orgFallbackHref(c)).toBe("/");
+  });
+
+  it("sends other members without analytics to the inbox home, as before", () => {
+    expect(dashboardRedirect(ctx({ orgPermissions: ["org.view"] }))).toBe("/");
+    expect(orgFallbackHref(ctx({ orgPermissions: ["org.view"] }))).toBe("/");
+  });
+
+  it("lets roles with org.analytics.view and system admins stay on the dashboard", () => {
+    expect(dashboardRedirect(ctx({ orgPermissions: ["org.view", "org.analytics.view"] }))).toBeNull();
+    expect(dashboardRedirect(ctx({ isSystemAdmin: true, orgPermissions: [] }))).toBeNull();
   });
 });

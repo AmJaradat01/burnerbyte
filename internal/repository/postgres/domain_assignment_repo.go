@@ -94,7 +94,10 @@ type UserAssignment struct {
 // user's role in each team allows it is for the caller to check. There is
 // one row per assignment, so a domain assigned to two of the user's teams
 // appears twice, once per team. A non-nil onlyTeam restricts the result to
-// that team (an API key's).
+// that team (an API key's). Entries are grouped by team, the team the user
+// joined first leading (for most people their own team, not whichever team
+// sorts first by name), then by domain name; the web app's inbox picker
+// defaults to the first entry.
 func (r *DomainAssignmentRepo) ListByUser(ctx context.Context, userID uuid.UUID, onlyTeam *uuid.UUID) ([]UserAssignment, error) {
 	rows, err := r.db.Query(ctx,
 		`SELECT da.id, da.team_id, da.domain_id, da.access_level, da.settings, da.assigned_by,
@@ -106,7 +109,7 @@ func (r *DomainAssignmentRepo) ListByUser(ctx context.Context, userID uuid.UUID,
 		 WHERE da.access_level IN ('full','create_inbox')
 		   AND d.mx_verified = TRUE
 		   AND ($2::uuid IS NULL OR da.team_id = $2)
-		 ORDER BY d.domain_name, t.name, da.created_at`, userID, onlyTeam)
+		 ORDER BY tm.created_at, t.name, d.domain_name, da.created_at`, userID, onlyTeam)
 	if err != nil {
 		return nil, err
 	}

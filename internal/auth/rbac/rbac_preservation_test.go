@@ -2,7 +2,6 @@ package rbac
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 // Feature: rbac-permission-overhaul, Property 2: Preservation — System Admin Bypass and Membership Checks
@@ -38,8 +38,8 @@ func TestPreservation_SystemAdminBypass_OrgPermission(t *testing.T) {
 		permKey := genPermissionKey(t, "permissionKey")
 
 		// Even with a repo that always errors and no cache, system admin should bypass.
-		orgRepo := &mockOrgMembershipRepo{err: errors.New("not found")}
-		teamRepo := &mockTeamMembershipRepo{err: errors.New("not found")}
+		orgRepo := &mockOrgMembershipRepo{err: postgres.ErrNotFound}
+		teamRepo := &mockTeamMembershipRepo{err: postgres.ErrNotFound}
 		checker := NewChecker(orgRepo, teamRepo, nil)
 
 		uc := &auth.UserContext{
@@ -61,8 +61,8 @@ func TestPreservation_SystemAdminBypass_TeamPermission(t *testing.T) {
 		teamID := uuid.New()
 		permKey := genPermissionKey(t, "permissionKey")
 
-		orgRepo := &mockOrgMembershipRepo{err: errors.New("not found")}
-		teamRepo := &mockTeamMembershipRepo{err: errors.New("not found")}
+		orgRepo := &mockOrgMembershipRepo{err: postgres.ErrNotFound}
+		teamRepo := &mockTeamMembershipRepo{err: postgres.ErrNotFound}
 		checker := NewChecker(orgRepo, teamRepo, nil)
 
 		uc := &auth.UserContext{
@@ -131,7 +131,7 @@ func TestPreservation_NonMemberDenial_OrgPermission(t *testing.T) {
 		permKey := genPermissionKey(t, "permissionKey")
 
 		// Org repo returns error (user not a member)
-		orgRepo := &mockOrgMembershipRepo{err: errors.New("not found")}
+		orgRepo := &mockOrgMembershipRepo{err: postgres.ErrNotFound}
 		teamRepo := &mockTeamMembershipRepo{}
 		checker := NewChecker(orgRepo, teamRepo, nil)
 
@@ -156,8 +156,8 @@ func TestPreservation_NonMemberDenial_TeamPermission(t *testing.T) {
 		// Both org and team repos return errors (user not a member of either);
 		// the team belongs to orgID so the team->org binding passes and we reach
 		// the membership denial this test targets.
-		orgRepo := &mockOrgMembershipRepo{err: errors.New("not found")}
-		teamRepo := &mockTeamMembershipRepo{err: errors.New("not found"), teamOrgID: orgID}
+		orgRepo := &mockOrgMembershipRepo{err: postgres.ErrNotFound}
+		teamRepo := &mockTeamMembershipRepo{err: postgres.ErrNotFound, teamOrgID: orgID}
 		checker := NewChecker(orgRepo, teamRepo, nil)
 
 		uc := &auth.UserContext{
@@ -208,7 +208,7 @@ func TestPreservation_OrgFallbackForTeams(t *testing.T) {
 			membership: &domain.OrgMembership{UserID: userID, OrgID: orgID, Role: userOrgRole},
 		}
 		// Team repo: user is NOT a team member, but the team belongs to this org
-		teamRepo := &mockTeamMembershipRepo{err: errors.New("not found"), teamOrgID: orgID}
+		teamRepo := &mockTeamMembershipRepo{err: postgres.ErrNotFound, teamOrgID: orgID}
 		checker := NewChecker(orgRepo, teamRepo, cache)
 		r := makeRequest(&auth.UserContext{UserID: userID})
 

@@ -926,7 +926,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 		return nil, fmt.Errorf("account uses SSO — no password to change")
 	}
 
-	if err := s.verifyCurrentPassword(ctx, user, input.CurrentPassword, ip); err != nil {
+	if err := s.verifyCurrentPassword(ctx, user, currentSessionID, input.CurrentPassword, ip); err != nil {
 		if errors.Is(err, ErrIncorrectPassword) {
 			return nil, ErrCurrentPasswordIncorrect
 		}
@@ -1017,7 +1017,15 @@ func (s *AuthService) sendLockoutEmail(to string) {
 // While locked it returns *LockedError without checking the password, so a
 // guess made during the lock reveals nothing. Otherwise a wrong password
 // returns ErrIncorrectPassword.
-func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.User, password, ip string) error {
+//
+// Wrong passwords are also counted per session (sessionID, the access
+// token's sid). After security.reauth_max_failures of them in a row within
+// the lockout window the session is revoked through the usual path, which
+// rejects its access tokens and closes its live sockets, and
+// ErrReauthSessionRevoked is returned. A correct password resets the count.
+// The lockout throttles guessing per IP; this ends the session a stolen
+// access token is using, from any IP. Tokens without a sid are not counted.
+func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.User, sessionID uuid.UUID, password, ip string) error {
 	ip = stripPort(ip)
 	locked, retryAfter, err := s.lockout.Check(ctx, user.Email, ip)
 	if err != nil {
@@ -1034,12 +1042,54 @@ func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.Us
 		if res.AccountLocked {
 			s.sendLockoutEmail(user.Email)
 		}
+		if s.reauthFailuresExhausted(ctx, user.ID, sessionID) {
+			return ErrReauthSessionRevoked
+		}
 		return ErrIncorrectPassword
 	}
 	if err := s.lockout.RecordSuccess(ctx, user.Email, ip); err != nil {
 		slog.Warn("lockout success record failed", "error", err)
 	}
+	if sessionID != uuid.Nil && s.reauthMaxFailures() > 0 {
+		if err := s.lockout.ResetReauthFailures(ctx, sessionID.String()); err != nil {
+			slog.Warn("re-verification failure reset failed", "error", err)
+		}
+	}
 	return nil
+}
+
+func (s *AuthService) reauthMaxFailures() int {
+	if s.cfg == nil {
+		return 0
+	}
+	return s.cfg.Security.ReauthMaxFailures
+}
+
+// reauthFailuresExhausted counts a failed re-verification on sessionID and,
+// once security.reauth_max_failures is reached, revokes the session and
+// reports true. A count or revocation that fails is logged and reported as
+// false: the lockout still throttles the caller.
+func (s *AuthService) reauthFailuresExhausted(ctx context.Context, userID, sessionID uuid.UUID) bool {
+	limit := s.reauthMaxFailures()
+	if limit <= 0 || sessionID == uuid.Nil {
+		return false
+	}
+	n, err := s.lockout.RecordReauthFailure(ctx, sessionID.String())
+	if err != nil {
+		slog.Error("re-verification failure count failed", "error", err)
+		return false
+	}
+	if n < int64(limit) {
+		return false
+	}
+	if err := s.revokeSessionFamily(ctx, userID, sessionID); err != nil {
+		slog.Error("failed to revoke session after failed re-verifications", "user_id", userID, "error", err)
+		return false
+	}
+	if err := s.lockout.ResetReauthFailures(ctx, sessionID.String()); err != nil {
+		slog.Warn("re-verification failure reset failed", "error", err)
+	}
+	return true
 }
 
 // IsPasswordChangeBlocked returns true when the user belongs to an org that enforces SSO.
@@ -1057,6 +1107,9 @@ func (s *AuthService) IsPasswordChangeBlocked(ctx context.Context, userID uuid.U
 var (
 	ErrPasswordRequired  = errors.New("password is required")
 	ErrIncorrectPassword = errors.New("incorrect password")
+	// ErrReauthSessionRevoked: too many wrong passwords in a row on this
+	// session (security.reauth_max_failures); the session was signed out.
+	ErrReauthSessionRevoked = errors.New("too many incorrect passwords: this session has been signed out")
 	// ErrCurrentPasswordIncorrect is ChangePassword's answer to a wrong
 	// current password.
 	ErrCurrentPasswordIncorrect = errors.New("current password is incorrect")
@@ -1095,7 +1148,7 @@ func (s *AuthService) confirmIdentity(ctx context.Context, user *domain.User, se
 		if password == "" {
 			return ErrPasswordRequired
 		}
-		return s.verifyCurrentPassword(ctx, user, password, ip)
+		return s.verifyCurrentPassword(ctx, user, sessionID, password, ip)
 	}
 	if !s.recentlyAuthenticated(ctx, user.ID, sessionID) {
 		return ErrReauthRequired

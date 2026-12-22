@@ -1,5 +1,6 @@
 "use client";
 
+import { NoAccessState } from "@/components/no-access-state";
 import { useState, useCallback } from "react";
 import { api } from "@/lib/api";
 import { NoOrgState } from "@/components/no-org-state";
@@ -219,7 +220,7 @@ export default function AuditPage() {
 
   // Until the role is loaded an empty permission list means "unknown".
   if (!isSystemAdmin && !roleLoaded) return null;
-  if (!canViewOrgAudit) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (!canViewOrgAudit) return <NoAccessState what="the audit log" />;
 
   const uniqueActors = new Set(data?.data?.map((e) => e.actor_email)).size;
   const uniqueActions = new Set(data?.data?.map((e) => e.action)).size;
@@ -327,7 +328,7 @@ export default function AuditPage() {
             <Input
               value={resourceName}
               onChange={(e) => { setResourceName(e.target.value); setPage(1); }}
-              placeholder="e.g. 952yyl0m@gurl.ink"
+              placeholder="e.g. name@example.com"
               className="w-52 h-8"
               aria-label="Search by inbox address or resource name"
             />
@@ -427,9 +428,11 @@ function AuditRow({ entry: e, isFirst, isLast }: { entry: AuditEntry; isFirst: b
         {isLast && <div className="flex-1" />}
       </div>
 
-      <div className="flex-1 mb-3">
+      <div className="flex-1 min-w-0 mb-2">
+        {/* py-0/gap-0: the card's own padding comes from CardContent alone,
+            so a collapsed entry is a single compact row. */}
         <Card
-          className="cursor-pointer transition-colors duration-150"
+          className="cursor-pointer gap-0 py-0 transition-colors duration-150"
           onClick={() => setExpanded(!expanded)}
           role="button"
           tabIndex={0}
@@ -628,8 +631,8 @@ function AuditSkeleton() {
             {i < 7 && <div className="w-px flex-1 bg-border" />}
             {i === 7 && <div className="flex-1" />}
           </div>
-          <div className="flex-1 mb-3">
-            <Card>
+          <div className="flex-1 mb-2">
+            <Card className="gap-0 py-0">
               <CardContent className="py-3 px-4">
                 <div className="flex items-center gap-3">
                   <Skeleton className="h-9 w-9 rounded-lg" />
