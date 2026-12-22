@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -26,7 +25,7 @@ type memberRoles map[uuid.UUID]string
 func (m memberRoles) GetMembership(_ context.Context, userID, orgID uuid.UUID) (*domain.OrgMembership, error) {
 	role, ok := m[userID]
 	if !ok {
-		return nil, errors.New("not a member")
+		return nil, postgres.ErrNotFound
 	}
 	return &domain.OrgMembership{UserID: userID, OrgID: orgID, Role: role}, nil
 }

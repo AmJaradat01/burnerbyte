@@ -76,6 +76,12 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	if !uc.IsSystemAdmin {
 		if _, err := RBAC.GetOrgRole(r.Context(), uc.UserID, orgID); err != nil {
+			// Only a missing membership is a denial; a lookup that failed
+			// says nothing about access.
+			if !errors.Is(err, postgres.ErrNotFound) {
+				writeInternalError(w, err)
+				return
+			}
 			writeError(w, http.StatusForbidden, rbac.ErrNotOrgMember.Error())
 			return
 		}
