@@ -417,8 +417,10 @@ type MetricsConfig struct {
 }
 
 type WorkersConfig struct {
-	DNSRecheckInterval   time.Duration `mapstructure:"dns_recheck_interval"`
-	CleanupInterval      time.Duration `mapstructure:"cleanup_interval"`
+	DNSRecheckInterval time.Duration `mapstructure:"dns_recheck_interval"`
+	CleanupInterval    time.Duration `mapstructure:"cleanup_interval"`
+	// WebhookRetryInterval schedules the webhook maintenance job (secret
+	// encryption and rotation clean-up); the name predates it.
 	WebhookRetryInterval time.Duration `mapstructure:"webhook_retry_interval"`
 	ReconcilerInterval   time.Duration `mapstructure:"reconciler_interval"`
 	AnalyticsInterval    time.Duration `mapstructure:"analytics_interval"`

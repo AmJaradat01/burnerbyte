@@ -14,6 +14,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
 	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/config"
+	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -89,8 +90,22 @@ func main() {
 	orgRepo := postgres.NewOrgRepo(pool)
 	inboxRepoRedis := redisrepo.NewInboxRepo(rdb)
 
-	// Load runtime configs from DB (overrides config.yaml/env for storage)
+	// Encryption at rest: the same key as the api, so webhook signing secrets
+	// and the encrypted storage settings the api wrote can be read here.
 	sysConfigRepo := postgres.NewSystemConfigRepo(pool)
+	enc, err := appcrypto.NewEncryptor(cfg.Encryption.Key)
+	if err != nil {
+		slog.Error("invalid encryption key", "error", err)
+		os.Exit(1)
+	}
+	if enc != nil {
+		sysConfigRepo.WithEncryptor(enc)
+		webhookRepo.WithEncryptor(enc)
+	} else {
+		slog.Warn("encryption key not set: webhook signing secrets and sensitive configuration are read and written UNENCRYPTED; set encryption.key to the api's key")
+	}
+
+	// Load runtime configs from DB (overrides config.yaml/env for storage)
 	cfg.LoadFromDB(ctx, sysConfigRepo)
 
 	// Object storage with a hot-swappable backend (Manager). The admin storage

@@ -160,19 +160,53 @@ export interface Attachment {
 export interface Webhook {
   id: string;
   team_id: string;
+  created_by?: string;
   url: string;
   events: string[];
   active: boolean;
+  /**
+   * Lifetime number of deliveries that failed after every retry. Never
+   * reset, so it is not a health signal: use consecutive_failures.
+   */
   failure_count: number;
   /** Deliveries that exhausted their retries since the last success. */
-  consecutive_failures?: number;
+  consecutive_failures: number;
+  /** Consecutive failures that auto-disable the webhook; 0 means never. */
+  disable_after: number;
   /** Set when the dispatcher disabled the webhook automatically. */
   disabled_reason?: string;
   disabled_at?: string;
   last_status?: number;
   last_attempt_at?: string;
+  /** When the signing secret was last rotated. */
+  secret_rotated_at?: string;
+  /** While set, deliveries are also signed with the previous secret. */
+  previous_secret_expires_at?: string;
+  /** The stored secret cannot be decrypted; deliveries are skipped. */
+  secret_unavailable?: boolean;
+  /** Only in the responses of create and rotate-secret. */
+  secret?: string;
   created_at: string;
   updated_at?: string;
+}
+
+/** POST /orgs/{orgId}/teams/{teamId}/webhooks */
+export interface CreateWebhookInput {
+  url: string;
+  events: string[];
+}
+
+/** PATCH /orgs/{orgId}/teams/{teamId}/webhooks/{webhookId} */
+export interface UpdateWebhookInput {
+  url?: string;
+  events?: string[];
+  active?: boolean;
+}
+
+/** POST /orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret */
+export interface RotateWebhookSecretInput {
+  /** Go duration, e.g. "24h"; omitted for no overlap. */
+  overlap?: string;
 }
 
 export interface APIKey {

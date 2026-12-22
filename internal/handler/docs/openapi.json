@@ -205,6 +205,7 @@
       },
       "Webhook": {
         "type": "object",
+        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret.",
         "properties": {
           "id": {
             "type": "string",
@@ -214,23 +215,91 @@
             "type": "string",
             "format": "uuid"
           },
+          "created_by": {
+            "type": "string",
+            "format": "uuid"
+          },
           "url": {
             "type": "string"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Signing secret (64 hex chars). Returned once, by create and rotate-secret; stored encrypted when encryption.key is set."
           },
           "events": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
             }
           },
-          "is_active": {
+          "active": {
             "type": "boolean"
+          },
+          "last_status": {
+            "type": "integer"
+          },
+          "last_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "failure_count": {
+            "type": "integer",
+            "description": "Lifetime number of deliveries that failed after every retry. Never reset; not a health signal."
+          },
+          "consecutive_failures": {
+            "type": "integer",
+            "description": "Deliveries that failed after every retry since the last success. Reaching disable_after deactivates the webhook."
+          },
+          "disable_after": {
+            "type": "integer",
+            "description": "Consecutive-failure threshold that deactivates the webhook (defaults.webhook_disable_after); 0 means never."
+          },
+          "disabled_reason": {
+            "type": "string"
+          },
+          "disabled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "secret_rotated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_secret_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "While set, deliveries are also signed with the secret replaced by the last rotation (a second v1= entry in X-BurnerByte-Signature-V1)."
+          },
+          "secret_unavailable": {
+            "type": "boolean",
+            "description": "The stored secret cannot be decrypted (encryption key missing or changed); deliveries are skipped until the key is restored or the secret is rotated."
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
-        }
+        },
+        "required": [
+          "id",
+          "team_id",
+          "url",
+          "events",
+          "active",
+          "failure_count",
+          "consecutive_failures",
+          "disable_after",
+          "created_at",
+          "updated_at"
+        ]
       },
       "APIKey": {
         "type": "object",
@@ -492,6 +561,66 @@
           "created_at",
           "permissions"
         ]
+      },
+      "CreateWebhookInput": {
+        "type": "object",
+        "required": [
+          "url",
+          "events"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "https URL; private and internal addresses are refused"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateWebhookInput": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "email.received",
+                "inbox.created",
+                "inbox.expired"
+              ]
+            }
+          },
+          "active": {
+            "type": "boolean",
+            "description": "true re-activates the webhook and clears consecutive_failures and disabled_reason"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RotateWebhookSecretInput": {
+        "type": "object",
+        "properties": {
+          "overlap": {
+            "type": "string",
+            "description": "How long the old secret keeps signing deliveries next to the new one, as a Go duration (1m to 168h). Empty or \"0\" retires it at once.",
+            "example": "24h"
+          }
+        },
+        "additionalProperties": false
       }
     },
     "parameters": {
@@ -4789,7 +4918,24 @@
         ],
         "responses": {
           "201": {
-            "description": "Webhook created"
+            "description": "Webhook created; the response carries the signing secret, shown this once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookInput"
+              }
+            }
           }
         }
       },
@@ -4814,7 +4960,29 @@
         ],
         "responses": {
           "200": {
-            "description": "Webhook list"
+            "description": "Webhook list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Webhook"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -4838,7 +5006,24 @@
         ],
         "responses": {
           "200": {
-            "description": "Webhook updated"
+            "description": "Webhook updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookInput"
+              }
+            }
           }
         }
       },
@@ -4861,6 +5046,57 @@
         "responses": {
           "200": {
             "description": "Webhook deleted"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Rotate the signing secret",
+        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "$ref": "#/components/parameters/teamId"
+          },
+          {
+            "$ref": "#/components/parameters/webhookId"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateWebhookSecretInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The webhook with its new secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid overlap, or an overlap requested while the current secret cannot be decrypted"
+          },
+          "403": {
+            "description": "Missing team.webhooks.manage"
+          },
+          "404": {
+            "description": "Webhook not found in this team"
           }
         }
       }
