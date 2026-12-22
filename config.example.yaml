@@ -212,6 +212,26 @@ defaults:
   timezone: UTC
   date_format: YYYY-MM-DD
   time_format: 24h
+  # Local parts no inbox may use, on any domain, whether typed as an alias or
+  # generated at random (case-insensitive). Whoever reads these mailboxes can
+  # get TLS certificates issued for the domain (admin, administrator,
+  # webmaster, hostmaster, postmaster) or receives its abuse and security
+  # reports. There is no per-request override, for system admins either: to
+  # hand out one of these addresses, remove it here. [] reserves nothing.
+  reserved_inbox_aliases:
+    - abuse
+    - admin
+    - administrator
+    - hostmaster
+    - mailer-daemon
+    - no-reply
+    - noc
+    - noreply
+    - postmaster
+    - root
+    - security
+    - ssl-admin
+    - webmaster
 
 email_verification:
   enabled: true

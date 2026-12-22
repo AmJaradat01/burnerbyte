@@ -258,9 +258,19 @@ func (r *InboxRepo) listByTeam(ctx context.Context, teamID, userID uuid.UUID, st
 	return inboxes, total, nil
 }
 
+// ExtendTTL moves a live inbox's expiry to newExpiry. Only an active,
+// unexpired inbox is changed: an inbox the cleanup worker or a deactivation
+// got to first is ErrNotFound, so it is never revived.
 func (r *InboxRepo) ExtendTTL(ctx context.Context, id uuid.UUID, newExpiry time.Time) error {
-	_, err := r.db.Exec(ctx, `UPDATE inboxes SET expires_at = $1 WHERE id = $2`, newExpiry, id)
-	return err
+	tag, err := r.db.Exec(ctx,
+		`UPDATE inboxes SET expires_at = $1 WHERE id = $2 AND is_active = TRUE AND expires_at > NOW()`, newExpiry, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ExtendEmailsTTL moves the expiry of an inbox's stored emails out to

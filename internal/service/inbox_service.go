@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,6 +70,63 @@ func NewInboxService(
 
 var aliasRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$`)
 
+// randomLocalPartAttempts bounds how many random local parts are drawn before
+// giving up because every one was reserved. With 36^8 possible values and a
+// handful of reserved words a second draw is already vanishingly rare.
+const randomLocalPartAttempts = 8
+
+// generateLocalPart draws a random local part. A variable so tests can make
+// it collide with a reserved one.
+var generateLocalPart = func() (string, error) { return randaddr.Generate(8) }
+
+// isReservedAlias reports whether local is one of the reserved local parts.
+// Addresses are case-insensitive (smtpd lowercases every recipient) and the
+// product does not fold plus-addressing or dots, so an exact case-insensitive
+// match covers every spelling that reaches the same mailbox.
+func isReservedAlias(local string, reserved []string) bool {
+	local = strings.ToLower(strings.TrimSpace(local))
+	for _, r := range reserved {
+		if r = strings.ToLower(strings.TrimSpace(r)); r != "" && r == local {
+			return true
+		}
+	}
+	return false
+}
+
+// errReservedAlias names the refused alias and why. It is a 400.
+func errReservedAlias(alias string) error {
+	return fmt.Errorf("alias %q is reserved: administrative addresses such as postmaster, hostmaster, webmaster, admin and abuse cannot be used for inboxes", alias)
+}
+
+// inboxLocalPart returns the local part for a new inbox: the requested alias,
+// normalised to lower case and validated, or a random one. Neither may be a
+// reserved local part (defaults.reserved_inbox_aliases). There is no
+// override, for system admins either: whoever reads admin@ or postmaster@ of
+// a domain can get certificates issued for it, so handing those out is an
+// operator decision made in the configuration.
+func inboxLocalPart(customAlias *string, reserved []string) (string, error) {
+	if customAlias != nil && strings.TrimSpace(*customAlias) != "" {
+		alias := strings.ToLower(strings.TrimSpace(*customAlias))
+		if !aliasRe.MatchString(alias) {
+			return "", fmt.Errorf("invalid alias: must be 2-64 alphanumeric lowercase chars")
+		}
+		if isReservedAlias(alias, reserved) {
+			return "", errReservedAlias(alias)
+		}
+		return alias, nil
+	}
+	for range randomLocalPartAttempts {
+		address, err := generateLocalPart()
+		if err != nil {
+			return "", err
+		}
+		if !isReservedAlias(address, reserved) {
+			return address, nil
+		}
+	}
+	return "", errors.New("could not generate an inbox address: every generated address was reserved")
+}
+
 // demoUser reports whether userID is the configured public-demo user, and the
 // demo inbox cap. The demo user is shared by every anonymous visitor, so it is
 // exempt from the per-user cap and instead bounded by evicting its oldest
@@ -124,34 +182,19 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 	}
 	teamSettings := &team.Settings
 
-	// Generate or validate address
-	var address string
-	if input.CustomAlias != nil && *input.CustomAlias != "" {
-		if !aliasRe.MatchString(*input.CustomAlias) {
-			return nil, fmt.Errorf("invalid alias: must be 2-64 alphanumeric lowercase chars")
-		}
-		address = *input.CustomAlias
-	} else {
-		address, err = randaddr.Generate(8)
-		if err != nil {
-			return nil, err
-		}
+	// Generate or validate address. Both kinds are checked against the
+	// reserved local parts.
+	defaults := s.cfg.RuntimeDefaults()
+	address, err := inboxLocalPart(input.CustomAlias, defaults.ReservedInboxAliases)
+	if err != nil {
+		return nil, err
 	}
 	fullAddress := address + "@" + dom.DomainName
 
 	// Resolve TTL via settings cascade (including team-level override). The
 	// default can never exceed the effective max, whatever the settings say.
-	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.cfg.RuntimeDefaults())
-	defaultTTL := resolver.ResolveDefaultInboxTTLWithTeam(ctx, assignment.ID, teamSettings)
-	maxTTL := resolver.ResolveMaxInboxTTL(ctx, assignment.ID)
-	if teamSettings.MaxInboxTTL != nil {
-		if d, err := time.ParseDuration(*teamSettings.MaxInboxTTL); err == nil && d > 0 && (maxTTL <= 0 || d < maxTTL) {
-			maxTTL = d
-		}
-	}
-	if maxTTL > 0 && defaultTTL > maxTTL {
-		defaultTTL = maxTTL
-	}
+	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, defaults)
+	defaultTTL, maxTTL := resolver.ResolveInboxTTLs(ctx, assignment.ID, teamSettings)
 	ttl := defaultTTL
 	ttlStr := defaultTTL.String() // store the resolved duration for renewal
 	if input.TTL != nil {
@@ -346,6 +389,12 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 	if err != nil {
 		return nil, err
 	}
+	// An expired or deactivated inbox stays expired. Extending it would set a
+	// future expiry on a row smtpd refuses to deliver to, and the Redis key
+	// written below would make smtpd accept mail it then drops.
+	if !inbox.IsActive {
+		return nil, ErrInboxExpired
+	}
 
 	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.cfg.RuntimeDefaults())
 
@@ -364,18 +413,30 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 		return nil, fmt.Errorf("extension must be a positive duration")
 	}
 
+	// The cap is the one creation applies: the assignment cascade narrowed by
+	// the team's own max_inbox_ttl, counted from the inbox's creation.
+	team, err := s.teamRepo.GetByID(ctx, inbox.TeamID)
+	if err != nil {
+		return nil, err
+	}
 	newExpiry := time.Now().Add(ext)
-	maxTTL := resolver.ResolveMaxInboxTTL(ctx, inbox.DomainAssignmentID)
+	maxTTL := resolver.ResolveMaxInboxTTLWithTeam(ctx, inbox.DomainAssignmentID, &team.Settings)
 	maxExpiry := inbox.CreatedAt.Add(maxTTL)
-	if newExpiry.After(maxExpiry) {
+	if maxTTL > 0 && newExpiry.After(maxExpiry) {
 		return nil, fmt.Errorf("extension would exceed max TTL (%s)", maxTTL)
 	}
 
 	// The inbox and its stored emails move together, or the emails would
-	// still be purged at the old deadline.
+	// still be purged at the old deadline. The update only matches a live
+	// inbox, so one that expired or was deactivated since it was read above
+	// (by the cleanup worker, a member removal or a domain unassign) is
+	// refused instead of revived.
 	err = withTx(ctx, s.db, func(tx pgx.Tx) error {
 		inboxTx := s.inboxRepo.WithTx(tx)
 		if err := inboxTx.ExtendTTL(ctx, id, newExpiry); err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return ErrInboxExpired
+			}
 			return err
 		}
 		return inboxTx.ExtendEmailsTTL(ctx, id, newExpiry)
