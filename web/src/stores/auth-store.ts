@@ -41,6 +41,9 @@ interface AuthState {
    *  shows a notice instead of sending the user to /login. */
   reconnecting: boolean;
   sessionConflict: SessionConflictState | null;
+  /** Why the user was signed out, when the server did it for a reason worth
+   *  telling them (shown on the sign-in page until the next sign-in). */
+  signedOutNotice: string | null;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, displayName: string, inviteToken?: string) => Promise<RegisterResult>;
   /** Signs out and reloads at /login, or at `redirectTo` (an in-app path,
@@ -48,13 +51,20 @@ interface AuthState {
   logout: (opts?: { redirectTo?: string }) => Promise<void>;
   fetchMe: () => Promise<void>;
   clearSessionConflict: () => void;
+  clearSignedOutNotice: () => void;
 }
+
+/** Shown on the sign-in page after the server signed this session out for
+ *  repeated wrong passwords on a password change or deletion. */
+export const REAUTH_REVOKED_NOTICE =
+  "You were signed out because the password was entered incorrectly too many times while confirming a change to your account. Sign in again to continue.";
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   loading: true,
   reconnecting: false,
   sessionConflict: null,
+  signedOutNotice: null,
 
   login: async (email, password) => {
     try {
@@ -63,7 +73,7 @@ export const useAuthStore = create<AuthState>((set) => ({
       const res = await api.post<{ user: User; tokens: TokenPair }>("/auth/login", { email, password, use_cookie: true });
       setAccessToken(res.tokens.access_token);
       setSessionHint(true);
-      set({ user: res.user, loading: false, reconnecting: false });
+      set({ user: res.user, loading: false, reconnecting: false, signedOutNotice: null });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         const conflict = err.data as SessionConflictResponse;
@@ -168,6 +178,10 @@ export const useAuthStore = create<AuthState>((set) => ({
   clearSessionConflict: () => {
     set({ sessionConflict: null });
   },
+
+  clearSignedOutNotice: () => {
+    set({ signedOutNotice: null });
+  },
 }));
 
 /* Reconnect backoff for fetchMe: 1s, 2s, 4s … capped at 30s, with jitter so
@@ -216,8 +230,16 @@ export async function resendVerification(email: string): Promise<string> {
 // it, drop the user. The app shell's route guard notices and sends the
 // visitor to /login (with ?redirect= back to where they were) via the router.
 if (typeof window !== "undefined") {
-  onSessionExpired(() => {
+  onSessionExpired((reason) => {
     cancelReconnect();
+    if (reason === "reauth_revoked") {
+      // The server ended this session for repeated wrong passwords. Drop
+      // the user even mid-request, and leave a notice for the sign-in page
+      // the route guard sends them to.
+      useAuthStore.setState({ user: null, loading: false, reconnecting: false, signedOutNotice: REAUTH_REVOKED_NOTICE });
+      void clearClientCaches();
+      return;
+    }
     if (useAuthStore.getState().user || useAuthStore.getState().reconnecting) {
       useAuthStore.setState({ user: null, loading: false, reconnecting: false });
     }

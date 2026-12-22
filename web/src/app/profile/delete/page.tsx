@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, isSessionRevokedReauth } from "@/lib/api";
 import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { SSOReauthButtons } from "@/components/sso-reauth";
 import { deletionBlockers, describeDeletionBlockers, formatRetryAfter, lockedRetryAfter } from "@/lib/account-deletion";
@@ -64,6 +64,10 @@ export default function DeleteAccountPage() {
       toast.success("Account deleted");
       logout();
     } catch (err: unknown) {
+      if (isSessionRevokedReauth(err)) {
+        // Signed out for repeated wrong passwords: the sign-in page explains.
+        return;
+      }
       if (isReauthRequired(err)) {
         setNeedsReauth(true);
         setReauthenticated(false);

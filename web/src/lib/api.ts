@@ -73,7 +73,28 @@ export function isCredentialEndpoint(path: string): boolean {
   return CREDENTIAL_ENDPOINTS.some((e) => p === e || p.startsWith(`${e}/`));
 }
 
-type SessionExpiredListener = () => void;
+/**
+ * Why the session ended:
+ * - "expired": a request found it dead and the refresh cookie could not
+ *   revive it.
+ * - "reauth_revoked": the server signed it out after too many wrong
+ *   passwords in a row while confirming a sensitive action (401, code
+ *   session_revoked_reauth). Refreshing is pointless: the sign-in is gone.
+ */
+export type SessionEndReason = "expired" | "reauth_revoked";
+
+/** Code of the 401 that ends a session after repeated wrong passwords on a
+ *  password change, account deletion or organization deletion. */
+export const SESSION_REVOKED_REAUTH = "session_revoked_reauth";
+
+/** Whether err is the server signing this session out after repeated wrong
+ *  passwords (401, code session_revoked_reauth). The session is already
+ *  cleared and the auth store notified; callers just stop. */
+export function isSessionRevokedReauth(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 401 && (err.data as { code?: string } | undefined)?.code === SESSION_REVOKED_REAUTH;
+}
+
+type SessionExpiredListener = (reason: SessionEndReason) => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
 
 /**
@@ -88,10 +109,10 @@ export function onSessionExpired(listener: SessionExpiredListener): () => void {
   };
 }
 
-function notifySessionExpired() {
+function notifySessionExpired(reason: SessionEndReason = "expired") {
   for (const l of sessionExpiredListeners) {
     try {
-      l();
+      l(reason);
     } catch (err) {
       console.error("session-expired listener failed", err);
     }
@@ -166,7 +187,18 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   // Credential endpoints are excluded: a 401 from /auth/login means "wrong
   // password", not "your session expired", and must reach the form with the
   // server's own message instead of wiping the session and redirecting.
-  if (res.status === 401 && !_retry && !isCredentialEndpoint(path)) {
+  if (res.status === 401 && !isCredentialEndpoint(path)) {
+    const body = await res.json().catch(() => null);
+    // Signed out by the server for repeated wrong passwords: the sign-in is
+    // revoked, so a refresh cannot help. End the session at once and say why.
+    if (body?.code === SESSION_REVOKED_REAUTH) {
+      if (typeof window !== "undefined") {
+        clearSessionState();
+        notifySessionExpired("reauth_revoked");
+      }
+      throw new ApiError(body.error || "signed out", 401, body);
+    }
+    if (_retry) throw new ApiError(body?.error || res.statusText, 401, body ?? undefined);
     const outcome = await tryRefresh();
     if (outcome === "refreshed") return request<T>(path, { ...opts, _retry: true });
     if (outcome === "unavailable") {
@@ -183,7 +215,6 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
       // ?redirect=). Public pages simply stay where they are.
       notifySessionExpired();
     }
-    const body = await res.json().catch(() => null);
     throw new ApiError("session expired", 401, body ?? undefined);
   }
 
