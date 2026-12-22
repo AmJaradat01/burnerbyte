@@ -378,7 +378,7 @@ func (f *fakeExpiredDeleter) DeleteExpiredBatch(_ context.Context, limit int) ([
 func expiredInboxes(n int) []domain.Inbox {
 	out := make([]domain.Inbox, n)
 	for i := range out {
-		out[i] = domain.Inbox{ID: uuid.New(), TeamID: uuid.New(), OrgID: uuid.New(), FullAddress: fmt.Sprintf("x%d@example.com", i), ExpiresAt: time.Now()}
+		out[i] = domain.Inbox{ID: uuid.New(), CreatedBy: uuid.New(), TeamID: uuid.New(), OrgID: uuid.New(), FullAddress: fmt.Sprintf("x%d@example.com", i), ExpiresAt: time.Now()}
 	}
 	return out
 }
@@ -465,7 +465,7 @@ func TestExpireInboxes_DeleteError(t *testing.T) {
 func TestEmitInboxExpired_DeletedCreator(t *testing.T) {
 	orphan := domain.Inbox{ID: uuid.New(), CreatedBy: uuid.Nil, OrgID: uuid.New(), TeamID: uuid.New(), FullAddress: "c@example.com", ExpiresAt: time.Now()}
 	disp, aud, pub := &fakeDispatcher{}, &fakeAudit{}, &fakePublisher{}
-	emitInboxExpired(context.Background(), []domain.Inbox{orphan}, disp, aud, pub)
+	emitInboxExpired(context.Background(), []domain.Inbox{orphan}, time.Second, disp, aud, pub)
 	if len(disp.calls) != 1 || len(aud.calls) != 1 {
 		t.Fatalf("webhook/audit must still fire: %d/%d", len(disp.calls), len(aud.calls))
 	}

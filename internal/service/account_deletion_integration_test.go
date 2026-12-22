@@ -280,9 +280,9 @@ func TestAccountDeletion_InboxesStopReceivingIntegration(t *testing.T) {
 				}
 			}
 			// The cleanup worker picks the rows up, with the creator cleared.
-			expired, err := postgres.NewInboxRepo(pool).ListExpired(ctx)
+			expired, err := postgres.NewInboxRepo(pool).DeleteExpiredBatch(ctx, 100000)
 			if err != nil {
-				t.Fatalf("list expired: %v", err)
+				t.Fatalf("delete expired batch: %v", err)
 			}
 			seen := map[uuid.UUID]bool{}
 			for _, ib := range expired {
