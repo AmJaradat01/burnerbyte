@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -9,11 +10,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/gorilla/websocket"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 const (
@@ -43,39 +44,45 @@ type WSHandler struct {
 	hub            *realtime.Hub
 	inboxGetter    InboxGetter
 	allowedOrigins []string
+	guard          *LiveSocketGuard
 }
 
-func NewWSHandler(hub *realtime.Hub, inboxGetter InboxGetter, allowedOrigins []string) *WSHandler {
+// NewWSHandler returns the inbox stream handler. guard keeps each stream
+// authorized while it is open; nil leaves streams checked at the upgrade
+// only.
+func NewWSHandler(hub *realtime.Hub, inboxGetter InboxGetter, allowedOrigins []string, guard *LiveSocketGuard) *WSHandler {
 	return &WSHandler{
 		hub:            hub,
 		inboxGetter:    inboxGetter,
 		allowedOrigins: allowedOrigins,
+		guard:          guard,
 	}
 }
 
-// checkOrigin compares the whole origin — scheme, host and port — not just
-// the hostname. Matching on hostname alone let an allowlist entry of
-// https://app.example.com also admit http://app.example.com and
-// http://app.example.com:1337, and this is the socket that carries email
-// content. The notification and admin sockets already compared in full;
-// this one was the odd on out.
-func (h *WSHandler) checkOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true // Non-browser clients send no Origin.
-	}
-	for _, allowed := range h.allowedOrigins {
-		if allowed == "*" || strings.EqualFold(allowed, origin) {
-			return true
+// inboxStreamVerdict maps the outcome of AuthorizeInboxStream for a socket
+// that is already open: nil when it may continue, a close decision when not,
+// or the error itself when it could not be decided.
+func inboxStreamVerdict(inbox *domain.Inbox, err error, now time.Time) (*socketClose, error) {
+	if err != nil {
+		switch {
+		case strings.Contains(err.Error(), "forbidden"):
+			return &socketClose{closeForbidden, "your role no longer allows viewing this inbox"}, nil
+		case errors.Is(err, postgres.ErrNotFound):
+			return &socketClose{closeNotFound, "inbox not found"}, nil
 		}
+		return nil, err
 	}
-	return false
+	if !inbox.IsActive || now.After(inbox.ExpiresAt) {
+		return &socketClose{closeGone, "inbox expired"}, nil
+	}
+	return nil, nil
 }
 
 // InboxWS upgrades the connection to WebSocket and streams real-time email
 // notifications for the given inbox. Only the inbox creator, while still a
 // member of the inbox's team and holding the team's inbox and email view
-// permissions, can connect.
+// permissions, can connect, and the stream closes as soon as that stops
+// being true (see LiveSocketGuard).
 func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	if uc == nil {
@@ -106,12 +113,7 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upgrader := websocket.Upgrader{
-		ReadBufferSize:  1024,
-		WriteBufferSize: 1024,
-		CheckOrigin:     h.checkOrigin,
-	}
-
+	upgrader := newSocketUpgrader(h.allowedOrigins)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		slog.Error("ws upgrade failed", "error", err, "inbox_id", inboxID)
@@ -124,72 +126,25 @@ func (h *WSHandler) InboxWS(w http.ResponseWriter, r *http.Request) {
 		Send:    make(chan []byte, 256),
 	}
 	if !h.hub.Register(client) {
-		conn.Close()
+		_ = conn.Close()
 		return
 	}
 
 	slog.Info("ws client connected", "inbox_id", inboxID, "user_id", uc.UserID)
-
-	// Both goroutines coordinate via this channel: when the reader exits
-	// (client disconnect), it signals the writer to stop.
-	done := make(chan struct{})
-
-	// Writer goroutine: sends messages from the hub and periodic pings.
-	go func() {
-		ticker := time.NewTicker(wsPingPeriod)
-		defer func() {
-			ticker.Stop()
-			conn.Close()
-		}()
-		for {
-			select {
-			case msg, ok := <-client.Send:
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if !ok {
-					// Hub closed the channel (unregistered).
-					conn.WriteMessage(websocket.CloseMessage, []byte{})
-					return
-				}
-				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-					slog.Debug("ws write error", "error", err, "inbox_id", inboxID)
-					return
-				}
-			case <-ticker.C:
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			case <-done:
-				return
-			}
-		}
-	}()
-
-	// Reader goroutine: reads to detect client disconnect and handle pongs.
-	go func() {
-		defer func() {
-			close(done)
-			h.hub.Unregister(client)
-			slog.Info("ws client disconnected", "inbox_id", inboxID, "user_id", uc.UserID)
-		}()
-		conn.SetReadLimit(wsMaxMessageSize)
-		conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		conn.SetPongHandler(func(appData string) error {
-			conn.SetReadDeadline(time.Now().Add(wsPongWait))
-			return nil
-		})
-		for {
-			_, _, err := conn.ReadMessage()
-			if err != nil {
-				if websocket.IsUnexpectedCloseError(err,
-					websocket.CloseGoingAway,
-					websocket.CloseNormalClosure,
-					websocket.CloseNoStatusReceived,
-				) {
-					slog.Debug("ws unexpected close", "error", err, "inbox_id", inboxID)
-				}
-				return
-			}
-		}
-	}()
+	h.guard.serve(r.Context(), liveSocket{
+		conn:       conn,
+		send:       client.Send,
+		unregister: func() { h.hub.Unregister(client) },
+		uc:         uc,
+		subject: realtime.SocketSubject{
+			UserID: uc.UserID, Family: uc.TokenFamily, APIKeyID: uc.APIKeyID,
+			InboxID: inboxID, TeamID: inbox.TeamID, OrgID: inbox.OrgID,
+		},
+		permission: func(ctx context.Context, fresh *auth.UserContext) (*socketClose, error) {
+			current, err := h.inboxGetter.AuthorizeInboxStream(ctx, inboxID, fresh.UserID)
+			return inboxStreamVerdict(current, err, time.Now())
+		},
+		log: []any{"inbox_id", inboxID, "user_id", uc.UserID},
+	})
+	slog.Info("ws client disconnected", "inbox_id", inboxID, "user_id", uc.UserID)
 }

@@ -21,6 +21,7 @@ const (
 	LockOrgDomains       = "org-domains"        // per-org domain limit
 	LockDomainName       = "domain-name"        // claiming a domain name
 	LockDemoInboxes      = "demo-inboxes"       // demo inbox cap + eviction
+	LockSystemAdmins     = "system-admins"      // last-system-admin protection
 )
 
 // AdvisoryXactLock takes a transaction-scoped advisory lock on (namespace, id).

@@ -17,7 +17,7 @@ import (
 
 func adminWSServer(t *testing.T, uc *auth.UserContext) *httptest.Server {
 	t.Helper()
-	h := NewAdminWSHandler(realtime.NewAdminHub(), []string{"*"})
+	h := NewAdminWSHandler(realtime.NewAdminHub(), []string{"*"}, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if uc != nil {
 			r = r.WithContext(context.WithValue(r.Context(), auth.UserContextKey, uc))

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -260,5 +262,49 @@ func TestEnvOverridesReachNestedKeys(t *testing.T) {
 	}
 	if len(cfg.RateLimit.TrustedProxies) != 1 || cfg.RateLimit.TrustedProxies[0] != "10.0.0.0/8" {
 		t.Errorf("rate_limit.trusted_proxies = %v, want [10.0.0.0/8]", cfg.RateLimit.TrustedProxies)
+	}
+}
+
+// TestReservedInboxAliases covers the default list, the comma-separated env
+// form and an empty value, which reserves nothing.
+func TestReservedInboxAliases(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	got := map[string]bool{}
+	for _, a := range cfg.Defaults.ReservedInboxAliases {
+		got[a] = true
+	}
+	// The CA/Browser Forum domain-validation mailboxes must be reserved out
+	// of the box.
+	for _, want := range []string{"admin", "administrator", "webmaster", "hostmaster", "postmaster", "abuse"} {
+		if !got[want] {
+			t.Errorf("default reserved_inbox_aliases is missing %q: %v", want, cfg.Defaults.ReservedInboxAliases)
+		}
+	}
+
+	t.Setenv("BB_DEFAULTS_RESERVED_INBOX_ALIASES", "admin,billing")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Defaults.ReservedInboxAliases; len(l) != 2 || l[0] != "admin" || l[1] != "billing" {
+		t.Errorf("env reserved_inbox_aliases = %v, want [admin billing]", l)
+	}
+
+	// An explicit empty list in the config file reserves nothing.
+	t.Setenv("BB_DEFAULTS_RESERVED_INBOX_ALIASES", "")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("defaults:\n  reserved_inbox_aliases: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BB_CONFIG_PATH", path)
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Defaults.ReservedInboxAliases; len(l) != 0 {
+		t.Errorf("reserved_inbox_aliases: [] = %v, want none", l)
 	}
 }

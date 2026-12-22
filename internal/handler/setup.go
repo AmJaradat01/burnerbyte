@@ -172,7 +172,7 @@ func NewSetupHandler(
 
 func (h *SetupHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Route("/setup", func(r chi.Router) {
-		r.Get("/status", h.Status)
+		r.With(rl.PublicLimiter).Get("/status", h.Status)
 		// Unauthenticated until setup completes, and the connectivity tests
 		// report distinguishable errors plus a round-trip time — enough to
 		// scan with. Rate-limited like the other public endpoints.
@@ -859,7 +859,7 @@ func (h *SetupHandler) TestSMTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var blocked *netguard.ErrBlocked
 		if errors.As(err, &blocked) {
-			writeError(w, http.StatusBadRequest, "target host resolves to a private IP address")
+			writePrivateAddressRefused(w)
 			return
 		}
 		writeError(w, http.StatusBadRequest, "cannot resolve host")
@@ -919,7 +919,7 @@ func (h *SetupHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 	if _, err := netguard.ResolveSafe(r.Context(), resolveHost); err != nil {
 		var blocked *netguard.ErrBlocked
 		if errors.As(err, &blocked) {
-			writeError(w, http.StatusBadRequest, "target host resolves to a private IP address")
+			writePrivateAddressRefused(w)
 			return
 		}
 		writeError(w, http.StatusBadRequest, "cannot resolve host")
@@ -970,4 +970,18 @@ func (h *SetupHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 		"bucket_exists": exists,
 		"response_time": elapsed.String(),
 	})
+}
+
+// privateAddressMessage explains why the wizard refuses to test a host on a
+// private network. Before setup completes these endpoints answer anyone, so
+// letting them connect to internal addresses would turn the wizard into a
+// probe of the operator's network. The same settings are saved regardless and
+// can be tested from Settings → System, which only signed-in admins reach.
+const privateAddressMessage = "This host is on a private network, so the setup wizard cannot test it before an admin account exists. " +
+	"The settings are still saved when you finish; test them from Settings → System after setup."
+
+// writePrivateAddressRefused answers 400 with code "private_address", which
+// the wizard shows as "not tested" rather than as a failed connection.
+func writePrivateAddressRefused(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": privateAddressMessage, "code": "private_address"})
 }

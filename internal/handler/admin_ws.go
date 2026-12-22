@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
@@ -14,31 +15,14 @@ import (
 type AdminWSHandler struct {
 	hub     *realtime.AdminHub
 	origins []string
+	guard   *LiveSocketGuard
 }
 
-func NewAdminWSHandler(hub *realtime.AdminHub, origins []string) *AdminWSHandler {
-	return &AdminWSHandler{hub: hub, origins: origins}
-}
-
-// closeForbidden is the WebSocket close code sent to a caller who may not
-// use the stream (4000-4999 is the application range; 4403 mirrors HTTP 403).
-const closeForbidden = 4403
-
-func (h *AdminWSHandler) upgrader() websocket.Upgrader {
-	return websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool {
-			origin := r.Header.Get("Origin")
-			if origin == "" {
-				return true
-			}
-			for _, o := range h.origins {
-				if o == "*" || o == origin {
-					return true
-				}
-			}
-			return false
-		},
-	}
+// NewAdminWSHandler returns the platform stats stream handler. guard keeps
+// each stream authorized while it is open; nil leaves streams checked at the
+// upgrade only.
+func NewAdminWSHandler(hub *realtime.AdminHub, origins []string, guard *LiveSocketGuard) *AdminWSHandler {
+	return &AdminWSHandler{hub: hub, origins: origins, guard: guard}
 }
 
 // AdminStatsWS streams platform-wide statistics to system admins.
@@ -48,10 +32,11 @@ func (h *AdminWSHandler) upgrader() websocket.Upgrader {
 // network drop, and the dashboard reconnected every 5 seconds forever. A
 // WebSocket request from a caller who is not a system admin is therefore
 // upgraded and closed at once with code 4403, which the client treats as
-// final. Plain HTTP requests still get a 403.
+// final. Plain HTTP requests still get a 403. An admin who loses the flag
+// while connected is closed with 4403 too.
 func (h *AdminWSHandler) AdminStatsWS(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
-	upgrader := h.upgrader()
+	upgrader := newSocketUpgrader(h.origins)
 	if uc == nil || !uc.IsSystemAdmin {
 		if !websocket.IsWebSocketUpgrade(r) {
 			writeError(w, http.StatusForbidden, "admin access required")
@@ -77,49 +62,19 @@ func (h *AdminWSHandler) AdminStatsWS(w http.ResponseWriter, r *http.Request) {
 	client := &realtime.AdminClient{Send: make(chan []byte, 16)}
 	h.hub.Register(client)
 	slog.Info("admin stats ws connected", "user_id", uc.UserID)
-
-	done := make(chan struct{})
-
-	// Writer
-	go func() {
-		pingTicker := time.NewTicker(wsPingPeriod)
-		defer pingTicker.Stop()
-		defer conn.Close()
-		for {
-			select {
-			case msg, ok := <-client.Send:
-				if !ok {
-					conn.WriteMessage(websocket.CloseMessage, nil)
-					return
-				}
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-					return
-				}
-			case <-pingTicker.C:
-				conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-				if err := conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-					return
-				}
-			case <-done:
-				return
+	h.guard.serve(r.Context(), liveSocket{
+		conn:       conn,
+		send:       client.Send,
+		unregister: func() { h.hub.Unregister(client) },
+		uc:         uc,
+		subject:    realtime.SocketSubject{UserID: uc.UserID, Family: uc.TokenFamily, APIKeyID: uc.APIKeyID},
+		permission: func(_ context.Context, fresh *auth.UserContext) (*socketClose, error) {
+			if !fresh.IsSystemAdmin {
+				return &socketClose{closeForbidden, "admin access required"}, nil
 			}
-		}
-	}()
-
-	// Reader (handles pong/close)
-	conn.SetReadLimit(512)
-	conn.SetReadDeadline(time.Now().Add(wsPongWait))
-	conn.SetPongHandler(func(string) error {
-		conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		return nil
+			return nil, nil
+		},
+		log: []any{"user_id", uc.UserID, "stream", "admin-stats"},
 	})
-	for {
-		if _, _, err := conn.ReadMessage(); err != nil {
-			break
-		}
-	}
-	close(done)
-	h.hub.Unregister(client)
 	slog.Info("admin stats ws disconnected", "user_id", uc.UserID)
 }

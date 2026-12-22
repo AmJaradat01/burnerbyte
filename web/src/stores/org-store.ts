@@ -22,6 +22,17 @@ interface RolesResponse {
   team_permissions: unknown[];
 }
 
+/** GET /orgs/{orgId}/members/me: the caller's own membership. */
+export interface MyMembership {
+  id: string;
+  user_id: string;
+  org_id: string;
+  role: string;
+  created_at: string;
+  /** Permission keys the caller's org role holds. */
+  permissions?: string[];
+}
+
 interface OrgState {
   orgs: Organization[];
   currentOrg: Organization | null;
@@ -33,6 +44,12 @@ interface OrgState {
    * an empty permission list means "not loaded yet", not "not allowed".
    */
   roleLoaded: boolean;
+  /**
+   * The last attempt to resolve the role failed and a retry is scheduled.
+   * Until one succeeds the store holds either the previously resolved state
+   * for this org or nothing at all; it never substitutes another role.
+   */
+  roleError: boolean;
   /** The caller's own team memberships in currentOrg (archived included). */
   myTeams: MyTeamRole[];
   /** Permissions of the caller's role in each of their teams, by team id. */
@@ -47,7 +64,31 @@ interface OrgState {
   hasPermission: (key: string) => boolean;
 }
 
-const clearedRole = { currentRole: null, permissions: [], roleLoaded: false, myTeams: [], teamPermissions: {} };
+const clearedRole = {
+  currentRole: null,
+  permissions: [],
+  roleLoaded: false,
+  roleError: false,
+  myTeams: [],
+  teamPermissions: {},
+};
+
+// Retry of a failed role resolution, with exponential backoff. Module state:
+// there is one store and one current org.
+const ROLE_RETRY_BASE_MS = 2_000;
+const ROLE_RETRY_MAX_MS = 30_000;
+let roleRetryTimer: ReturnType<typeof setTimeout> | undefined;
+let roleRetryAttempts = 0;
+
+function cancelRoleRetry() {
+  if (roleRetryTimer) clearTimeout(roleRetryTimer);
+  roleRetryTimer = undefined;
+}
+
+/** Delay before the next role retry, doubling from 2s up to 30s. */
+export function roleRetryDelay(attempt: number): number {
+  return Math.min(ROLE_RETRY_MAX_MS, ROLE_RETRY_BASE_MS * 2 ** attempt);
+}
 
 export const useOrgStore = create<OrgState>((set, get) => ({
   orgs: [],
@@ -55,6 +96,7 @@ export const useOrgStore = create<OrgState>((set, get) => ({
   currentRole: null,
   permissions: [],
   roleLoaded: false,
+  roleError: false,
   myTeams: [],
   teamPermissions: {},
   teams: [],
@@ -69,6 +111,8 @@ export const useOrgStore = create<OrgState>((set, get) => ({
       // The current org was deleted or the user left it: drop it so the
       // bootstrap selects another (or sends a user with none to onboarding).
       if (!fresh) {
+        cancelRoleRetry();
+        roleRetryAttempts = 0;
         return { orgs, currentOrg: null, ...clearedRole, teams: [], currentTeam: null };
       }
       // Keep currentOrg in step with the server (name, logo, settings) so
@@ -82,17 +126,19 @@ export const useOrgStore = create<OrgState>((set, get) => ({
       set({ currentOrg: org });
       return;
     }
+    cancelRoleRetry();
+    roleRetryAttempts = 0;
     set({ currentOrg: org, ...clearedRole, teams: [], currentTeam: null });
   },
 
   fetchRole: async (orgId) => {
-    // Both requests run together and the result is committed in a single
+    // All requests run together and the result is committed in a single
     // set(). Publishing the role first and the permissions later left a
     // window where the shell considered the role resolved while the
     // permission list was still empty, and admin-only pages redirected
     // org admins away on a hard load.
     const [meRes, rolesRes, teamsRes] = await Promise.allSettled([
-      api.get<{ role: string }>(`/orgs/${encodeURIComponent(orgId)}/members/me`),
+      api.get<MyMembership>(`/orgs/${encodeURIComponent(orgId)}/members/me`),
       api.get<RolesResponse>("/roles"),
       api.get<{ data: MyTeamRole[] }>(`/orgs/${encodeURIComponent(orgId)}/members/me/teams`),
     ]);
@@ -101,19 +147,56 @@ export const useOrgStore = create<OrgState>((set, get) => ({
     // never apply one org's role to another.
     if (get().currentOrg?.id !== orgId) return;
 
-    // Membership lookup failed: fall back to the least-privileged role.
-    const role = meRes.status === "fulfilled" ? meRes.value?.role ?? "member" : "member";
-    const permissions =
-      meRes.status === "fulfilled" && rolesRes.status === "fulfilled"
-        ? rolesRes.value?.org_roles?.find((r) => r.value === role)?.permissions ?? []
-        : [];
+    // The org role and its permissions come from the caller's own
+    // membership, which any member may read. The role catalogue is only a
+    // source for the permissions of that same role (older servers did not
+    // include them); it is never used to pick a role.
+    const me = meRes.status === "fulfilled" ? meRes.value : undefined;
+    const catalogue = rolesRes.status === "fulfilled" ? rolesRes.value : undefined;
+    const role = me?.role || null;
+    let permissions: string[] | null = null;
+    if (role && Array.isArray(me?.permissions)) {
+      permissions = me.permissions;
+    } else if (role && catalogue) {
+      permissions = catalogue.org_roles?.find((r) => r.value === role)?.permissions ?? [];
+    }
     // Team roles grant team-scoped actions (webhooks, API keys, members) on
-    // top of the org role. A failed lookup grants nothing extra.
-    const myTeams = teamsRes.status === "fulfilled" ? teamsRes.value?.data ?? [] : [];
-    const teamPermissions =
-      rolesRes.status === "fulfilled" ? resolveTeamPermissions(myTeams, rolesRes.value?.team_roles ?? []) : {};
+    // top of the org role; they need the team roles and the catalogue.
+    const teamsKnown = teamsRes.status === "fulfilled" && !!catalogue;
 
-    set({ currentRole: role, permissions, roleLoaded: true, myTeams, teamPermissions });
+    if (role && permissions && teamsKnown) {
+      cancelRoleRetry();
+      roleRetryAttempts = 0;
+      const myTeams = teamsRes.value?.data ?? [];
+      const teamPermissions = resolveTeamPermissions(myTeams, catalogue.team_roles ?? []);
+      set({ currentRole: role, permissions, roleLoaded: true, roleError: false, myTeams, teamPermissions });
+      return;
+    }
+
+    // Something could not be resolved. Never fall back to another role's
+    // permissions: keep what was already resolved for this org, or hold a
+    // minimal state that grants nothing (no management navigation), and try
+    // again with backoff.
+    const prev = get();
+    if (role && permissions) {
+      // The org role is known; only the team roles are missing. Keep the
+      // previous team grants if this org was resolved before, else none.
+      set({
+        currentRole: role,
+        permissions,
+        roleError: true,
+        ...(prev.roleLoaded ? {} : { myTeams: [], teamPermissions: {} }),
+      });
+    } else if (prev.roleLoaded) {
+      set({ roleError: true });
+    } else {
+      set({ ...clearedRole, roleError: true });
+    }
+    cancelRoleRetry();
+    roleRetryTimer = setTimeout(() => {
+      roleRetryTimer = undefined;
+      if (get().currentOrg?.id === orgId) get().fetchRole(orgId).catch(() => {});
+    }, roleRetryDelay(roleRetryAttempts++));
   },
 
   fetchTeams: async (orgId) => {

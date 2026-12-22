@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
@@ -21,7 +23,7 @@ import (
 // IdentityConfirmer checks that the caller of an irreversible action is the
 // account holder (see service.AuthService.ConfirmIdentity).
 type IdentityConfirmer interface {
-	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password string) error
+	ConfirmIdentity(ctx context.Context, userID, sessionID uuid.UUID, password, ip string) error
 }
 
 // orgDeleter is the part of the org service DeleteOrg uses.
@@ -172,8 +174,12 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	uc := auth.GetUser(r.Context())
-	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password); err != nil {
+	if err := h.identity.ConfirmIdentity(r.Context(), uc.UserID, uc.SessionID, input.Password, clientip.From(r)); err != nil {
+		var lockedErr *service.LockedError
 		switch {
+		case errors.As(err, &lockedErr):
+			auditReauthLocked(r, uc, "org_delete", lockedErr)
+			writeLocked(w, lockedErr)
 		case errors.Is(err, service.ErrPasswordRequired):
 			writeError(w, http.StatusBadRequest, "password is required to delete an organization")
 		case errors.Is(err, service.ErrIncorrectPassword):
@@ -430,9 +436,13 @@ func (h *OrgHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, paginatedResponse(members, total, page, perPage))
 }
 
-// GetMyMembership returns the authenticated user's own membership (role) in the
-// org, so the frontend can resolve the caller's role without listing every
-// member. Same permission as ListMembers; scoped to the caller.
+// GetMyMembership returns the authenticated user's own membership in the org:
+// the role and the permission keys that role holds, so the frontend resolves
+// the caller's access without listing every member or depending on the role
+// catalogue. Membership alone is enough: a custom role without
+// org.members.view must still learn its own role, otherwise the UI has
+// nothing to gate on. org.members.view keeps guarding the list of other
+// people. API keys are refused, like every org-level route.
 func (h *OrgHandler) GetMyMembership(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUser(r.Context())
 	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
@@ -440,15 +450,32 @@ func (h *OrgHandler) GetMyMembership(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid org ID")
 		return
 	}
-	if checkOrgPermission(w, r, orgID, "org.members.view") {
+	if rejectAPIKey(w, r) {
 		return
 	}
-	membership, err := h.svc.GetMembership(r.Context(), uc.UserID, orgID)
+	if RBAC == nil {
+		writeError(w, http.StatusInternalServerError, "RBAC not initialized")
+		return
+	}
+	membership, err := RBAC.GetOrgMembership(r.Context(), uc.UserID, orgID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "membership not found")
+		if errors.Is(err, postgres.ErrNotFound) {
+			// A system admin may open any org without belonging to it; for
+			// everyone else this is the same answer as any org route.
+			if uc.IsSystemAdmin {
+				writeError(w, http.StatusNotFound, "membership not found")
+				return
+			}
+			writeError(w, http.StatusForbidden, rbac.ErrNotOrgMember.Error())
+			return
+		}
+		writeInternalError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, membership)
+	writeJSON(w, http.StatusOK, domain.MyOrgMembership{
+		OrgMembership: *membership,
+		Permissions:   RBAC.OrgRolePermissions(membership.Role),
+	})
 }
 
 func (h *OrgHandler) ChangeRole(w http.ResponseWriter, r *http.Request) {

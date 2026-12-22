@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { createReconnectingSocket, backoffDelay, isTerminalCloseCode } from "./reconnecting-socket";
+import {
+  createReconnectingSocket,
+  backoffDelay,
+  isTerminalCloseCode,
+  CLOSE_AUTH_REVOKED,
+  CLOSE_FORBIDDEN,
+  CLOSE_NOT_FOUND,
+  CLOSE_GONE,
+} from "./reconnecting-socket";
 import { ApiError } from "./api";
 import { MockWebSocket } from "@/test/mock-websocket";
 
@@ -14,7 +22,9 @@ function setup(over: Partial<Parameters<typeof createReconnectingSocket>[0]> = {
   const onHandshakeFailure = vi.fn();
   let n = 0;
   const getUrl = vi.fn(async () => `ws://test/${++n}`);
+  const onAuthRevoked = vi.fn(async () => "valid" as const);
   const socket = createReconnectingSocket({
+    onAuthRevoked,
     getUrl,
     onMessage: (d) => messages.push(d),
     onStatus: (s) => statuses.push(s),
@@ -26,7 +36,7 @@ function setup(over: Partial<Parameters<typeof createReconnectingSocket>[0]> = {
     maxDelayMs: 8000,
     ...over,
   });
-  return { socket, statuses, messages, onGiveUp, onHandshakeFailure, getUrl };
+  return { socket, statuses, messages, onGiveUp, onHandshakeFailure, getUrl, onAuthRevoked };
 }
 
 describe("backoffDelay", () => {
@@ -200,5 +210,90 @@ describe("createReconnectingSocket", () => {
     expect(MockWebSocket.instances).toHaveLength(2);
     onLine.mockRestore();
     t.socket.close();
+  });
+
+  describe("access withdrawn by the server", () => {
+    it.each([
+      [CLOSE_FORBIDDEN, "admin access required"],
+      [CLOSE_NOT_FOUND, "inbox not found"],
+      [CLOSE_GONE, "inbox expired"],
+    ])("treats %i as final without a session check", async (code, reason) => {
+      const t = setup();
+      await flush();
+      MockWebSocket.last.serverOpen();
+      MockWebSocket.last.serverClose(code, reason);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(t.onAuthRevoked).not.toHaveBeenCalled();
+      expect(t.onGiveUp).toHaveBeenCalledWith(reason);
+      expect(t.statuses.at(-1)).toBe("closed");
+    });
+
+    it("on 4401 runs the session check and stops when it signs the user out", async () => {
+      const onAuthRevoked = vi.fn(async () => "signed-out" as const);
+      const t = setup({ onAuthRevoked });
+      await flush();
+      MockWebSocket.last.serverOpen();
+      MockWebSocket.last.serverClose(CLOSE_AUTH_REVOKED, "session revoked");
+      await flush();
+      expect(onAuthRevoked).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(t.onGiveUp).toHaveBeenCalledWith("session revoked");
+    });
+
+    it("on 4401 reconnects at once when the session is still valid", async () => {
+      const t = setup();
+      await flush();
+      MockWebSocket.last.serverOpen();
+      MockWebSocket.last.serverClose(CLOSE_AUTH_REVOKED, "token invalidated by password change");
+      await flush();
+      expect(t.onAuthRevoked).toHaveBeenCalledTimes(1);
+      expect(MockWebSocket.instances).toHaveLength(2); // no backoff wait
+      expect(t.getUrl).toHaveBeenCalledTimes(2); // a fresh ticket
+      expect(t.onGiveUp).not.toHaveBeenCalled();
+      t.socket.close();
+    });
+
+    it("on 4401 waits with backoff when the server cannot confirm the session", async () => {
+      const onAuthRevoked = vi.fn(async () => "unavailable" as const);
+      const t = setup({ onAuthRevoked });
+      await flush();
+      MockWebSocket.last.serverOpen();
+      MockWebSocket.last.serverClose(CLOSE_AUTH_REVOKED);
+      await flush();
+      expect(MockWebSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(MockWebSocket.instances).toHaveLength(2);
+      t.socket.close();
+    });
+
+    it("does not loop when the server keeps refusing a session the API accepts", async () => {
+      const t = setup();
+      for (let i = 0; i < 5; i++) {
+        await flush();
+        MockWebSocket.last.serverOpen();
+        MockWebSocket.last.serverClose(CLOSE_AUTH_REVOKED, "session ended");
+      }
+      await flush();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(t.onAuthRevoked).toHaveBeenCalledTimes(2);
+      expect(MockWebSocket.instances).toHaveLength(3);
+      expect(t.onGiveUp).toHaveBeenCalledWith("session ended");
+    });
+
+    it("a socket that ran for a while gets a fresh retry budget", async () => {
+      const t = setup();
+      for (let i = 0; i < 4; i++) {
+        await flush();
+        MockWebSocket.last.serverOpen();
+        await vi.advanceTimersByTimeAsync(61_000);
+        MockWebSocket.last.serverClose(CLOSE_AUTH_REVOKED);
+      }
+      await flush();
+      expect(t.onAuthRevoked).toHaveBeenCalledTimes(4);
+      expect(t.onGiveUp).not.toHaveBeenCalled();
+      t.socket.close();
+    });
   });
 });

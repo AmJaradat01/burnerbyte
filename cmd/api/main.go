@@ -147,14 +147,18 @@ func main() {
 			os.Exit(1)
 		}
 		sysConfigRepo.WithEncryptor(enc)
-		slog.Info("encryption enabled for sensitive config values")
+		webhookRepo.WithEncryptor(enc)
+		slog.Info("encryption enabled for sensitive config values and webhook signing secrets")
 	} else {
 		// No key: the repos fall back to storing secrets verbatim. The column is
 		// named *_encrypted but would hold plaintext, so warn loudly — operators
 		// shouldn't discover unprotected OAuth/SMTP/storage credentials only after
 		// a database leak.
-		slog.Warn("encryption key not set: SSO client secrets and other sensitive configuration (SMTP, object-storage credentials) are stored UNENCRYPTED in the database; set encryption.key to a 32-byte hex value (64 hex chars) to protect them at rest")
+		slog.Warn("encryption key not set: SSO client secrets, webhook signing secrets and other sensitive configuration (SMTP, object-storage credentials) are stored UNENCRYPTED in the database; set encryption.key to a 32-byte hex value (64 hex chars) to protect them at rest")
 	}
+	// Encrypt webhook signing secrets stored before a key was set (or warn
+	// about encrypted ones no key can read).
+	webhook.PrepareSecrets(ctx, webhookRepo, enc != nil)
 
 	// SSO repositories
 	ssoProviderRepo := postgres.NewSSOProviderRepo(pool, enc)
@@ -212,17 +216,33 @@ func main() {
 		})
 	}
 	sessionRevCache := auth.NewSessionRevocationCache(rdb, cfg.JWT.AccessTTL)
+	// Live sockets (/ws/*) re-validate when access is withdrawn: every
+	// revocation and membership or role change is announced to this
+	// instance's sockets and, over Redis, to every other instance's.
+	accessRegistry := realtime.NewAccessRegistry()
+	accessPublisher := realtime.NewAccessPublisher(rdb, accessRegistry)
+	accessPublisher.Subscribe(ctx)
+	sessionRevCache.SetAccessNotifier(accessPublisher)
 	authSvc := service.NewAuthService(pool, userRepo, sessionRepo, resetRepo, postgres.NewEmailVerificationRepo(pool), orgRepo, ssoIdentityRepo, ssoProviderRepo, teamRepo, ssoDomainMappingRepo, tokenMgr, lockout, ml, cfg, sessionRevCache, auth.NewPendingLoginStore(rdb, 5*time.Minute), auth.NewSSOCodeStore(rdb, 60*time.Second))
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
 	orgSvc.SetMemberAccessDeps(inboxRepo, redisInboxRepo, sessionRepo, sessionRevCache)
+	// Deleting an account expires its inboxes; this drops their delivery keys.
+	authSvc.SetInboxKeyDeleter(redisInboxRepo)
 	orgSvc.SetPlatformMaxInboxTTL(func() time.Duration { return cfg.RuntimeDefaults().MaxInboxTTL })
 	domainSvc := service.NewDomainService(pool, domainRepo, orgRepo, inboxRepo, redisInboxRepo, verHistoryRepo, cfg)
 	teamSvc := service.NewTeamService(pool, teamRepo, orgRepo, userRepo, counterRepo, cfg)
 	teamSvc.SetInboxDeps(inboxRepo, redisInboxRepo)
 	teamSvc.SetOrgService(orgSvc)
 	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
+	assignmentSvc.SetDefaultsSource(cfg.RuntimeDefaults)
 	inboxSvc := service.NewInboxService(pool, inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
+	authSvc.SetAccessNotifier(accessPublisher)
+	orgSvc.SetAccessNotifier(accessPublisher)
+	domainSvc.SetAccessNotifier(accessPublisher)
+	teamSvc.SetAccessNotifier(accessPublisher)
+	assignmentSvc.SetAccessNotifier(accessPublisher)
+	inboxSvc.SetAccessNotifier(accessPublisher)
 	// Pass explicit nil interface when attachments are disabled to avoid
 	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
 	var emailAttachmentCleaner service.AttachmentCleaner
@@ -231,6 +251,7 @@ func main() {
 	}
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
+	webhookSvc.SetDisableAfter(cfg.Defaults.WebhookDisableAfter)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
 		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
 		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
@@ -254,6 +275,9 @@ func main() {
 			return
 		}
 		slog.Info("rbac permission cache reloaded")
+		// A role's permissions changed: any open stream may have lost the
+		// permission it needs.
+		accessRegistry.Notify(auth.AccessChange{All: true})
 	})
 	invalidateRBAC := func(ctx context.Context) {
 		if err := permCache.Refresh(ctx); err != nil {
@@ -261,9 +285,12 @@ func main() {
 		}
 		if err := cfgsync.Publish(ctx, rdb, cfgsync.KeyRBAC); err != nil {
 			slog.Error("failed to broadcast permission cache invalidation", "error", err)
+			// This instance will not hear its own broadcast either.
+			accessRegistry.Notify(auth.AccessChange{All: true})
 		}
 	}
 	apikeySvc := service.NewAPIKeyService(apikeyRepo, service.WithScopesProvider(permCache.TeamPermissionKeys))
+	apikeySvc.SetAccessNotifier(accessPublisher)
 	auditSvc := service.NewAuditService(auditRepo)
 	analyticsSvc := service.NewAnalyticsService(analyticsRepo)
 
@@ -274,6 +301,7 @@ func main() {
 	// The flat /inboxes, /emails and attachment routes authorize in the
 	// service layer, once an inbox has been resolved to its team.
 	inboxSvc.SetTeamPermissionChecker(rbacChecker)
+	assignmentSvc.SetTeamPermissionChecker(rbacChecker)
 	emailSvc.SetTeamPermissionChecker(rbacChecker)
 	apikeySvc.SetTeamPermissionChecker(rbacChecker)
 	// Invites hand out team roles on acceptance: hold them to the same rule
@@ -329,9 +357,15 @@ func main() {
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
-	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins)
-	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
-	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
+	// Every open socket re-checks its session or API key and its stream's
+	// permission with the same rules as the auth middleware, on a timer and
+	// whenever an access change selects it.
+	socketGuard := handler.NewLiveSocketGuard(
+		auth.NewRevalidator(userRepo, apikeyRepo, sessionRevCache, sessionRepo, cfg.JWT.AccessTTL),
+		accessRegistry, cfg.Security.WSRevalidateEvery())
+	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins, socketGuard)
+	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins, socketGuard)
+	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins, socketGuard)
 
 	// Auth middleware. One-time WebSocket tickets are honoured only by
 	// wsAuthMw, which is mounted on the /ws/* upgrade routes alone.
@@ -412,10 +446,12 @@ func main() {
 		setupHandler.Routes(r, rateLimiter)
 		authHandler.PublicRoutes(r, rateLimiter)
 		tryHandler.Routes(r, rateLimiter)
-		r.Get("/invites/{token}/preview", orgHandler.PreviewInvite)
+		// Unauthenticated reads get a per-IP budget of their own
+		// (rate_limit.public); several of them query the database.
+		r.With(rateLimiter.PublicLimiter).Get("/invites/{token}/preview", orgHandler.PreviewInvite)
 
 		// Roles (public — returns role definitions from DB)
-		r.Get("/roles", func(w http.ResponseWriter, r *http.Request) {
+		r.With(rateLimiter.PublicLimiter).Get("/roles", func(w http.ResponseWriter, r *http.Request) {
 			orgRoles, _ := roleRepo.ListRoles(r.Context(), "org")
 			teamRoles, _ := roleRepo.ListRoles(r.Context(), "team")
 			orgPerms, _ := roleRepo.ListPermissions(r.Context(), "org")
@@ -430,8 +466,8 @@ func main() {
 		})
 
 		// Docs (public)
-		r.Get("/docs", handler.SwaggerUI)
-		r.Get("/docs/openapi.json", handler.OpenAPISpec)
+		r.With(rateLimiter.PublicLimiter).Get("/docs", handler.SwaggerUI)
+		r.With(rateLimiter.PublicLimiter).Get("/docs/openapi.json", handler.OpenAPISpec)
 
 		// Authenticated routes
 		r.Group(func(r chi.Router) {
@@ -514,6 +550,7 @@ func main() {
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks", webhookHandler.List)
 			r.Patch("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}", webhookHandler.Update)
 			r.Delete("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}", webhookHandler.Delete)
+			r.Post("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret", webhookHandler.RotateSecret)
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/deliveries", webhookHandler.ListDeliveryLogs)
 			r.Get("/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/stats", webhookHandler.WebhookStats)
 
@@ -959,7 +996,10 @@ func main() {
 	wm.Add("dns_recheck", cfg.Workers.DNSRecheckInterval, worker.DNSRecheckJob(domainRepo, verHistoryRepo, cfg.SMTP.Hostname,
 		worker.WithDNSDowngradeThreshold(cfg.Workers.DNSDowngradeThreshold),
 		worker.WithDNSLookupTimeout(cfg.Workers.DNSLookupTimeout)))
-	wm.Add("webhook_retry", cfg.Workers.WebhookRetryInterval, worker.WebhookRetryJob(webhookRepo, webhookDispatcher))
+	// Encrypts leftover plaintext signing secrets and retires previous
+	// secrets after their rotation overlap. Runs on the interval of the old
+	// webhook_retry job, whose setting name is kept.
+	wm.Add("webhook_maintenance", cfg.Workers.WebhookRetryInterval, worker.WebhookMaintenanceJob(webhookRepo))
 	wm.Add("analytics", cfg.Workers.AnalyticsInterval, worker.AnalyticsJob(analyticsRepo, rdb, cfg.Defaults.AnalyticsCacheTTL))
 	wm.Add("invite_expiry", 24*time.Hour, worker.InviteExpiryJob(orgRepo, userRepo, ml, cfg.Server.FrontendURL))
 	wm.Add("admin_stats", 10*time.Second, worker.AdminStatsJob(analyticsRepo, adminHub))

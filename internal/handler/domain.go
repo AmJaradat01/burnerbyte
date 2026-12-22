@@ -178,15 +178,26 @@ func (h *DomainHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch domain before delete for audit
-	beforeDomain, _ := h.svc.GetDomain(r.Context(), orgID, id)
-	domainName := ""
-	if beforeDomain != nil {
-		domainName = beforeDomain.DomainName
+	// Bind the domain to the org before anything else: an unknown id and
+	// another org's domain are both 404, and nothing about the latter (its
+	// active inboxes included) is read.
+	beforeDomain, err := h.svc.GetDomain(r.Context(), orgID, id)
+	if err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "domain not found")
+			return
+		}
+		writeInternalError(w, err)
+		return
 	}
+	domainName := beforeDomain.DomainName
 
 	// Check for active inboxes — require force=true to delete with active inboxes
-	activeInboxes, _ := h.inboxRepo.ListActiveByDomain(r.Context(), id)
+	activeInboxes, err := h.inboxRepo.ListActiveByDomain(r.Context(), id)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
 	if len(activeInboxes) > 0 && r.URL.Query().Get("force") != "true" {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":          "domain has active inboxes",
@@ -197,6 +208,10 @@ func (h *DomainHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.svc.DeleteDomain(r.Context(), orgID, id); err != nil {
+		if errors.Is(err, postgres.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "domain not found")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to delete domain")
 		return
 	}

@@ -258,9 +258,19 @@ func (r *InboxRepo) listByTeam(ctx context.Context, teamID, userID uuid.UUID, st
 	return inboxes, total, nil
 }
 
+// ExtendTTL moves a live inbox's expiry to newExpiry. Only an active,
+// unexpired inbox is changed: an inbox the cleanup worker or a deactivation
+// got to first is ErrNotFound, so it is never revived.
 func (r *InboxRepo) ExtendTTL(ctx context.Context, id uuid.UUID, newExpiry time.Time) error {
-	_, err := r.db.Exec(ctx, `UPDATE inboxes SET expires_at = $1 WHERE id = $2`, newExpiry, id)
-	return err
+	tag, err := r.db.Exec(ctx,
+		`UPDATE inboxes SET expires_at = $1 WHERE id = $2 AND is_active = TRUE AND expires_at > NOW()`, newExpiry, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ExtendEmailsTTL moves the expiry of an inbox's stored emails out to
@@ -360,6 +370,12 @@ func (r *InboxRepo) ExpireForUserInOrg(ctx context.Context, userID, orgID uuid.U
 		`i.created_by = $1 AND i.domain_id IN (SELECT id FROM domains WHERE org_id = $2)`, userID, orgID)
 }
 
+// ExpireAllForUser expires every active inbox the user created, on any
+// domain. Used when the account is deleted, before created_by is cleared.
+func (r *InboxRepo) ExpireAllForUser(ctx context.Context, userID uuid.UUID) ([]string, error) {
+	return r.expireReturning(ctx, `i.created_by = $1`, userID)
+}
+
 // ExpireOldestForUser expires the user's oldest active inboxes so that at most
 // keep remain active. Used to bound the public demo user's inboxes.
 func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, keep int) ([]string, error) {
@@ -369,6 +385,51 @@ func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, k
 	return r.expireReturning(ctx,
 		`i.id IN (SELECT id FROM inboxes WHERE created_by = $1 AND is_active = TRUE AND expires_at > NOW()
 		          ORDER BY created_at DESC OFFSET $2)`, userID, keep)
+}
+
+// LockTeamInboxAddresses locks the team's domain assignments and returns the
+// full address of every inbox on them. Run it in the transaction that deletes
+// the team: the row locks make a concurrent inbox create on those assignments
+// wait (its foreign-key check needs the assignment row) and then fail, so the
+// list holds every inbox the deletion's cascade removes.
+func (r *InboxRepo) LockTeamInboxAddresses(ctx context.Context, teamID uuid.UUID) ([]string, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
+		return nil, fmt.Errorf("lock team assignments: %w", err)
+	}
+	return r.addresses(ctx,
+		`SELECT i.full_address FROM inboxes i
+		 WHERE i.domain_assignment_id IN (SELECT id FROM domain_assignments WHERE team_id = $1)`, teamID)
+}
+
+// LockOrgInboxAddresses locks the org's domains and returns the full address
+// of every inbox on them, for the transaction that deletes the org (see
+// LockTeamInboxAddresses).
+func (r *InboxRepo) LockOrgInboxAddresses(ctx context.Context, orgID uuid.UUID) ([]string, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM domains WHERE org_id = $1 ORDER BY id FOR UPDATE`, orgID); err != nil {
+		return nil, fmt.Errorf("lock org domains: %w", err)
+	}
+	return r.addresses(ctx,
+		`SELECT i.full_address FROM inboxes i
+		 WHERE i.domain_id IN (SELECT id FROM domains WHERE org_id = $1)`, orgID)
+}
+
+func (r *InboxRepo) addresses(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ListActiveByAssignment lists the active inboxes on one domain assignment,
@@ -474,27 +535,46 @@ func (r *InboxRepo) listImpact(ctx context.Context, where string, args ...any) (
 	return result, rows.Err()
 }
 
-func (r *InboxRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM inboxes WHERE expires_at < NOW()`)
-	if err != nil {
-		return 0, err
+// DeleteExpiredBatch deletes up to limit inboxes whose TTL has elapsed and
+// returns exactly the rows it removed, joined to their domain, org and team,
+// so the cleanup worker can announce inbox.expired for each of them.
+//
+// Selecting and deleting happen in one statement under row locks, so an
+// inbox is announced if and only if it was deleted: one that expires a
+// moment later waits for the next batch, and one being extended right now
+// (its row locked by the extend's UPDATE) is skipped rather than announced
+// and kept alive. SKIP LOCKED also lets several workers run side by side
+// without deleting or announcing the same row twice. The org and team come
+// from LEFT JOINs, so a row is returned (with zero ids) even when its
+// domain or assignment is already gone.
+func (r *InboxRepo) DeleteExpiredBatch(ctx context.Context, limit int) ([]domain.Inbox, error) {
+	if limit <= 0 {
+		limit = 1
 	}
-	return tag.RowsAffected(), nil
-}
-
-// ListExpired returns inboxes whose TTL has elapsed, joined to their org and
-// team, so the cleanup worker can emit inbox.expired events before the rows are
-// removed. The assignment join is a LEFT JOIN so an inbox is still returned
-// (with a zero team) even if its assignment was already deleted.
-func (r *InboxRepo) ListExpired(ctx context.Context) ([]domain.Inbox, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
-		        i.expires_at, i.created_at, d.domain_name, d.org_id,
+		`WITH victims AS (
+		   SELECT id FROM inboxes
+		   WHERE expires_at < NOW()
+		   ORDER BY expires_at
+		   LIMIT $1
+		   FOR UPDATE SKIP LOCKED
+		 ), deleted AS (
+		   DELETE FROM inboxes i
+		   USING victims v
+		   WHERE i.id = v.id AND i.expires_at < NOW()
+		   RETURNING i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+		             i.expires_at, i.created_at
+		 )
+		 SELECT del.id, del.domain_assignment_id, del.domain_id,
+		        COALESCE(del.created_by, '00000000-0000-0000-0000-000000000000'::uuid),
+		        del.address, del.full_address, del.expires_at, del.created_at,
+		        COALESCE(d.domain_name, ''),
+		        COALESCE(d.org_id, '00000000-0000-0000-0000-000000000000'::uuid),
 		        COALESCE(da.team_id, '00000000-0000-0000-0000-000000000000'::uuid)
-		 FROM inboxes i
-		 JOIN domains d ON i.domain_id = d.id
-		 LEFT JOIN domain_assignments da ON i.domain_assignment_id = da.id
-		 WHERE i.expires_at < NOW()`)
+		 FROM deleted del
+		 LEFT JOIN domains d ON d.id = del.domain_id
+		 LEFT JOIN domain_assignments da ON da.id = del.domain_assignment_id
+		 ORDER BY del.expires_at`, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -80,38 +80,49 @@ func (r *DomainAssignmentRepo) GetByTeamAndDomain(ctx context.Context, teamID, d
 	return &a, nil
 }
 
-func (r *DomainAssignmentRepo) ListByUser(ctx context.Context, userID uuid.UUID) ([]domain.DomainAssignment, error) {
+// UserAssignment is an assignment the user could create inboxes on, with the
+// org its team belongs to (for the caller's permission check).
+type UserAssignment struct {
+	domain.DomainAssignment
+	OrgID uuid.UUID
+}
+
+// ListByUser returns every assignment the user could create an inbox on as
+// far as the data goes: the user is a member of the assigned team, the team
+// is not archived and belongs to the domain's org, the access level allows
+// creating inboxes and the domain's MX record is verified. Whether the
+// user's role in each team allows it is for the caller to check. There is
+// one row per assignment, so a domain assigned to two of the user's teams
+// appears twice, once per team. A non-nil onlyTeam restricts the result to
+// that team (an API key's).
+func (r *DomainAssignmentRepo) ListByUser(ctx context.Context, userID uuid.UUID, onlyTeam *uuid.UUID) ([]UserAssignment, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, team_id, domain_id, access_level, settings, assigned_by,
-		        created_at, updated_at, domain_name
-		 FROM (
-		   SELECT DISTINCT ON (da.domain_id)
-		          da.id, da.team_id, da.domain_id, da.access_level, da.settings, da.assigned_by,
-		          da.created_at, da.updated_at, d.domain_name
-		   FROM domain_assignments da
-		   JOIN domains d ON da.domain_id = d.id
-		   JOIN team_memberships tm ON tm.team_id = da.team_id
-		   WHERE tm.user_id = $1 AND da.access_level IN ('full','create_inbox')
-		     AND d.mx_verified = TRUE
-		   ORDER BY da.domain_id, da.access_level ASC, da.created_at ASC
-		 ) deduped
-		 ORDER BY domain_name`, userID)
+		`SELECT da.id, da.team_id, da.domain_id, da.access_level, da.settings, da.assigned_by,
+		        da.created_at, da.updated_at, d.domain_name, t.name, t.org_id
+		 FROM domain_assignments da
+		 JOIN domains d ON da.domain_id = d.id
+		 JOIN teams t ON t.id = da.team_id AND t.org_id = d.org_id AND t.is_archived = FALSE
+		 JOIN team_memberships tm ON tm.team_id = da.team_id AND tm.user_id = $1
+		 WHERE da.access_level IN ('full','create_inbox')
+		   AND d.mx_verified = TRUE
+		   AND ($2::uuid IS NULL OR da.team_id = $2)
+		 ORDER BY d.domain_name, t.name, da.created_at`, userID, onlyTeam)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []domain.DomainAssignment
+	var out []UserAssignment
 	for rows.Next() {
-		var a domain.DomainAssignment
+		var a UserAssignment
 		var settings []byte
 		if err := rows.Scan(&a.ID, &a.TeamID, &a.DomainID, &a.AccessLevel, &settings, &a.AssignedBy,
-			&a.CreatedAt, &a.UpdatedAt, &a.DomainName); err != nil {
+			&a.CreatedAt, &a.UpdatedAt, &a.DomainName, &a.TeamName, &a.OrgID); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(settings, &a.Settings)
 		out = append(out, a)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (r *DomainAssignmentRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, perPage int) ([]domain.DomainAssignment, int, error) {

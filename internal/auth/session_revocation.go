@@ -24,13 +24,26 @@ import (
 //     rotations — stop working. Used for signing out, revoking a single
 //     session, refresh-token reuse and the session limit, so ending one
 //     device's session no longer signs the user's other devices out.
+//
+// Both marks only need to outlive the access tokens they cut off, so they
+// expire after one access-token TTL. Live WebSockets outlive that, which is
+// why their periodic re-validation (Revalidator) also asks the database
+// whether the sign-in still exists. Every mark is also announced through the
+// AccessNotifier, when one is set, so open sockets re-validate at once.
 type SessionRevocationCache struct {
-	rdb *redis.Client
-	ttl time.Duration // should match access token TTL
+	rdb      *redis.Client
+	ttl      time.Duration // should match access token TTL
+	notifier AccessNotifier
 }
 
 func NewSessionRevocationCache(rdb *redis.Client, accessTTL time.Duration) *SessionRevocationCache {
 	return &SessionRevocationCache{rdb: rdb, ttl: accessTTL}
+}
+
+// SetAccessNotifier makes every revocation recorded here also announce an
+// AccessChange, so live connections of the user or sign-in close at once.
+func (c *SessionRevocationCache) SetAccessNotifier(n AccessNotifier) {
+	c.notifier = n
 }
 
 func (c *SessionRevocationCache) key(userID uuid.UUID) string {
@@ -41,24 +54,39 @@ func (c *SessionRevocationCache) familyKey(family uuid.UUID) string {
 	return fmt.Sprintf("session_family_revoked:%s", family)
 }
 
-// MarkRevoked records the current time as the revocation timestamp for a user.
-// Access tokens issued before this time will be rejected by the middleware.
+// MarkRevoked records the current time, in milliseconds, as the user-wide
+// revocation cut-off. Access tokens issued at or before it are rejected by
+// the middleware.
 func (c *SessionRevocationCache) MarkRevoked(ctx context.Context, userID uuid.UUID) {
-	_ = c.rdb.Set(ctx, c.key(userID), strconv.FormatInt(time.Now().Unix(), 10), c.ttl).Err()
+	_ = c.rdb.Set(ctx, c.key(userID), strconv.FormatInt(time.Now().UnixMilli(), 10), c.ttl).Err()
+	if c.notifier != nil {
+		c.notifier.AccessChanged(ctx, AccessChange{UserID: userID})
+	}
 }
 
-// RevokedAt returns the Unix timestamp of the last session revocation for a user.
-// Returns 0 if no revocation is recorded (or on error).
-func (c *SessionRevocationCache) RevokedAt(ctx context.Context, userID uuid.UUID) int64 {
+// legacySecondsCutoff separates cut-offs written in whole seconds (before
+// they were kept in milliseconds) from millisecond ones: a seconds value for
+// any date this software runs at is far below it, a milliseconds value far
+// above.
+const legacySecondsCutoff = 100_000_000_000
+
+// RevokedAt returns the user's last user-wide session revocation, or the zero
+// time if none is recorded (or on error). A value stored in whole seconds by
+// an earlier version is read as the end of that second, so the tokens it was
+// meant to cut off stay cut off.
+func (c *SessionRevocationCache) RevokedAt(ctx context.Context, userID uuid.UUID) time.Time {
 	val, err := c.rdb.Get(ctx, c.key(userID)).Result()
 	if err != nil {
-		return 0
+		return time.Time{}
 	}
 	ts, err := strconv.ParseInt(val, 10, 64)
-	if err != nil {
-		return 0
+	if err != nil || ts <= 0 {
+		return time.Time{}
 	}
-	return ts
+	if ts < legacySecondsCutoff {
+		return time.UnixMilli(ts*1000 + 999)
+	}
+	return time.UnixMilli(ts)
 }
 
 // MarkFamilyRevoked records that a token family was revoked. A revoked family
@@ -69,6 +97,9 @@ func (c *SessionRevocationCache) MarkFamilyRevoked(ctx context.Context, family u
 		return
 	}
 	_ = c.rdb.Set(ctx, c.familyKey(family), "1", c.ttl).Err()
+	if c.notifier != nil {
+		c.notifier.AccessChanged(ctx, AccessChange{Family: family})
+	}
 }
 
 // FamilyRevoked reports whether the token family has been revoked. Errors

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
@@ -21,6 +22,8 @@ import (
 type ValidScopesProvider func() []string
 
 type APIKeyService struct {
+	accessHook
+
 	repo           *postgres.APIKeyRepo
 	scopesProvider ValidScopesProvider
 	perms          TeamPermissionChecker
@@ -234,6 +237,9 @@ func (s *APIKeyService) Update(ctx context.Context, orgID, teamID, keyID, actorI
 	if err := s.repo.Update(ctx, keyID, input); err != nil {
 		return nil, err
 	}
+	// Disabling the key, narrowing its scopes or allowlist, or bringing its
+	// expiry forward takes effect on its open sockets now.
+	s.accessChanged(ctx, auth.AccessChange{APIKeyID: keyID})
 
 	// Return the updated key
 	return s.repo.GetByID(ctx, keyID)
@@ -276,6 +282,8 @@ func (s *APIKeyService) Rotate(ctx context.Context, orgID, teamID, keyID, actorI
 	if err := s.repo.RotateKey(ctx, keyID, newHash, newPrefix); err != nil {
 		return nil, err
 	}
+	// Sockets opened with the old secret close: it is no longer a key.
+	s.accessChanged(ctx, auth.AccessChange{APIKeyID: keyID})
 
 	// Return the key with the new raw key (shown once)
 	updated, err := s.repo.GetByID(ctx, keyID)
@@ -300,7 +308,11 @@ func (s *APIKeyService) Revoke(ctx context.Context, teamID, keyID, userID uuid.U
 	if k.CreatedBy != userID && !canManage {
 		return errAPIKeyNotAllowed
 	}
-	return s.repo.SoftRevoke(ctx, keyID, userID)
+	if err := s.repo.SoftRevoke(ctx, keyID, userID); err != nil {
+		return err
+	}
+	s.accessChanged(ctx, auth.AccessChange{APIKeyID: keyID})
+	return nil
 }
 
 func (s *APIKeyService) BulkRevoke(ctx context.Context, teamID, userID uuid.UUID, input domain.BulkRevokeInput) (*domain.BulkRevokeResult, error) {
@@ -310,6 +322,12 @@ func (s *APIKeyService) BulkRevoke(ctx context.Context, teamID, userID uuid.UUID
 	revoked, skipped, err := s.repo.BulkSoftRevoke(ctx, teamID, input.KeyIDs, userID)
 	if err != nil {
 		return nil, err
+	}
+	if revoked > 0 {
+		// Skipped ids were not revoked; waking their sockets is harmless.
+		for _, id := range input.KeyIDs {
+			s.accessChanged(ctx, auth.AccessChange{APIKeyID: id})
+		}
 	}
 	if skipped == nil {
 		skipped = []uuid.UUID{}

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { bulkInviteReasonLabel } from "@/lib/invite-results";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,21 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { deactivateMember, describeDeactivation, type DeactivateResult } from "@/lib/member-actions";
 import { buildAdminUserPatch, buildProfilePatch, formFromUser, maxSessionsError, userEditMode, type UserEditForm } from "@/lib/user-edit";
 import { errorMessage } from "@/lib/errors";
+import { deletionBlockers, describeDeletionBlockers } from "@/lib/account-deletion";
+
+/** Explains a failed admin deletion; a refusal for still holding a role
+ *  nobody else does lists what to hand over first. */
+function toastDeleteUserError(err: unknown) {
+  const blockers = deletionBlockers(err);
+  if (blockers) {
+    toast.error("This user can't be deleted yet", {
+      description: describeDeletionBlockers(blockers, false).join(" "),
+      duration: 10000,
+    });
+    return;
+  }
+  toast.error(errorMessage(err, "Failed to delete user"));
+}
 
 interface SSOStatusProvider { name: string; provider_type: string; label: string; enabled: boolean; }
 interface SSOStatus { enabled: boolean; allow_registration: boolean; enforce_sso?: boolean; providers?: SSOStatusProvider[]; }
@@ -143,7 +159,7 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
   const deleteUser = useMutation({
     mutationFn: (userId: string) => api.del(`/admin/users/${userId}`),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["admin-users"] }); qc.invalidateQueries({ queryKey: ["org-members"] }); toast.success("User deleted"); },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
+    onError: toastDeleteUserError,
   });
 
   const forceLogout = useMutation({
@@ -446,7 +462,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole, canDe
       toast.success(`${u.email} deleted`);
       setOpen(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed");
+      toastDeleteUserError(err);
     }
   };
 
@@ -1334,7 +1350,7 @@ function BulkInviteDialog({ orgId }: { orgId: string }) {
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-warning">Skipped</p>
                   {result.skipped.map((s, i) => (
-                    <p key={i} className="text-xs text-muted-foreground">{s.email} — {s.reason}</p>
+                    <p key={i} className="text-xs text-muted-foreground">{s.email} — {bulkInviteReasonLabel(s.reason)}</p>
                   ))}
                 </div>
               )}
@@ -1342,7 +1358,7 @@ function BulkInviteDialog({ orgId }: { orgId: string }) {
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-destructive">Failed</p>
                   {result.failed.map((f, i) => (
-                    <p key={i} className="text-xs text-muted-foreground">{f.email} — {f.reason}</p>
+                    <p key={i} className="text-xs text-muted-foreground">{f.email} — {bulkInviteReasonLabel(f.reason)}</p>
                   ))}
                 </div>
               )}

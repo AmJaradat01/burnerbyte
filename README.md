@@ -54,6 +54,13 @@ docker compose up -d
 Open <http://localhost:3000> and the setup wizard walks you through creating the
 platform owner account, the organization, outbound SMTP, and your first domain.
 
+The wizard's **Test Connection** buttons will not connect to hosts on a private
+network, such as the bundled MinIO at `minio:9000` or an SMTP relay on your LAN.
+Until setup is complete those endpoints answer anyone, so they refuse private
+addresses rather than let the wizard probe your internal network. The wizard
+shows such a host as "Not tested here"; the settings are still saved, and you
+can test them from **Settings → System** once you are signed in as the admin.
+
 That works on a clean checkout with no `.env` at all (Docker Compose v2.24 or
 newer). On first boot a one-shot `init-secrets` container generates every secret
 the stack needs — the JWT signing key, the encryption key for stored
@@ -192,11 +199,12 @@ skips the installer entirely.
   cached aggregation worker
 - Prometheus metrics at `/metrics`, restricted to loopback and private addresses
 - Rate limiting, account lockout, and a configurable password policy
-- AES-256-GCM encryption at rest for SSO, SMTP and storage credentials
+- AES-256-GCM encryption at rest for SSO, SMTP and storage credentials and
+  webhook signing secrets
 - Runtime configuration from the database with hot reload across processes via
   Redis pub/sub — no restart to change mailer, storage, SSO or platform settings
 - Seven background workers: `cleanup`, `reconciler`, `dns_recheck`,
-  `webhook_retry`, `analytics`, `invite_expiry`, `admin_stats`
+  `webhook_maintenance`, `analytics`, `invite_expiry`, `admin_stats`
 - Optional public demo mode (`/try`), disabled by default
 
 **Interface**
@@ -214,31 +222,31 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 162 operations across 122 paths, in these groups:
+which are served at the root. 168 operations across 128 paths, in these groups:
 
 | Group | Base path |
 |---|---|
 | Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage` |
-| Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}` |
+| Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/login/pending-sessions`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}`, `/auth/resend-verification` |
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
-| SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso` |
+| SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
 | Orgs | `/orgs`, `/orgs/{orgId}`, `/orgs/{orgId}/settings` |
-| Members | `/orgs/{orgId}/members`, `.../members/me`, `.../members/search`, `.../members/{userId}` |
-| Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `/invites/{token}/preview`, `/invites/{token}/accept` |
+| Members | `/orgs/{orgId}/members`, `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
+| Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
 | Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete` |
 | Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
-| Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains` |
+| Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes`, `/inboxes/{id}`, `/inboxes/{id}/extend` |
 | Emails | `/inboxes/{id}/emails` (`?q=` searches), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}` |
 | Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
-| Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats` |
+| Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
 | Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights}` |
 | Audit | `/orgs/{orgId}/audit`, `/orgs/{orgId}/audit/export` |
-| Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}/read` |
+| Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
-| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -256,29 +264,48 @@ headers:
 | `X-BurnerByte-Event` | Event name, e.g. `email.received` |
 | `X-BurnerByte-Delivery-ID` | Same value on every retry of one delivery; use it to de-duplicate |
 | `X-BurnerByte-Timestamp` | Unix seconds at which this attempt was signed |
-| `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret |
-| `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
+| `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret. During a secret rotation's overlap window: a comma-separated list, `v1=<new>,v1=<old>` |
+| `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only, with the current secret. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
 
 To verify: recompute `HMAC-SHA256(secret, X-BurnerByte-Timestamp + "." + raw_body)`,
-compare it in constant time with the hex after `v1=`, and reject the request
-if the timestamp is more than a few minutes from your clock. Use the raw
-request bytes, not re-serialised JSON.
+compare it in constant time with the hex after each `v1=` entry, accept the
+request if any entry matches, and reject it if the timestamp is more than a
+few minutes from your clock. Use the raw request bytes, not re-serialised
+JSON.
 
 ```python
 import hmac, hashlib, time
 def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> bool:
-    if abs(time.time() - int(ts)) > tolerance or not header.startswith("v1="):
+    if abs(time.time() - int(ts)) > tolerance:
         return False
     want = hmac.new(secret, ts.encode() + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(want, header[3:])
+    sigs = [e.strip()[3:] for e in header.split(",") if e.strip().startswith("v1=")]
+    return any(hmac.compare_digest(want, s) for s in sigs)
 ```
+
+**Rotating the secret.** `POST /api/v1/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret`
+(same permission as managing the webhook, `team.webhooks.manage`) returns the
+new secret once. With `{"overlap": "24h"}` (1m to 168h) the old secret keeps
+signing next to the new one until `previous_secret_expires_at`, so a receiver
+that accepts any matching `v1=` entry can switch secrets inside the window
+without rejecting an event. Without an overlap the old secret stops at once.
+A receiver that compares the whole header against a single signature rejects
+deliveries during an overlap; rotate such a receiver without one.
+
+**Storage.** Signing secrets are encrypted at rest with `encryption.key`, like
+SSO, SMTP and storage secrets; without a key they are stored in plaintext and
+the API warns at startup. Secrets stored before a key was set are encrypted in
+place at startup and by the `webhook_maintenance` worker, without changing
+their value. The smtpd process needs the same key to sign deliveries.
 
 Any `2xx` is success. Redirects are not followed — a `3xx` counts as a failed
 attempt — so the configured URL must answer directly. A delivery makes
 `1 + defaults.webhook_max_retries` attempts (backoff 1s, 5s, 25s, then 25s);
 after `defaults.webhook_disable_after` consecutive failed deliveries (default
 20) the webhook is deactivated and `disabled_reason` records why.
-Re-activating it resets the counter.
+`consecutive_failures` and `disable_after` on the webhook show how close it
+is; a success or re-activating it resets the streak. `failure_count` is the
+lifetime number of failed deliveries and is never reset.
 
 ## Frontend routes
 
@@ -324,7 +351,7 @@ Re-activating it resets the counter.
 
 ## Database
 
-49 migrations produce 36 tables, 74 indexes and 8 triggers. Migrations are
+59 migrations produce 37 tables, 77 indexes and 10 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -338,7 +365,8 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `permissions`, `role_permissions`, `notifications`, `sso_providers`,
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
-`daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`
+`daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
+`storage_deletion_queue`
 
 </details>
 

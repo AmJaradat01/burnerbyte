@@ -126,6 +126,33 @@ func (r *SettingsResolver) ResolveMaxInboxTTL(ctx context.Context, assignmentID 
 	return parent
 }
 
+// ResolveMaxInboxTTLWithTeam returns the maximum TTL an inbox on the
+// assignment may have when the assignment belongs to a team with
+// teamSettings: the assignment cascade (ResolveMaxInboxTTL), narrowed by the
+// team's own max_inbox_ttl. Creating, extending and the /my/domains listing
+// all use it, so the limit a client is shown is the limit it is held to.
+func (r *SettingsResolver) ResolveMaxInboxTTLWithTeam(ctx context.Context, assignmentID uuid.UUID, teamSettings *domain.TeamSettings) time.Duration {
+	maxTTL := r.ResolveMaxInboxTTL(ctx, assignmentID)
+	if teamSettings != nil && teamSettings.MaxInboxTTL != nil {
+		if d, err := time.ParseDuration(*teamSettings.MaxInboxTTL); err == nil && d > 0 && (maxTTL <= 0 || d < maxTTL) {
+			maxTTL = d
+		}
+	}
+	return maxTTL
+}
+
+// ResolveInboxTTLs returns the default and maximum TTL for a new inbox on the
+// assignment, with the team's settings applied. The default never exceeds
+// the maximum, whatever the settings say.
+func (r *SettingsResolver) ResolveInboxTTLs(ctx context.Context, assignmentID uuid.UUID, teamSettings *domain.TeamSettings) (defaultTTL, maxTTL time.Duration) {
+	defaultTTL = r.ResolveDefaultInboxTTLWithTeam(ctx, assignmentID, teamSettings)
+	maxTTL = r.ResolveMaxInboxTTLWithTeam(ctx, assignmentID, teamSettings)
+	if maxTTL > 0 && defaultTTL > maxTTL {
+		defaultTTL = maxTTL
+	}
+	return defaultTTL, maxTTL
+}
+
 // ResolveDomainMaxInboxTTL returns the maximum TTL inherited by assignments of
 // a domain. Cascade: domain → org → system default. Non-positive or
 // unparseable values are ignored.

@@ -11,12 +11,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 type DomainAssignmentService struct {
+	accessHook
+
 	db             TxBeginner
 	assignmentRepo *postgres.DomainAssignmentRepo
 	domainRepo     *postgres.DomainRepo
@@ -25,6 +28,25 @@ type DomainAssignmentService struct {
 	inboxRepo      *postgres.InboxRepo
 	redisInboxRepo RedisInboxDeleter
 	defaults       config.DefaultsConfig
+	// defaultsFn, when set, supplies the current platform defaults, so
+	// runtime changes to them apply (see SetDefaultsSource).
+	defaultsFn func() config.DefaultsConfig
+	perms      TeamPermissionChecker
+}
+
+// SetTeamPermissionChecker installs the RBAC check /my/domains runs against
+// the caller's team role. Without one the listing is empty.
+func (s *DomainAssignmentService) SetTeamPermissionChecker(p TeamPermissionChecker) { s.perms = p }
+
+// SetDefaultsSource makes the service read the platform defaults from f
+// (typically cfg.RuntimeDefaults) instead of the copy it was built with.
+func (s *DomainAssignmentService) SetDefaultsSource(f func() config.DefaultsConfig) { s.defaultsFn = f }
+
+func (s *DomainAssignmentService) runtimeDefaults() config.DefaultsConfig {
+	if s.defaultsFn != nil {
+		return s.defaultsFn()
+	}
+	return s.defaults
 }
 
 func NewDomainAssignmentService(
@@ -143,22 +165,49 @@ func (s *DomainAssignmentService) AssignDomain(ctx context.Context, orgID, teamI
 	return a, nil
 }
 
+// ListByUser returns the assignments the caller can create inboxes on, one
+// entry per assignment (so per team), for the /my/domains picker. Each is
+// checked the way creating an inbox is: the team is active, the caller's
+// team role (or org-role fallback) holds team.inboxes.create, and an API key
+// only sees its own team, filtered in the query. default_ttl and max_ttl are
+// the limits creation applies, team settings included.
 func (s *DomainAssignmentService) ListByUser(ctx context.Context, userID uuid.UUID) ([]domain.DomainAssignment, error) {
-	assignments, err := s.assignmentRepo.ListByUser(ctx, userID)
+	var onlyTeam *uuid.UUID
+	if teamID, isKey := auth.APIKeyTeam(ctx); isKey {
+		onlyTeam = &teamID
+	}
+	rows, err := s.assignmentRepo.ListByUser(ctx, userID, onlyTeam)
 	if err != nil {
 		return nil, err
 	}
-	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.defaults)
-	for i := range assignments {
-		maxTTL := resolver.ResolveMaxInboxTTL(ctx, assignments[i].ID)
-		def := resolver.ResolveDefaultInboxTTL(ctx, assignments[i].ID)
-		if def > maxTTL {
-			def = maxTTL
+	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.runtimeDefaults())
+	allowed := map[uuid.UUID]bool{}
+	teams := map[uuid.UUID]*domain.Team{}
+	out := make([]domain.DomainAssignment, 0, len(rows))
+	for _, row := range rows {
+		ok, seen := allowed[row.TeamID]
+		if !seen {
+			ok = requireTeamPermission(ctx, s.perms, userID, row.OrgID, row.TeamID, permInboxesCreate) == nil
+			allowed[row.TeamID] = ok
 		}
-		assignments[i].DefaultTTL = def.String()
-		assignments[i].MaxTTL = maxTTL.String()
+		if !ok {
+			continue
+		}
+		team, loaded := teams[row.TeamID]
+		if !loaded {
+			team, err = s.teamRepo.GetByID(ctx, row.TeamID)
+			if err != nil {
+				return nil, err
+			}
+			teams[row.TeamID] = team
+		}
+		a := row.DomainAssignment
+		def, maxTTL := resolver.ResolveInboxTTLs(ctx, a.ID, &team.Settings)
+		a.DefaultTTL = def.String()
+		a.MaxTTL = maxTTL.String()
+		out = append(out, a)
 	}
-	return assignments, nil
+	return out, nil
 }
 
 func (s *DomainAssignmentService) ListByTeam(ctx context.Context, teamID uuid.UUID, page, perPage int) ([]domain.DomainAssignment, int, error) {
@@ -289,6 +338,8 @@ func (s *DomainAssignmentService) Unassign(ctx context.Context, orgID, teamID, d
 		return nil, err
 	}
 	res.ExpiredInboxes = len(addresses)
+	// The team's inbox streams on this domain lose their inbox.
+	s.accessChanged(ctx, auth.AccessChange{TeamID: teamID})
 	s.dropAddressKeys(ctx, addresses)
 	return res, nil
 }

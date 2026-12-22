@@ -48,6 +48,19 @@ func (c *Claims) IssuedBefore(t time.Time) bool {
 	return c.IssuedAt.Unix() < t.Unix()
 }
 
+// IssuedAtTime returns when the token was minted: to the millisecond from
+// iat_ms when present, otherwise the whole second of iat, otherwise the zero
+// time (which every revocation cut-off treats as older than itself).
+func (c *Claims) IssuedAtTime() time.Time {
+	switch {
+	case c.IssuedAtMs > 0:
+		return time.UnixMilli(c.IssuedAtMs)
+	case c.IssuedAt != nil:
+		return c.IssuedAt.Time
+	}
+	return time.Time{}
+}
+
 // FamilyUUID returns the parsed fam claim, or uuid.Nil when absent/invalid.
 func (c *Claims) FamilyUUID() uuid.UUID {
 	if c.Family == "" {

@@ -290,8 +290,16 @@ type RateLimitConfig struct {
 	// VerificationResend limits "resend verification email" requests, per IP
 	// per hour. Each address is also limited to one mail per few minutes
 	// regardless of how many IPs ask.
-	VerificationResend int      `mapstructure:"verification_resend"`
-	TrustedProxies     []string `mapstructure:"trusted_proxies"`
+	VerificationResend int `mapstructure:"verification_resend"`
+	// Public limits the unauthenticated read endpoints (role definitions,
+	// invite preview, setup/SSO/demo status, API docs), per IP per minute,
+	// in a bucket of their own.
+	Public int `mapstructure:"public"`
+	// APIKey is the budget of each API key, per key per minute. Every key
+	// has its own bucket, separate from its creator's sessions (which use
+	// Authenticated) and from the creator's other keys.
+	APIKey         int      `mapstructure:"api_key"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
 }
 
 type LockoutConfig struct {
@@ -352,6 +360,24 @@ type DefaultsConfig struct {
 	DateFormat           string        `mapstructure:"date_format"`
 	TimeFormat           string        `mapstructure:"time_format"`
 	MaxSessionsPerUser   int           `mapstructure:"max_sessions_per_user"`
+	// ReservedInboxAliases are local parts no inbox may use on any domain,
+	// whether chosen or generated: the administrative mailboxes certificate
+	// authorities send domain-validation mail to (CA/Browser Forum Baseline
+	// Requirements 3.2.2.4.4) and the role mailboxes of RFC 2142, among
+	// others. Matching is case-insensitive. An empty list reserves nothing.
+	ReservedInboxAliases []string `mapstructure:"reserved_inbox_aliases"`
+}
+
+// DefaultReservedInboxAliases is the default for
+// defaults.reserved_inbox_aliases. Whoever receives mail at these addresses
+// can obtain TLS certificates for the domain (admin, administrator,
+// webmaster, hostmaster, postmaster: CA/B BR 3.2.2.4.4), receives abuse and
+// security reports for it (RFC 2142: abuse, noc, security) or impersonates
+// the mail system itself (root, mailer-daemon, noreply).
+var DefaultReservedInboxAliases = []string{
+	"abuse", "admin", "administrator", "hostmaster", "mailer-daemon",
+	"no-reply", "noc", "noreply", "postmaster", "root", "security",
+	"ssl-admin", "webmaster",
 }
 
 type EmailVerificationConfig struct {
@@ -395,6 +421,26 @@ type SecurityConfig struct {
 	// an irreversible action such as deleting the account. Password accounts
 	// confirm such actions with the password instead.
 	ReauthMaxAge time.Duration `mapstructure:"reauth_max_age"`
+	// WSRevalidateInterval is how often an open WebSocket re-checks the
+	// session or API key it was opened with and the permission its stream
+	// needs, closing the socket once either is gone. Revocations made
+	// through the API (sign-out, password change, key revocation, role
+	// changes) close sockets at once; this bounds how long anything else,
+	// such as a key reaching its expiry or a change made directly in the
+	// database, can go unnoticed.
+	WSRevalidateInterval time.Duration `mapstructure:"ws_revalidate_interval"`
+}
+
+// WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
+// 30 seconds and never below one second.
+func (s SecurityConfig) WSRevalidateEvery() time.Duration {
+	switch {
+	case s.WSRevalidateInterval <= 0:
+		return 30 * time.Second
+	case s.WSRevalidateInterval < time.Second:
+		return time.Second
+	}
+	return s.WSRevalidateInterval
 }
 
 // ReauthWindow returns security.reauth_max_age, defaulting to 10 minutes.
@@ -417,8 +463,10 @@ type MetricsConfig struct {
 }
 
 type WorkersConfig struct {
-	DNSRecheckInterval   time.Duration `mapstructure:"dns_recheck_interval"`
-	CleanupInterval      time.Duration `mapstructure:"cleanup_interval"`
+	DNSRecheckInterval time.Duration `mapstructure:"dns_recheck_interval"`
+	CleanupInterval    time.Duration `mapstructure:"cleanup_interval"`
+	// WebhookRetryInterval schedules the webhook maintenance job (secret
+	// encryption and rotation clean-up); the name predates it.
 	WebhookRetryInterval time.Duration `mapstructure:"webhook_retry_interval"`
 	ReconcilerInterval   time.Duration `mapstructure:"reconciler_interval"`
 	AnalyticsInterval    time.Duration `mapstructure:"analytics_interval"`
@@ -602,6 +650,8 @@ func Load() (*Config, error) {
 	v.SetDefault("rate_limit.sso", 30)
 	v.SetDefault("rate_limit.token", 10)
 	v.SetDefault("rate_limit.verification_resend", 5)
+	v.SetDefault("rate_limit.public", 120)
+	v.SetDefault("rate_limit.api_key", 300)
 	// CIDRs whose X-Forwarded-For is trusted for client-IP resolution.
 	v.SetDefault("rate_limit.trusted_proxies", []string{})
 
@@ -636,6 +686,7 @@ func Load() (*Config, error) {
 	v.SetDefault("defaults.password_reset_ttl", "1h")
 	v.SetDefault("defaults.invite_expiry_ttl", "48h")
 	v.SetDefault("defaults.invite_mx_check", "on")
+	v.SetDefault("defaults.reserved_inbox_aliases", DefaultReservedInboxAliases)
 	v.SetDefault("defaults.presigned_url_ttl", "15m")
 	v.SetDefault("defaults.webhook_timeout", "10s")
 	v.SetDefault("defaults.analytics_cache_ttl", "2h")
@@ -661,6 +712,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.require_email_verification", false)
 	v.SetDefault("security.enforce_sso_for_system_admins", false)
 	v.SetDefault("security.reauth_max_age", "10m")
+	v.SetDefault("security.ws_revalidate_interval", "30s")
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")
