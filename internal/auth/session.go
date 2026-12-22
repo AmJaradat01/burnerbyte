@@ -225,6 +225,31 @@ func incrWindow(ctx context.Context, rdb redis.Scripter, key string, window time
 	return res[0], time.Duration(res[1]) * time.Millisecond, nil
 }
 
+func reauthFailuresKey(sessionID string) string {
+	return "lockout:v2:reauth:" + lockoutDigest("session", sessionID) + ":failures"
+}
+
+// RecordReauthFailure counts a failed password re-verification (confirming
+// a password change, account deletion or org deletion) on one session and
+// returns how many there have been in a row within the lockout window.
+// The window starts with the first failure; ResetReauthFailures clears it.
+func (l *Lockout) RecordReauthFailure(ctx context.Context, sessionID string) (int64, error) {
+	if l == nil || l.rdb == nil {
+		return 0, nil
+	}
+	n, _, err := incrWindow(ctx, l.rdb, reauthFailuresKey(sessionID), l.limits().duration)
+	return n, err
+}
+
+// ResetReauthFailures clears the session's re-verification failures, after
+// a correct password or once the session has been revoked for them.
+func (l *Lockout) ResetReauthFailures(ctx context.Context, sessionID string) error {
+	if l == nil || l.rdb == nil {
+		return nil
+	}
+	return l.rdb.Del(ctx, reauthFailuresKey(sessionID)).Err()
+}
+
 // RecordSuccess clears this IP's failures for email and marks the IP as
 // trusted for the address, exempting it from the account-wide lock.
 func (l *Lockout) RecordSuccess(ctx context.Context, email, ip string) error {

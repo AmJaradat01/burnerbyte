@@ -308,3 +308,22 @@ func TestReservedInboxAliases(t *testing.T) {
 		t.Errorf("reserved_inbox_aliases: [] = %v, want none", l)
 	}
 }
+
+// security.reauth_max_failures defaults to 5, and 0 (disabled) set through
+// the environment is honoured rather than replaced by the default.
+func TestReauthMaxFailures(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.Security.ReauthMaxFailures != 5 {
+		t.Errorf("security.reauth_max_failures = %d, want 5", cfg.Security.ReauthMaxFailures)
+	}
+	t.Setenv("BB_SECURITY_REAUTH_MAX_FAILURES", "0")
+	if cfg, err = Load(); err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.Security.ReauthMaxFailures != 0 {
+		t.Errorf("security.reauth_max_failures = %d with the env set to 0, want 0", cfg.Security.ReauthMaxFailures)
+	}
+}

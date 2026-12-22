@@ -1078,6 +1078,21 @@
           }
         }
       },
+      "ReauthSessionRevoked": {
+        "type": "object",
+        "description": "The session was signed out after too many wrong passwords in a row while confirming a sensitive action (security.reauth_max_failures).",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "session_revoked_reauth"
+            ]
+          }
+        }
+      },
       "AccountDeletionBlocked": {
         "type": "object",
         "description": "Account deletion refused: the account still holds a role nobody else does. Hand these over (or delete the organizations/teams) first.",
@@ -2200,6 +2215,16 @@
           "403": {
             "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
           },
+          "401": {
+            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReauthSessionRevoked"
+                }
+              }
+            }
+          },
           "423": {
             "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
             "headers": {
@@ -2293,6 +2318,16 @@
           },
           "403": {
             "description": "Password changes disabled (SSO enforced) or API key used"
+          },
+          "401": {
+            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReauthSessionRevoked"
+                }
+              }
+            }
           },
           "423": {
             "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
@@ -3468,6 +3503,16 @@
           },
           "500": {
             "description": "Identity could not be verified or the organization could not be deleted"
+          },
+          "401": {
+            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReauthSessionRevoked"
+                }
+              }
+            }
           },
           "423": {
             "description": "Too many failed password attempts (code `locked`): the same lockout as sign-in, keyed on the account address and client IP. Failures here count toward the sign-in lockout and vice versa; while locked the password is not checked. See `retry_after` / Retry-After.",
