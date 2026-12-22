@@ -283,3 +283,23 @@ func (r *SessionRepo) scanOne(ctx context.Context, query string, args ...any) (*
 	}
 	return &s, nil
 }
+
+// FamilyActive reports whether the user's sign-in (token family) still has a
+// session that is neither revoked nor expired. Every way a sign-in ends —
+// sign-out, revocation, the session limit, refresh-token reuse, a password
+// change, account deletion — leaves no such row, so long-lived connections
+// use it to find out that the sign-in they were opened from is gone. A
+// refresh replaces the live row inside one transaction, so a family is never
+// seen without one mid-rotation.
+func (r *SessionRepo) FamilyActive(ctx context.Context, userID, family uuid.UUID) (bool, error) {
+	var live bool
+	err := r.db.QueryRow(ctx,
+		`SELECT EXISTS(
+			SELECT 1 FROM sessions
+			WHERE token_family = $1 AND user_id = $2 AND revoked = FALSE AND expires_at > NOW()
+		)`, family, userID).Scan(&live)
+	if err != nil {
+		return false, fmt.Errorf("check session family: %w", err)
+	}
+	return live, nil
+}

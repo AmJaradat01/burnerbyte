@@ -395,6 +395,26 @@ type SecurityConfig struct {
 	// an irreversible action such as deleting the account. Password accounts
 	// confirm such actions with the password instead.
 	ReauthMaxAge time.Duration `mapstructure:"reauth_max_age"`
+	// WSRevalidateInterval is how often an open WebSocket re-checks the
+	// session or API key it was opened with and the permission its stream
+	// needs, closing the socket once either is gone. Revocations made
+	// through the API (sign-out, password change, key revocation, role
+	// changes) close sockets at once; this bounds how long anything else,
+	// such as a key reaching its expiry or a change made directly in the
+	// database, can go unnoticed.
+	WSRevalidateInterval time.Duration `mapstructure:"ws_revalidate_interval"`
+}
+
+// WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
+// 30 seconds and never below one second.
+func (s SecurityConfig) WSRevalidateEvery() time.Duration {
+	switch {
+	case s.WSRevalidateInterval <= 0:
+		return 30 * time.Second
+	case s.WSRevalidateInterval < time.Second:
+		return time.Second
+	}
+	return s.WSRevalidateInterval
 }
 
 // ReauthWindow returns security.reauth_max_age, defaulting to 10 minutes.
@@ -661,6 +681,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.require_email_verification", false)
 	v.SetDefault("security.enforce_sso_for_system_admins", false)
 	v.SetDefault("security.reauth_max_age", "10m")
+	v.SetDefault("security.ws_revalidate_interval", "30s")
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")

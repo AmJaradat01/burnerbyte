@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -21,6 +22,8 @@ import (
 )
 
 type TeamService struct {
+	accessHook
+
 	pool        TxBeginner
 	teamRepo    *postgres.TeamRepo
 	orgRepo     *postgres.OrgRepo
@@ -520,7 +523,18 @@ func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error
 			slog.Warn("failed to cascade invite revocation on team delete", "team_id", id, "error", err)
 		}
 	}
-	return s.teamRepo.Delete(ctx, id)
+	if err := s.teamRepo.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.teamAccessChanged(ctx, id)
+	return nil
+}
+
+// teamAccessChanged wakes the live inbox streams on the team's domains, so a
+// member removed or demoted, or a team archived, deleted or moved, stops
+// streaming at once rather than at the next periodic check.
+func (s *TeamService) teamAccessChanged(ctx context.Context, teamID uuid.UUID) {
+	s.accessChanged(ctx, auth.AccessChange{TeamID: teamID})
 }
 
 func (s *TeamService) ArchiveTeam(ctx context.Context, orgID, id uuid.UUID) (*domain.Team, error) {
@@ -537,6 +551,7 @@ func (s *TeamService) ArchiveTeam(ctx context.Context, orgID, id uuid.UUID) (*do
 	if err := s.teamRepo.SetArchived(ctx, id, true); err != nil {
 		return nil, err
 	}
+	s.teamAccessChanged(ctx, id)
 	// Cascade invite revocation after archiving
 	if s.orgSvc != nil {
 		if err := s.orgSvc.CascadeTeamInviteRevocation(ctx, id); err != nil {
@@ -620,6 +635,7 @@ func (s *TeamService) LeaveTeam(ctx context.Context, orgID, teamID, userID uuid.
 	if err != nil {
 		return err
 	}
+	s.teamAccessChanged(ctx, teamID)
 	s.dropInboxKeys(ctx, addrs)
 	return nil
 }
@@ -741,6 +757,7 @@ func (s *TeamService) BulkRemoveMembers(ctx context.Context, teamID uuid.UUID, u
 	if err != nil {
 		return nil, err
 	}
+	s.teamAccessChanged(ctx, teamID)
 	s.dropInboxKeys(ctx, addrs)
 	return result, nil
 }
@@ -779,7 +796,7 @@ func (s *TeamService) ChangeRole(ctx context.Context, teamID, userID uuid.UUID, 
 	if !rbac.ValidTeamRole(role) {
 		return fmt.Errorf("invalid role: %s", role)
 	}
-	return withTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, teamID); err != nil {
 			return err
 		}
@@ -802,6 +819,11 @@ func (s *TeamService) ChangeRole(ctx context.Context, teamID, userID uuid.UUID, 
 		}
 		return teamRepoTx.UpdateMemberRole(ctx, userID, teamID, role)
 	})
+	if err != nil {
+		return err
+	}
+	s.teamAccessChanged(ctx, teamID)
+	return nil
 }
 
 func (s *TeamService) RemoveMember(ctx context.Context, teamID, userID uuid.UUID) error {
@@ -820,6 +842,7 @@ func (s *TeamService) RemoveMember(ctx context.Context, teamID, userID uuid.UUID
 	if err != nil {
 		return err
 	}
+	s.teamAccessChanged(ctx, teamID)
 	s.dropInboxKeys(ctx, addrs)
 	return nil
 }
@@ -929,6 +952,7 @@ func (s *TeamService) TransferTeam(ctx context.Context, orgID, teamID, targetOrg
 	if err != nil {
 		return nil, err
 	}
+	s.teamAccessChanged(ctx, teamID)
 	s.dropInboxKeys(ctx, addrs)
 
 	// Pending invites made in the source org must not put anyone into the

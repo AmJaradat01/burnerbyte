@@ -212,6 +212,13 @@ func main() {
 		})
 	}
 	sessionRevCache := auth.NewSessionRevocationCache(rdb, cfg.JWT.AccessTTL)
+	// Live sockets (/ws/*) re-validate when access is withdrawn: every
+	// revocation and membership or role change is announced to this
+	// instance's sockets and, over Redis, to every other instance's.
+	accessRegistry := realtime.NewAccessRegistry()
+	accessPublisher := realtime.NewAccessPublisher(rdb, accessRegistry)
+	accessPublisher.Subscribe(ctx)
+	sessionRevCache.SetAccessNotifier(accessPublisher)
 	authSvc := service.NewAuthService(pool, userRepo, sessionRepo, resetRepo, postgres.NewEmailVerificationRepo(pool), orgRepo, ssoIdentityRepo, ssoProviderRepo, teamRepo, ssoDomainMappingRepo, tokenMgr, lockout, ml, cfg, sessionRevCache, auth.NewPendingLoginStore(rdb, 5*time.Minute), auth.NewSSOCodeStore(rdb, 60*time.Second))
 	orgSvc := service.NewOrgService(pool, orgRepo, teamRepo, userRepo, ssoProviderRepo, ml, cfg.Server.FrontendURL, cfg.Defaults.InviteExpiryTTL)
 	redisInboxRepo := redisrepo.NewInboxRepo(rdb)
@@ -223,6 +230,12 @@ func main() {
 	teamSvc.SetOrgService(orgSvc)
 	assignmentSvc := service.NewDomainAssignmentService(pool, assignmentRepo, domainRepo, orgRepo, teamRepo, inboxRepo, redisInboxRepo, cfg.Defaults)
 	inboxSvc := service.NewInboxService(pool, inboxRepo, redisInboxRepo, assignmentRepo, domainRepo, orgRepo, teamRepo, counterRepo, cfg)
+	authSvc.SetAccessNotifier(accessPublisher)
+	orgSvc.SetAccessNotifier(accessPublisher)
+	domainSvc.SetAccessNotifier(accessPublisher)
+	teamSvc.SetAccessNotifier(accessPublisher)
+	assignmentSvc.SetAccessNotifier(accessPublisher)
+	inboxSvc.SetAccessNotifier(accessPublisher)
 	// Pass explicit nil interface when attachments are disabled to avoid
 	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
 	var emailAttachmentCleaner service.AttachmentCleaner
@@ -254,6 +267,9 @@ func main() {
 			return
 		}
 		slog.Info("rbac permission cache reloaded")
+		// A role's permissions changed: any open stream may have lost the
+		// permission it needs.
+		accessRegistry.Notify(auth.AccessChange{All: true})
 	})
 	invalidateRBAC := func(ctx context.Context) {
 		if err := permCache.Refresh(ctx); err != nil {
@@ -261,9 +277,12 @@ func main() {
 		}
 		if err := cfgsync.Publish(ctx, rdb, cfgsync.KeyRBAC); err != nil {
 			slog.Error("failed to broadcast permission cache invalidation", "error", err)
+			// This instance will not hear its own broadcast either.
+			accessRegistry.Notify(auth.AccessChange{All: true})
 		}
 	}
 	apikeySvc := service.NewAPIKeyService(apikeyRepo, service.WithScopesProvider(permCache.TeamPermissionKeys))
+	apikeySvc.SetAccessNotifier(accessPublisher)
 	auditSvc := service.NewAuditService(auditRepo)
 	analyticsSvc := service.NewAnalyticsService(analyticsRepo)
 
@@ -329,9 +348,15 @@ func main() {
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
-	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins)
-	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins)
-	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins)
+	// Every open socket re-checks its session or API key and its stream's
+	// permission with the same rules as the auth middleware, on a timer and
+	// whenever an access change selects it.
+	socketGuard := handler.NewLiveSocketGuard(
+		auth.NewRevalidator(userRepo, apikeyRepo, sessionRevCache, sessionRepo, cfg.JWT.AccessTTL),
+		accessRegistry, cfg.Security.WSRevalidateEvery())
+	wsHandler := handler.NewWSHandler(hub, inboxSvc, cfg.CORS.AllowedOrigins, socketGuard)
+	notifWSHandler := handler.NewNotifWSHandler(notifHub, cfg.CORS.AllowedOrigins, socketGuard)
+	adminWSHandler := handler.NewAdminWSHandler(adminHub, cfg.CORS.AllowedOrigins, socketGuard)
 
 	// Auth middleware. One-time WebSocket tickets are honoured only by
 	// wsAuthMw, which is mounted on the /ws/* upgrade routes alone.

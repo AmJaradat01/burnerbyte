@@ -32,6 +32,8 @@ const maxActiveInboxesPerUser = 50
 const defaultDemoMaxInboxes = 200
 
 type InboxService struct {
+	accessHook
+
 	db             TxBeginner
 	inboxRepo      *postgres.InboxRepo
 	redisInboxRepo RedisInboxStore
@@ -456,6 +458,7 @@ func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) (*
 	if err := s.inboxRepo.Delete(ctx, id); err != nil {
 		return nil, err
 	}
+	s.accessChanged(ctx, auth.AccessChange{InboxID: id})
 
 	if err := s.redisInboxRepo.Delete(ctx, inbox.FullAddress); err != nil {
 		slog.Error("redis: failed to delete inbox cache", "address", inbox.FullAddress, "error", err)
