@@ -72,7 +72,7 @@ export default function SessionsPage() {
   if (isError) return <ErrorState message="Failed to load sessions" onRetry={() => refetch()} />;
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-4xl space-y-6">
       <div className="flex items-center gap-2">
         <Link href="/profile">
           <Button variant="ghost" size="sm" className="gap-1.5"><ArrowLeft className="h-4 w-4" /> Back to Profile</Button>
@@ -157,7 +157,7 @@ export default function SessionsPage() {
       </Dialog>
 
       <Card>
-        <CardContent className="overflow-x-auto pt-6">
+        <CardContent className="@container overflow-x-auto pt-6">
           {isLoading ? (
             <div className="space-y-2">{[1,2,3].map(i => <Skeleton key={i} className="h-10 w-full" />)}</div>
           ) : (!sessions || sessions.length === 0) ? (
@@ -167,10 +167,10 @@ export default function SessionsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Device</TableHead>
-                  <TableHead className="hidden sm:table-cell">IP</TableHead>
-                  <TableHead className="hidden md:table-cell">Last Active</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead><span className="sr-only">Actions</span></TableHead>
+                  <TableHead className="hidden @xl:table-cell">IP</TableHead>
+                  <TableHead className="hidden @3xl:table-cell">Last Active</TableHead>
+                  <TableHead className="hidden @lg:table-cell">Expires</TableHead>
+                  <TableHead className="w-0"><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -178,30 +178,35 @@ export default function SessionsPage() {
                   // The server marks the session this request came from.
                   const isCurrent = s.current === true;
                   const parsed = parseUserAgent(s.user_agent);
+                  const lastActive = s.last_used_at
+                    ? new Date(s.last_used_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+                    : "—";
                   return (
                   <TableRow key={s.id} className={isCurrent ? "bg-success/5" : ""}>
                     <TableCell>
                       <div className="flex items-center gap-2">
                         {getDeviceIcon(parsed.device)}
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-x-1.5">
                             <span className="text-sm font-medium truncate">{parsed.browser} · {parsed.os}</span>
                             {isCurrent && <Badge className="bg-success/10 text-success border-success/20 text-[10px] px-1">Current</Badge>}
                           </div>
                           {s.sso_provider_name && <p className="text-xs text-muted-foreground">via {s.sso_provider_name}</p>}
+                          {/* Columns hidden in a narrow card fold into this line. */}
+                          <p className="text-xs text-muted-foreground @3xl:hidden">
+                            <span className="font-mono @xl:hidden">{s.ip_address ?? "—"} · </span>
+                            Active {lastActive}
+                          </p>
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell className="font-mono text-xs hidden sm:table-cell">{s.ip_address ?? "—"}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground hidden md:table-cell">{s.last_used_at ? new Date(s.last_used_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—"}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{new Date(s.expires_at).toLocaleDateString()}</TableCell>
-                    <TableCell>
+                    <TableCell className="font-mono text-xs whitespace-nowrap hidden @xl:table-cell">{s.ip_address ?? "—"}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap hidden @3xl:table-cell">{lastActive}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap hidden @lg:table-cell">{new Date(s.expires_at).toLocaleDateString()}</TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
                       {!isCurrent && <Button variant="ghost" size="sm" onClick={() => revoke.mutate(s.id)} aria-label={`Revoke session from ${parsed.browser} on ${parsed.os}`}>Revoke</Button>}
                       {isCurrent && (
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs text-muted-foreground">This device</span>
-                          <Button variant="ghost" size="sm" onClick={() => setSignOutOpen(true)} aria-label="Sign out of this device">Sign out</Button>
-                        </div>
+                        <Button variant="ghost" size="sm" onClick={() => setSignOutOpen(true)} aria-label="Sign out of this device">Sign out</Button>
                       )}
                     </TableCell>
                   </TableRow>
