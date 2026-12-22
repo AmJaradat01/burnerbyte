@@ -338,6 +338,8 @@ lifetime number of failed deliveries and is never reset.
 | ![Dashboard](web/public/screenshots/dashboard.png) **Dashboard** — volume, activity and storage at a glance | ![Domains](web/public/screenshots/domains.png) **Domains** — DNS verification state per domain |
 | ![Teams](web/public/screenshots/teams.png) **Teams** — members, domains and inbox counts | ![Analytics](web/public/screenshots/analytics.png) **Analytics** — time series, peak hours, top senders |
 | ![Audit log](web/public/screenshots/audit.png) **Audit log** — filterable trail with CSV export | ![Settings](web/public/screenshots/settings.png) **Settings** — org, members, roles, SSO and system config |
+| ![Webhooks](web/public/screenshots/webhooks.png) **Webhooks** — signed deliveries, health and failure streaks | ![Roles](web/public/screenshots/roles.png) **Roles** — built-in and custom roles with their permissions |
+| ![API keys](web/public/screenshots/api-keys.png) **API keys** — scoped, expiring keys per team | ![Sessions](web/public/screenshots/sessions.png) **Sessions** — every signed-in device, revocable one by one |
 
 ## Tech stack
 
