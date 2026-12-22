@@ -353,7 +353,7 @@ lifetime number of failed deliveries and is never reset.
 
 ## Database
 
-59 migrations produce 37 tables, 77 indexes and 10 triggers. Migrations are
+60 migrations produce 37 tables, 85 indexes and 10 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
