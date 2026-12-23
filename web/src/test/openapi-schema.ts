@@ -115,3 +115,24 @@ export function validateBody(doc: OpenAPIDocument, schemaName: string, value: un
   check(schemaName, root, JSON.parse(JSON.stringify(value)));
   return errors;
 }
+
+interface OpenAPIParameter {
+  $ref?: string;
+  name?: string;
+  in?: string;
+  schema?: OpenAPISchema;
+}
+
+/** The query parameters an operation documents, with $refs resolved. */
+export function queryParameters(doc: OpenAPIDocument, path: string, method = "get"): Map<string, OpenAPISchema | undefined> {
+  const raw = doc as unknown as {
+    paths: Record<string, Record<string, { parameters?: OpenAPIParameter[] }>>;
+    components: { parameters?: Record<string, OpenAPIParameter> };
+  };
+  const out = new Map<string, OpenAPISchema | undefined>();
+  for (const p of raw.paths[path]?.[method]?.parameters ?? []) {
+    const param = p.$ref ? raw.components.parameters?.[p.$ref.split("/").pop() ?? ""] : p;
+    if (param?.in === "query" && param.name) out.set(param.name, param.schema);
+  }
+  return out;
+}

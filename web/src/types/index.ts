@@ -123,11 +123,17 @@ export interface Inbox {
   domain_name?: string;
   email_count: number;
   unread_count: number;
+  org_id?: string;
+  team_id?: string;
+  /** When the newest stored email arrived; absent while the inbox is empty. */
+  last_email_at?: string;
 }
 
 export interface EmailSummary {
   id: string;
   from_address: string;
+  /** Display name from the From header, when it has one. */
+  from_name?: string;
   subject?: string;
   snippet: string;
   has_attachments: boolean;
@@ -370,3 +376,22 @@ export interface Invite {
 
 /** A team membership of the signed-in user (GET /orgs/{id}/members/me/teams). */
 export type { MyTeamRole } from "@/lib/permissions";
+
+/** Outcome of one id in a bulk request. */
+export type BulkItemStatus = "ok" | "forbidden" | "not_found" | "failed";
+
+export interface BulkItemResult {
+  id: string;
+  status: BulkItemStatus;
+  error?: string;
+}
+
+/** Response of the bulk endpoints: one result per distinct id, in request order. */
+export interface BulkResult {
+  action: string;
+  results: BulkItemResult[];
+  ok: number;
+  forbidden: number;
+  not_found: number;
+  failed: number;
+}

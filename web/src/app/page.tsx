@@ -27,7 +27,8 @@ import { myDomainLabel } from "@/lib/assignments";
 import { pickAssignment, readLastAssignment, rememberLastAssignment } from "@/lib/last-assignment";
 import { useOrgStore } from "@/stores/org-store";
 import { LandingPage } from "@/components/landing/landing-page";
-import type { Inbox, PaginatedResponse, DomainAssignment } from "@/types";
+import { runBulk, summarizeBulk } from "@/lib/bulk";
+import type { BulkResult, Inbox, PaginatedResponse, DomainAssignment } from "@/types";
 
 export default function RootPage() {
   const user = useAuthStore((s) => s.user);
@@ -172,34 +173,23 @@ function HomePage() {
     },
   });
 
-  const bulkDelete = useCallback(async () => {
+  // One request per 100 inboxes (POST /inboxes/bulk); the result says, per
+  // inbox, whether it went through. The /inboxes page has the full tools.
+  const runHomeBulk = useCallback(async (action: "delete" | "extend") => {
     if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
     try {
-      await Promise.allSettled(ids.map((id) => api.del(`/inboxes/${id}`)));
-      qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-      toast.success(`${ids.length} inbox${ids.length > 1 ? "es" : ""} deleted`);
+      const res = await runBulk(action, Array.from(selectedIds), (ids) => api.post<BulkResult>("/inboxes/bulk", { action, ids }));
+      const summary = summarizeBulk(res, ["inbox", "inboxes"], action === "delete" ? "deleted" : "renewed");
+      if (res.ok === res.results.length) toast.success(summary);
+      else toast.warning(summary);
       setSelectedIds(new Set());
-    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed"); }
-  }, [selectedIds, qc]);
-
-  const bulkRenew = useCallback(async () => {
-    if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
-    try {
-      const results = await Promise.allSettled(ids.map((id) => api.post(`/inboxes/${id}/extend`, {})));
-      const failed = results.filter((r) => r.status === "rejected");
-      const expired = failed.filter((r) => r.reason instanceof ApiError && r.reason.status === 404);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed");
+    } finally {
       qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-      if (expired.length > 0 && expired.length === failed.length) {
-        toast.error(`${expired.length} inbox${expired.length > 1 ? "es" : ""} already expired`);
-      } else if (failed.length > 0) {
-        toast.error(`${failed.length} inbox${failed.length > 1 ? "es" : ""} failed to renew`);
-      } else {
-        toast.success(`${ids.length} inbox${ids.length > 1 ? "es" : ""} renewed`);
-      }
-      setSelectedIds(new Set());
-    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed"); }
+      qc.invalidateQueries({ queryKey: ["inboxes"] });
+      if (action === "delete") qc.invalidateQueries({ queryKey: ["notifications"] });
+    }
   }, [selectedIds, qc]);
 
   const toggleSelect = useCallback((id: string) => {
@@ -238,6 +228,7 @@ function HomePage() {
                   {data.total}
                 </span>
               )}
+              <Link href="/inboxes" className="text-xs font-medium text-primary hover:underline">View all</Link>
             </div>
             <div className="relative w-44 sm:w-56 shrink-0">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" aria-hidden="true" />
@@ -263,12 +254,19 @@ function HomePage() {
               {selectedIds.size > 0 && (
                 <div className="flex items-center gap-2 mb-3 p-2 rounded-lg border bg-muted/30 animate-in fade-in duration-150">
                   <span className="text-xs font-medium text-muted-foreground">{selectedIds.size} selected</span>
-                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={bulkRenew}>
+                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => runHomeBulk("extend")}>
                     <Timer className="h-3 w-3" /> Renew all
                   </Button>
-                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive hover:text-destructive" onClick={bulkDelete}>
-                    <Trash2 className="h-3 w-3" /> Delete all
-                  </Button>
+                  <ConfirmDialog
+                    trigger={
+                      <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive hover:text-destructive">
+                        <Trash2 className="h-3 w-3" /> Delete all
+                      </Button>
+                    }
+                    title={`Delete ${selectedIds.size} ${selectedIds.size === 1 ? "inbox" : "inboxes"}?`}
+                    description={`Permanently delete ${selectedIds.size} ${selectedIds.size === 1 ? "inbox" : "inboxes"} and all their emails.`}
+                    onConfirm={() => runHomeBulk("delete")}
+                  />
                   <button className="ml-auto text-xs text-muted-foreground hover:text-foreground transition-colors duration-150" onClick={() => setSelectedIds(new Set())}>Clear</button>
                 </div>
               )}

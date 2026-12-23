@@ -318,6 +318,15 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Action columns:** Ghost buttons (`button-ghost`) for inline actions; do not nest cards or use raised buttons inside table cells.
 - **Density:** Default row height matches input height (36px) for visual alignment between editable and read-only data.
 
+### Search, Filters and Bulk Selection
+
+- **Filter state lives in the URL.** Search text, filter chips, date range, sort and page are query parameters (defaults left out), so a filtered list survives a reload and can be shared. The search box is debounced (300 ms) and the server does the filtering and paging.
+- **Filter chips:** Pill buttons with `aria-pressed`; a segmented group for mutually exclusive choices (All / Unread / Read, inbox status). Active chips use the primary tint. "Clear filters" appears only while something narrows the list, and the empty state for a filtered list says so and offers the same action.
+- **Matches are highlighted** with `<mark>` (amber tint) in the sender, subject and snippet. The search is taken literally: no wildcards, no regex.
+- **Selection:** A native checkbox per row (keyboard and screen readers treat it as one), a page-level checkbox that is mixed when part of the page is selected, and Shift-click to select a range from the last row clicked. Changing a filter clears the selection.
+- **Action bar:** While rows are selected, a toolbar (`role="toolbar"`) shows the count and the actions; it is sticky and wraps to two lines in narrow places. Destructive actions confirm with the count in the title and on the button ("Delete 5"). While an action runs, the bar shows its progress.
+- **Results:** One toast summarising what happened ("13 inboxes renewed, 2 failed"); when anything was not processed, the toast carries a Details button listing each item and the reason.
+
 ### Toasts (Sonner)
 
 - **Shape:** Rounded-md, elevated shadow, bottom-right placement.

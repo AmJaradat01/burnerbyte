@@ -151,45 +151,99 @@ func (r *InboxRepo) ListInboxTeamsForUser(ctx context.Context, userID uuid.UUID)
 // listByUser lists userID's inboxes. A nil teamIDs lists across every team; a
 // non-nil one (even empty) restricts the result to those teams' assignments.
 func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, teamIDs []uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
-	where := `WHERE i.created_by = $1` + statusClause(status)
+	return r.ListForUser(ctx, userID, teamIDs, domain.InboxFilter{Status: status, Search: search}, page, perPage)
+}
+
+// inboxSortOrder maps a sort order to its ORDER BY. Every order ends with the
+// id, so rows that tie keep their place from one page to the next.
+func inboxSortOrder(sort string) string {
+	switch sort {
+	case domain.InboxSortCreatedAsc:
+		return `i.created_at ASC, i.id ASC`
+	case domain.InboxSortExpiresAsc:
+		return `i.expires_at ASC, i.id ASC`
+	case domain.InboxSortExpiresDesc:
+		return `i.expires_at DESC, i.id DESC`
+	case domain.InboxSortLastMailDesc:
+		// Inboxes without mail last.
+		return `last_email_at DESC NULLS LAST, i.created_at DESC, i.id DESC`
+	case domain.InboxSortLastMailAsc:
+		return `last_email_at ASC NULLS LAST, i.created_at DESC, i.id DESC`
+	default:
+		return `i.created_at DESC, i.id DESC`
+	}
+}
+
+// ListForUser lists userID's inboxes narrowed by f. A nil teamIDs lists
+// across every team; a non-nil one (even empty) restricts the result to those
+// teams' assignments. Each row carries its email and unread counts and the
+// time of its newest email.
+func (r *InboxRepo) ListForUser(ctx context.Context, userID uuid.UUID, teamIDs []uuid.UUID, f domain.InboxFilter, page, perPage int) ([]domain.Inbox, int, error) {
 	args := []any{userID}
+	where := `WHERE i.created_by = $1`
+	switch f.Status {
+	case domain.InboxStatusExpiring:
+		args = append(args, domain.InboxExpiringSoon.Seconds())
+		where += fmt.Sprintf(` AND i.is_active = TRUE AND i.expires_at > NOW() AND i.expires_at <= NOW() + make_interval(secs => $%d)`, len(args))
+	default:
+		where += statusClause(f.Status)
+	}
 	if teamIDs != nil {
 		args = append(args, teamIDs)
-		where += fmt.Sprintf(` AND i.domain_assignment_id IN (SELECT da.id FROM domain_assignments da WHERE da.team_id = ANY($%d))`, len(args))
+		where += fmt.Sprintf(` AND da.team_id = ANY($%d::uuid[])`, len(args))
 	}
-	if search != "" {
+	if f.TeamID != nil {
+		args = append(args, *f.TeamID)
+		where += fmt.Sprintf(` AND da.team_id = $%d`, len(args))
+	}
+	if f.DomainID != nil {
+		args = append(args, *f.DomainID)
+		where += fmt.Sprintf(` AND i.domain_id = $%d`, len(args))
+	}
+	if f.Search != "" {
 		// Escape LIKE metacharacters so the search is a literal substring
 		// match: "%" or "_" in the query used to act as wildcards.
-		args = append(args, "%"+EscapeLike(search)+"%")
+		args = append(args, "%"+EscapeLike(f.Search)+"%")
 		where += fmt.Sprintf(` AND i.full_address ILIKE $%d ESCAPE '\'`, len(args))
 	}
+	if f.HasUnread {
+		where += ` AND EXISTS (SELECT 1 FROM emails e WHERE e.inbox_id = i.id AND e.is_read = FALSE)`
+	}
+	from := `FROM inboxes i
+		 JOIN domains d ON i.domain_id = d.id
+		 JOIN domain_assignments da ON da.id = i.domain_assignment_id `
 
 	var total int
-	if err := r.db.QueryRow(ctx,
-		`SELECT COUNT(*) FROM inboxes i JOIN domains d ON i.domain_id = d.id `+where, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) `+from+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
+	if page < 1 {
+		page = 1
+	}
 	offset := (page - 1) * perPage
 	limitIdx, offsetIdx := len(args)+1, len(args)+2
 	args = append(args, perPage, offset)
 	rows, err := r.db.Query(ctx,
 		`SELECT i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
 		        (i.is_active AND i.expires_at > NOW()), i.expires_at, i.created_at, i.original_ttl, d.domain_name,
+		        d.org_id, da.team_id,
 		        (SELECT COUNT(*) FROM emails e WHERE e.inbox_id = i.id),
-		        (SELECT COUNT(*) FROM emails e WHERE e.inbox_id = i.id AND e.is_read = FALSE)
-		 FROM inboxes i JOIN domains d ON i.domain_id = d.id `+where+
-			fmt.Sprintf(` ORDER BY i.created_at DESC LIMIT $%d OFFSET $%d`, limitIdx, offsetIdx), args...)
+		        (SELECT COUNT(*) FROM emails e WHERE e.inbox_id = i.id AND e.is_read = FALSE),
+		        (SELECT MAX(e.received_at) FROM emails e WHERE e.inbox_id = i.id) AS last_email_at
+		 `+from+where+
+			fmt.Sprintf(` ORDER BY %s LIMIT $%d OFFSET $%d`, inboxSortOrder(f.Sort), limitIdx, offsetIdx), args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	var inboxes []domain.Inbox
+	inboxes := []domain.Inbox{}
 	for rows.Next() {
 		var i domain.Inbox
 		if err := rows.Scan(&i.ID, &i.DomainAssignmentID, &i.DomainID, &i.CreatedBy, &i.Address, &i.FullAddress,
-			&i.IsActive, &i.ExpiresAt, &i.CreatedAt, &i.OriginalTTL, &i.DomainName, &i.EmailCount, &i.UnreadCount); err != nil {
+			&i.IsActive, &i.ExpiresAt, &i.CreatedAt, &i.OriginalTTL, &i.DomainName, &i.OrgID, &i.TeamID,
+			&i.EmailCount, &i.UnreadCount, &i.LastEmailAt); err != nil {
 			return nil, 0, err
 		}
 		inboxes = append(inboxes, i)
@@ -202,12 +256,12 @@ func (r *InboxRepo) listByUser(ctx context.Context, userID uuid.UUID, teamIDs []
 
 func statusClause(status string) string {
 	switch status {
-	case "expired":
-		return " AND (is_active = FALSE OR expires_at <= NOW())"
-	case "all":
+	case domain.InboxStatusExpired:
+		return " AND (i.is_active = FALSE OR i.expires_at <= NOW())"
+	case domain.InboxStatusAll:
 		return ""
 	default:
-		return " AND is_active = TRUE AND expires_at > NOW()"
+		return " AND i.is_active = TRUE AND i.expires_at > NOW()"
 	}
 }
 
@@ -492,6 +546,50 @@ func (r *InboxRepo) ListActiveByAssignment(ctx context.Context, assignmentID uui
 func (r *InboxRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	_, err := r.db.Exec(ctx, `DELETE FROM inboxes WHERE id = $1`, id)
 	return err
+}
+
+// LockOwnedForDelete locks the inboxes among ids that userID created, FOR
+// UPDATE in id order (the order LockScopeRows takes inbox rows in), and
+// returns those still accessible to the user: created by them on a team they
+// are still a member of (the GetAccessibleByID rule), with their email counts.
+// Run it in the transaction that deletes them, after the user's access lock.
+func (r *InboxRepo) LockOwnedForDelete(ctx context.Context, userID uuid.UUID, ids []uuid.UUID) ([]domain.Inbox, error) {
+	if _, err := r.db.Exec(ctx,
+		`SELECT id FROM inboxes WHERE id = ANY($1::uuid[]) AND created_by = $2 ORDER BY id FOR UPDATE`, ids, userID); err != nil {
+		return nil, fmt.Errorf("lock inboxes: %w", err)
+	}
+	rows, err := r.db.Query(ctx,
+		`SELECT i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+		        (i.is_active AND i.expires_at > NOW()), i.expires_at, i.created_at, i.original_ttl,
+		        d.domain_name, d.org_id, da.team_id,
+		        (SELECT COUNT(*) FROM emails e WHERE e.inbox_id = i.id)
+		 FROM inboxes i
+		 JOIN domains d ON i.domain_id = d.id
+		 JOIN domain_assignments da ON da.id = i.domain_assignment_id
+		 JOIN teams t ON t.id = da.team_id AND t.org_id = d.org_id
+		 JOIN team_memberships tm ON tm.team_id = da.team_id AND tm.user_id = $2
+		 WHERE i.id = ANY($1::uuid[]) AND i.created_by = $2
+		 ORDER BY i.id`, ids, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Inbox, error) {
+		var i domain.Inbox
+		err := row.Scan(&i.ID, &i.DomainAssignmentID, &i.DomainID, &i.CreatedBy, &i.Address, &i.FullAddress,
+			&i.IsActive, &i.ExpiresAt, &i.CreatedAt, &i.OriginalTTL, &i.DomainName, &i.OrgID, &i.TeamID, &i.EmailCount)
+		return i, err
+	})
+}
+
+// DeleteMany deletes the inboxes among ids and returns the ids it deleted.
+// Their emails, attachments and notifications go with them (ON DELETE
+// CASCADE; the attachments trigger queues the stored objects).
+func (r *InboxRepo) DeleteMany(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx, `DELETE FROM inboxes WHERE id = ANY($1::uuid[]) RETURNING id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
 func (r *InboxRepo) Deactivate(ctx context.Context, id uuid.UUID) error {

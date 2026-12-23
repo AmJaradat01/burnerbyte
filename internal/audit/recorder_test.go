@@ -244,7 +244,7 @@ func TestRedactMetadata_EmailReceivedDropsSubject(t *testing.T) {
 // Every mail action drops message content, not only email.received: the
 // email.deleted row used to keep the subject of the mail it deleted.
 func TestRedactMetadata_AllMailActionsDropContent(t *testing.T) {
-	for _, action := range []string{"email.received", "email.deleted", "email.all_read"} {
+	for _, action := range []string{"email.received", "email.deleted", "email.all_read", "email.bulk_marked"} {
 		in := map[string]any{
 			"subject": "s", "body": "b", "body_text": "t", "body_html": "h", "preview": "p", "snippet": "n",
 			"from_address": "a@b.c", "inbox_address": "x@y.z",

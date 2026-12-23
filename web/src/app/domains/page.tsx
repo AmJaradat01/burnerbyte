@@ -24,7 +24,12 @@ import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
 import { cn } from "@/lib/utils";
 import { clampPage } from "@/lib/pagination";
-import { BULK_DOMAIN_LIMIT, chunk, setMany } from "@/lib/selection";
+import { BULK_DOMAIN_LIMIT, chunk } from "@/lib/selection";
+import { useBulkSelection } from "@/hooks/use-bulk-selection";
+import { BulkActionBar } from "@/components/bulk/bulk-action-bar";
+import { SelectCheckbox } from "@/components/bulk/select-checkbox";
+import { useBulkRunner } from "@/components/bulk/use-bulk-runner";
+import { TeamAssignDialog } from "./_components/team-assign-dialog";
 import {
   mergeDeleteResults, mergeVerifyResults, summarizeDelete, summarizeVerify,
   type BulkDeleteResult, type BulkFailItem, type BulkVerifyResult,
@@ -32,7 +37,7 @@ import {
 import {
   AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp,
   Circle, ExternalLink, Globe, Loader2, Plus, RefreshCw,
-  Search, Trash2, X,
+  Search, Trash2, UserMinus, UserPlus, X,
 } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Domain, PaginatedResponse } from "@/types";
@@ -57,7 +62,6 @@ export default function DomainsPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search.trim(), 300);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const canView = can("org.domains.view");
   const canManage = can("org.domains.manage");
@@ -91,7 +95,7 @@ export default function DomainsPage() {
   const remove = useMutation({
     mutationFn: (id: string) => api.del(`/orgs/${currentOrg!.id}/domains/${id}?force=true`),
     onSuccess: (_, id) => {
-      setSelected((s) => setMany(s, [id], false));
+      pruneSelection([id]);
       afterChange(1);
       toast.success("Domain removed");
     },
@@ -108,7 +112,7 @@ export default function DomainsPage() {
     },
     onSuccess: (res) => {
       afterChange();
-      setSelected(new Set());
+      clearSelection();
       const msg = summarizeVerify(res);
       if (res.failed.length) toast.warning(msg, { description: describeFailures(res.failed, data?.data) });
       else toast.success(msg);
@@ -118,16 +122,21 @@ export default function DomainsPage() {
 
   const domains = useMemo(() => data?.data ?? [], [data?.data]);
   const totalDomains = data?.total ?? 0;
-  const pageIds = domains.map((d) => d.id);
-  const allOnPage = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const pageIds = useMemo(() => domains.map((d) => d.id), [domains]);
+  // Selection is per page and per filter, as before; shift-click selects a range.
+  const selection = useBulkSelection(pageIds, `${page}|${debouncedSearch}|${statusFilter}`);
+  const { selected, clear: clearSelection, prune: pruneSelection } = selection;
   const selectedIds = [...selected];
+  const bulk = useBulkRunner();
+  const [teamDialog, setTeamDialog] = useState<"assign" | "unassign" | null>(null);
+  const domainNames = useMemo(() => new Map(domains.map((d) => [d.id, d.domain_name])), [domains]);
   const filtering = !!debouncedSearch || statusFilter !== "all";
 
   if (!currentOrg) return <NoOrgState />;
   if (!loaded) return <DomainListSkeleton />;
   if (!canView) return <NoAccessState what="the organization's domains" />;
 
-  const resetPaging = () => { setPage(1); setSelected(new Set()); };
+  const resetPaging = () => { setPage(1); };
 
   return (
     <div className="space-y-6">
@@ -182,32 +191,55 @@ export default function DomainsPage() {
         </div>
       )}
 
-      {/* Bulk action bar */}
-      {canManage && selected.size > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm" role="region" aria-label="Bulk actions">
-          <span className="font-medium tabular-nums">{selected.size} selected</span>
-          <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelected(new Set())}>Clear</Button>
-          <div className="ml-auto flex items-center gap-2">
-            <Button
-              variant="outline" size="sm" className="h-7 gap-1.5 text-xs"
-              disabled={bulkVerify.isPending}
-              onClick={() => bulkVerify.mutate(selectedIds)}
-            >
-              {bulkVerify.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-              Verify DNS
-            </Button>
-            <BulkDeleteDialog
-              orgId={currentOrg.id}
-              ids={selectedIds}
-              domains={domains}
-              onDone={(deletedIds, deletedCount) => {
-                setSelected((s) => setMany(s, deletedIds, false));
-                afterChange(deletedCount);
-              }}
-            />
-          </div>
-        </div>
+      {/* Bulk actions: a sticky bar while domains are selected */}
+      {canManage && (
+        <BulkActionBar
+          count={selection.count}
+          noun={["domain", "domains"]}
+          onClear={clearSelection}
+          progress={bulk.progress}
+          className="sticky top-2 sm:top-4"
+        >
+          <Button
+            variant="outline" size="sm" className="h-8 gap-1.5 text-xs"
+            disabled={bulkVerify.isPending}
+            onClick={() => bulkVerify.mutate(selectedIds)}
+          >
+            {bulkVerify.isPending ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3 w-3" aria-hidden="true" />}
+            Verify DNS
+          </Button>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setTeamDialog("assign")}>
+            <UserPlus className="h-3 w-3" aria-hidden="true" /> Assign to team
+          </Button>
+          <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setTeamDialog("unassign")}>
+            <UserMinus className="h-3 w-3" aria-hidden="true" /> Unassign
+          </Button>
+          <BulkDeleteDialog
+            orgId={currentOrg.id}
+            ids={selectedIds}
+            domains={domains}
+            onDone={(deletedIds, deletedCount) => {
+              pruneSelection(deletedIds);
+              afterChange(deletedCount);
+            }}
+          />
+        </BulkActionBar>
       )}
+      <TeamAssignDialog
+        mode={teamDialog}
+        onClose={() => setTeamDialog(null)}
+        orgId={currentOrg.id}
+        ids={selectedIds}
+        labelFor={(id) => domainNames.get(id)}
+        run={bulk.run}
+        onDone={() => {
+          afterChange();
+          qc.invalidateQueries({ queryKey: ["teams"] });
+          qc.invalidateQueries({ queryKey: ["my-domains"] });
+          clearSelection();
+        }}
+      />
+      {bulk.reportDialog}
 
       {/* Domain list */}
       {isError ? <ErrorState message="Failed to load domains" onRetry={() => refetch()} /> :
@@ -234,12 +266,12 @@ export default function DomainsPage() {
                   <TableRow className="hover:bg-transparent">
                     {canManage && (
                       <TableHead className="w-8">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 accent-primary align-middle"
-                          aria-label="Select all domains on this page"
-                          checked={allOnPage}
-                          onChange={(e) => setSelected((s) => setMany(s, pageIds, e.target.checked))}
+                        <SelectCheckbox
+                          className="align-middle"
+                          label="Select all domains on this page"
+                          checked={selection.pageState === "all"}
+                          indeterminate={selection.pageState === "some"}
+                          onToggle={selection.togglePage}
                         />
                       </TableHead>
                     )}
@@ -258,7 +290,7 @@ export default function DomainsPage() {
                       domain={d}
                       canManage={canManage}
                       selected={selected.has(d.id)}
-                      onSelectChange={(on) => setSelected((s) => setMany(s, [d.id], on))}
+                      onToggleSelect={(shift) => selection.toggle(d.id, shift)}
                       onVerify={() => verify.mutate(d.id)}
                       onDelete={() => remove.mutate(d.id)}
                       verifying={verify.isPending && verify.variables === d.id}
@@ -276,7 +308,7 @@ export default function DomainsPage() {
                   domain={d}
                   canManage={canManage}
                   selected={selected.has(d.id)}
-                  onSelectChange={(on) => setSelected((s) => setMany(s, [d.id], on))}
+                  onToggleSelect={(shift) => selection.toggle(d.id, shift)}
                   onVerify={() => verify.mutate(d.id)}
                   onDelete={() => remove.mutate(d.id)}
                   verifying={verify.isPending && verify.variables === d.id}
@@ -284,7 +316,7 @@ export default function DomainsPage() {
               ))}
             </div>
 
-            <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={(p) => { setPage(p); setSelected(new Set()); }} />
+            <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={setPage} />
           </>
         )}
       </>
@@ -342,7 +374,7 @@ function BulkDeleteDialog({ orgId, ids, domains, onDone }: {
   return (
     <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : close())}>
       <DialogTrigger asChild>
-        <Button variant="destructive" size="sm" className="h-7 gap-1.5 text-xs">
+        <Button variant="destructive" size="sm" className="h-8 gap-1.5 text-xs">
           <Trash2 className="h-3 w-3" /> Delete
         </Button>
       </DialogTrigger>
@@ -408,26 +440,20 @@ interface RowProps {
   domain: Domain;
   canManage: boolean;
   selected: boolean;
-  onSelectChange: (on: boolean) => void;
+  onToggleSelect: (shift: boolean) => void;
   onVerify: () => void;
   onDelete: () => void;
   verifying: boolean;
 }
 
-function DomainTableRow({ domain: d, canManage, selected, onSelectChange, onVerify, onDelete, verifying }: RowProps) {
+function DomainTableRow({ domain: d, canManage, selected, onToggleSelect, onVerify, onDelete, verifying }: RowProps) {
   const fullyVerified = d.mx_verified && d.txt_verified;
 
   return (
     <TableRow className="group" data-state={selected ? "selected" : undefined}>
       {canManage && (
         <TableCell className="w-8">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-primary align-middle"
-            aria-label={`Select ${d.domain_name}`}
-            checked={selected}
-            onChange={(e) => onSelectChange(e.target.checked)}
-          />
+          <SelectCheckbox className="align-middle" label={`Select ${d.domain_name}`} checked={selected} onToggle={onToggleSelect} />
         </TableCell>
       )}
       {/* Domain name */}
@@ -491,7 +517,7 @@ function DomainTableRow({ domain: d, canManage, selected, onSelectChange, onVeri
 
 /* ── Mobile stacked row ── */
 
-function DomainMobileRow({ domain: d, canManage, selected, onSelectChange, onVerify, onDelete, verifying }: RowProps) {
+function DomainMobileRow({ domain: d, canManage, selected, onToggleSelect, onVerify, onDelete, verifying }: RowProps) {
   const fullyVerified = d.mx_verified && d.txt_verified;
 
   return (
@@ -500,13 +526,7 @@ function DomainMobileRow({ domain: d, canManage, selected, onSelectChange, onVer
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           {canManage && (
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-primary shrink-0"
-              aria-label={`Select ${d.domain_name}`}
-              checked={selected}
-              onChange={(e) => onSelectChange(e.target.checked)}
-            />
+            <SelectCheckbox label={`Select ${d.domain_name}`} checked={selected} onToggle={onToggleSelect} />
           )}
           <Link href={`/domains/${d.id}`} className="flex items-center gap-2 min-w-0 group/link">
             <span className={cn(

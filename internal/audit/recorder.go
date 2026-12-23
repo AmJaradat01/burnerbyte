@@ -49,6 +49,7 @@ var SeverityMap = map[string]string{
 	"apikey.revoked":            "warning",
 	"inbox.deleted":             "warning",
 	"email.deleted":             "warning",
+	"email.bulk_marked":         "info",
 	"admin.user_updated":        "warning",
 	"org.updated":               "warning",
 	"org.settings.updated":      "warning",
@@ -135,9 +136,10 @@ var CategoryMap = map[string]string{
 	"inbox.extended": "inbox",
 	"inbox.expired":  "inbox",
 	// email
-	"email.received": "email",
-	"email.deleted":  "email",
-	"email.all_read": "email",
+	"email.received":    "email",
+	"email.deleted":     "email",
+	"email.all_read":    "email",
+	"email.bulk_marked": "email",
 	// webhook
 	"webhook.created": "webhook",
 	"webhook.updated": "webhook",
@@ -205,9 +207,10 @@ func GetCategory(action string) string {
 // subject (or the body, or its preview) to the metadata of another mail
 // action is still stripped here before the row is written.
 var redactedMetadataKeys = map[string][]string{
-	"email.received": mailContentKeys,
-	"email.deleted":  mailContentKeys,
-	"email.all_read": mailContentKeys,
+	"email.received":    mailContentKeys,
+	"email.deleted":     mailContentKeys,
+	"email.all_read":    mailContentKeys,
+	"email.bulk_marked": mailContentKeys,
 }
 
 // mailContentKeys are the metadata keys that would carry message content.

@@ -322,6 +322,8 @@ func main() {
 	notifRepo := postgres.NewNotificationRepo(pool)
 	realtime.Subscribe(ctx, rdb, hub, notifHub, notifRepo, counterRepo)
 	inboxEventPublisher := realtime.NewPublisher(rdb)
+	// Bulk email changes are announced to the inbox's open streams.
+	emailSvc.SetChangePublisher(inboxEventPublisher)
 
 	// Handlers
 	ssoMgr := auth.NewSSOManager(cfg, enc)
@@ -350,6 +352,7 @@ func main() {
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)
 	inboxHandler := handler.NewInboxHandler(inboxSvc)
 	emailHandler := handler.NewEmailHandler(emailSvc, attachmentSvc, inboxSvc)
+	bulkHandler := handler.NewBulkHandler(inboxSvc, emailSvc)
 	tryHandler := handler.NewTryHandler(inboxSvc, emailSvc, cfg)
 	webhookHandler := handler.NewWebhookHandler(webhookSvc)
 	apikeyHandler := handler.NewAPIKeyHandler(apikeySvc)
@@ -516,6 +519,8 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Post("/orgs/{orgId}/domains/{domainId}/transfer", domainHandler.TransferDomain)
 			r.Post("/orgs/{orgId}/domains/bulk-verify", domainHandler.BulkVerify)
 			r.Post("/orgs/{orgId}/domains/bulk-delete", domainHandler.BulkDelete)
+			r.Post("/orgs/{orgId}/domains/bulk-assign", assignmentHandler.BulkAssign)
+			r.Post("/orgs/{orgId}/domains/bulk-unassign", assignmentHandler.BulkUnassign)
 
 			// Teams
 			r.Post("/orgs/{orgId}/teams", teamHandler.CreateTeam)
@@ -581,6 +586,7 @@ func main() {
 			// User-scoped inboxes
 			r.Get("/inboxes", inboxHandler.ListMyInboxes)
 			r.Post("/inboxes", inboxHandler.CreateInboxFlat)
+			r.Post("/inboxes/bulk", bulkHandler.BulkInboxes)
 			r.Get("/inboxes/{inboxId}", inboxHandler.GetInbox)
 			r.Delete("/inboxes/{inboxId}", inboxHandler.DeleteInbox)
 			r.Post("/inboxes/{inboxId}/extend", inboxHandler.ExtendTTL)
@@ -588,6 +594,7 @@ func main() {
 			// Emails
 			r.Get("/inboxes/{inboxId}/emails", emailHandler.ListEmails)
 			r.Post("/inboxes/{inboxId}/emails/mark-all-read", emailHandler.MarkAllRead)
+			r.Post("/emails/bulk", bulkHandler.BulkEmails)
 			r.Get("/emails/{emailId}", emailHandler.GetEmail)
 			r.Patch("/emails/{emailId}", emailHandler.MarkReadUnread)
 			r.Delete("/emails/{emailId}", emailHandler.DeleteEmail)

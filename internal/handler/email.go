@@ -2,12 +2,18 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
@@ -33,28 +39,71 @@ func (h *EmailHandler) ListEmails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, perPage := parsePagination(r)
-
-	q := r.URL.Query().Get("q")
-	if q != "" {
-		if len(q) > 200 {
-			writeError(w, http.StatusBadRequest, "search query too long (max 200 characters)")
-			return
-		}
-		emails, total, err := h.svc.Search(r.Context(), inboxID, uc.UserID, q, page, perPage)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, paginatedResponse(emails, total, page, perPage))
+	filter, err := parseEmailFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	emails, total, err := h.svc.ListByInbox(r.Context(), inboxID, uc.UserID, page, perPage)
+	emails, total, err := h.svc.List(r.Context(), inboxID, uc.UserID, filter, page, perPage)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(emails, total, page, perPage))
+}
+
+// parseEmailFilter reads the email list's search and filter parameters:
+// q, read (true/false), has_attachments (true/false), received_from
+// (inclusive) and received_before (exclusive) as RFC 3339 times or
+// YYYY-MM-DD dates (midnight UTC), and sort (newest/oldest). Unknown values
+// are rejected rather than ignored, so a typo does not silently list
+// everything.
+func parseEmailFilter(r *http.Request) (domain.EmailFilter, error) {
+	q := r.URL.Query()
+	f := domain.EmailFilter{Query: q.Get("q"), Sort: q.Get("sort")}
+	if utf8.RuneCountInString(f.Query) > domain.MaxEmailQueryRunes {
+		return f, fmt.Errorf("search query too long (max %d characters)", domain.MaxEmailQueryRunes)
+	}
+	var err error
+	if f.Read, err = parseOptionalBool(q, "read"); err != nil {
+		return f, err
+	}
+	if f.HasAttachments, err = parseOptionalBool(q, "has_attachments"); err != nil {
+		return f, err
+	}
+	if f.ReceivedFrom, err = parseOptionalTime(q, "received_from"); err != nil {
+		return f, err
+	}
+	if f.ReceivedBefore, err = parseOptionalTime(q, "received_before"); err != nil {
+		return f, err
+	}
+	return f, nil
+}
+
+func parseOptionalBool(q url.Values, name string) (*bool, error) {
+	v := q.Get(name)
+	if v == "" {
+		return nil, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: use true or false", name)
+	}
+	return &b, nil
+}
+
+func parseOptionalTime(q url.Values, name string) (*time.Time, error) {
+	v := q.Get(name)
+	if v == "" {
+		return nil, nil
+	}
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return &t, nil
+	}
+	if t, err := time.Parse(time.DateOnly, v); err == nil {
+		return &t, nil
+	}
+	return nil, fmt.Errorf("invalid %s: use an RFC 3339 time or a YYYY-MM-DD date", name)
 }
 
 func (h *EmailHandler) GetEmail(w http.ResponseWriter, r *http.Request) {
