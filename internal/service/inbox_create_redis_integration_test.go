@@ -50,7 +50,7 @@ func (s *slowRedisInbox) has(addr string) bool {
 	defer s.mu.Unlock()
 	s.fakeRedisInbox.mu.Lock()
 	defer s.fakeRedisInbox.mu.Unlock()
-	_, ok := s.fakeRedisInbox.keys[addr]
+	_, ok := s.keys[addr]
 	return ok
 }
 
