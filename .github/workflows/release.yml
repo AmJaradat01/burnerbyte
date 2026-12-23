@@ -9,7 +9,9 @@ name: Release
 # The notes are that version's section of CHANGELOG.md (`## v1.28.0 (...) — title`),
 # and the release title is the version plus the heading's title. Without a
 # CHANGELOG section, the first line of the merge commit's body is the title and
-# GitHub writes the notes from the merged pull requests and commits.
+# GitHub writes the notes from the merged pull requests and commits; it does
+# the same when the section is empty. The heading is matched as a literal
+# string, and the step checks that on a sample before using it.
 # A tag that already exists (pushed by hand with main) is kept and only the
 # release is published. Nothing happens for any other push, or when the
 # release already exists.
@@ -61,17 +63,54 @@ jobs:
             tag_exists=true
           fi
 
+          # heading_of FILE TAG prints TAG's CHANGELOG heading; section_of FILE
+          # HEADING prints the lines under it, up to the next "## " heading.
+          # Both compare literally: the values reach awk through ENVIRON, which
+          # (unlike -v) does not process backslash escapes, and index() and ==
+          # are plain string comparisons, so a heading with \, &, [ or the
+          # dots of the version cannot fail to match or match the wrong one.
+          heading_of() {
+            H="## $2 " awk 'index($0, ENVIRON["H"]) == 1 { print; exit }' "$1"
+          }
+          section_of() {
+            H="$2" awk '
+              $0 == ENVIRON["H"] { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' "$1" | sed -e '/./,$!d'
+          }
+
+          # Self-check on headings that broke or could break the extraction.
+          check="$RUNNER_TEMP/changelog-check.md"
+          {
+            printf '%s\n' '# Changelog' ''
+            printf '%s\n' '## v1x2x3 (decoy) — matches only if the dots are a regex' '' 'wrong' ''
+            printf '%s\n' '## v1.2.3 (2026-12-23) — fix C:\new path, a\tb \\ & [x] .* (a|b)+ %s' '' '- right' ''
+            printf '%s\n' '## v1.2.2 (2026-12-01) — previous' '' '- older'
+          } > "$check"
+          want='## v1.2.3 (2026-12-23) — fix C:\new path, a\tb \\ & [x] .* (a|b)+ %s'
+          got=$(heading_of "$check" v1.2.3)
+          body=$(section_of "$check" "$got")
+          if [ "$got" != "$want" ] || [ "$body" != "- right" ]; then
+            echo "::error::CHANGELOG extraction self-check failed: heading [$got], notes [$body]"
+            exit 1
+          fi
+
           notes="$RUNNER_TEMP/notes.md"
           title=""
           generate=false
-          if [ -f CHANGELOG.md ] && grep -q "^## $tag " CHANGELOG.md; then
-            heading=$(grep -m1 "^## $tag " CHANGELOG.md)
+          heading=""
+          if [ -f CHANGELOG.md ]; then
+            heading=$(heading_of CHANGELOG.md "$tag")
+          fi
+          if [ -n "$heading" ]; then
             title=$(printf '%s' "$heading" | sed -E 's/^## [^ ]+ (\([^)]*\) )?(— )?//')
-            awk -v h="$heading" '
-              $0 == h { on = 1; next }
-              on && /^## / { exit }
-              on { print }
-            ' CHANGELOG.md | sed -e '/./,$!d' > "$notes"
+            section_of CHANGELOG.md "$heading" > "$notes"
+            # An empty section would publish a release with no notes.
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              echo "::warning::The CHANGELOG section for $tag is empty; GitHub writes the notes instead."
+              generate=true
+            fi
           else
             title=$(printf '%s\n' "$MESSAGE" | tail -n +2 | sed -e '/^[[:space:]]*$/d' | head -n1)
             : > "$notes"

@@ -56,10 +56,15 @@ x-deploy-ro: &deploy-ro ./deploy:/deploy:ro
 
 services:
   # One-shot: generate or refresh the secrets volume, then exit. Every other
-  # service waits for it. Has no network: it needs none.
+  # service waits for it. Has no network: it needs none. Waits for
+  # postgres-preflight like everything that writes to a volume, so a refused
+  # upgrade leaves every volume as it was.
   init-secrets:
     image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     entrypoint: ["/bin/sh", "/deploy/init-secrets.sh"]
+    depends_on:
+      postgres-preflight:
+        condition: service_completed_successfully
     environment:
       # Operator overrides from .env; empty means "generate or keep".
       JWT_SECRET: ${JWT_SECRET:-}
@@ -94,8 +99,14 @@ services:
 
   # One-shot: stop here, with instructions, if the database on disk was
   # created by another PostgreSQL major version (an install from 1.27 or
-  # earlier holds PostgreSQL 16 data). Without it postgres would start an
-  # empty cluster beside the real one. See UPGRADING.md.
+  # earlier holds PostgreSQL 16 data), if an upgrade did not finish, or if the
+  # upgraded copy is older than the data it came from (1.27 was used again
+  # after a rollback). Without it postgres would start an empty cluster beside
+  # the real one, or an outdated one. It runs first and only reads: every
+  # service that writes to a volume (init-secrets, postgres, redis, minio)
+  # waits for it to succeed, so when it refuses nothing has been changed and
+  # the previous release still starts on its own data. It exits 0 on a fresh
+  # install and with EXTERNAL_DATABASE_URL. See UPGRADING.md.
   postgres-preflight:
     # Must stay the same image as postgres: the check compares the data with
     # the image's PG_MAJOR.
@@ -187,6 +198,11 @@ services:
       - *deploy-ro
       - *secrets-ro
     depends_on:
+      # Not only for the password: Redis 8 rewrites its data in a format
+      # Redis 7 cannot read, so it must not start on a 1.27 install whose
+      # database upgrade postgres-preflight refused.
+      postgres-preflight:
+        condition: service_completed_successfully
       init-secrets:
         condition: service_completed_successfully
     healthcheck:
@@ -236,6 +252,8 @@ services:
       - miniodata:/data
       - *secrets-ro
     depends_on:
+      postgres-preflight:
+        condition: service_completed_successfully
       init-secrets:
         condition: service_completed_successfully
     healthcheck:
@@ -481,7 +499,8 @@ volumes:
   # PostgreSQL 16 data from 1.27 and earlier. Nothing runs on it any more:
   # postgres-preflight and init-secrets only read it, and
   # scripts/upgrade-postgres.sh copies it into postgres-data. Keep it until the
-  # upgrade is confirmed, as the rollback path, then remove it.
+  # upgrade is confirmed, as the rollback path, then remove it. A rollback
+  # removes postgres-data instead (see UPGRADING.md).
   pgdata:
   pgsocket:
   redisdata:

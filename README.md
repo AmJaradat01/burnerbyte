@@ -109,11 +109,16 @@ The generated defaults are safe to expose; what remains is deployment-specific:
   default password.
 - **Upgrading from 1.27 or earlier.** 1.28 runs PostgreSQL 19 instead of 16,
   in a new `postgres-data` volume. Run `scripts/upgrade-postgres.sh` once before
-  `docker compose up`: it dumps the old database, restores it into
-  PostgreSQL 19, checks every table's row count and leaves the old volume
-  untouched for a rollback. Until then `docker compose up` stops at the
-  `postgres-preflight` job and says why. [UPGRADING.md](UPGRADING.md) has the
-  details, the rollback and the Redis 8 notes.
+  `docker compose up`: it checks there is enough free disk space, dumps the old
+  database, restores it into PostgreSQL 19 stopping at the first error, checks
+  that every table's rows and every index, constraint, trigger and sequence
+  match, and leaves the old volume untouched for a rollback. Until then
+  `docker compose up` stops at the `postgres-preflight` job, before anything
+  writes data, and says why. A rollback removes `postgres-data` and
+  `redisdata` and keeps `pgdata`, which then holds the newest data;
+  `postgres-preflight` refuses to start an upgraded copy that `pgdata` has
+  moved on from. [UPGRADING.md](UPGRADING.md) has the details, the rollback
+  and the Redis 8 notes.
 - **Upgrading from a release before generated secrets.** The first `up` after
   upgrading generates new Postgres/Redis/MinIO passwords and applies them to the
   existing volumes. It does *not* generate an encryption key for an existing
