@@ -136,7 +136,7 @@ export function ComparisonChart({ data, metric }: { data: ActivityRange; metric:
                   tickLine={false}
                   axisLine={false}
                   allowDecimals={false}
-                  width={isBytes ? 56 : 48}
+                  width={isBytes ? 66 : 48}
                   tickFormatter={(v: number) => (isBytes ? formatBytesShort(v) : v.toLocaleString("en-US"))}
                 />
                 <Tooltip cursor={{ fill: "var(--muted)", opacity: 0.5 }} content={<ComparisonTooltip metric={metric} />} />
