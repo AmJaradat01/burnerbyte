@@ -238,15 +238,18 @@ services:
 
   minio:
     # MinIO no longer publishes free images (quay.io/minio/minio refuses
-    # anonymous pulls), so the stack builds the same release from its
-    # upstream source: deploy/minio/Dockerfile, pinned commits verified
-    # against the Go checksum database. The first `docker compose up` (or
-    # `build`) compiles it, which takes a few minutes; later runs use the
-    # cached image. It is laid out like the official image, so a data
-    # volume from an earlier install is used as it is.
+    # anonymous pulls), so the stack builds it from upstream source:
+    # deploy/minio/Dockerfile, the last upstream commits with patched
+    # dependencies, verified against the Go checksum database. The first
+    # `docker compose up` (or `build`) compiles it, which takes a few
+    # minutes; later runs use the cached image. The tag names the upstream
+    # commit plus a revision of the dependency set; change it whenever the
+    # Dockerfile or its go.mod/go.sum files change, so existing installs
+    # rebuild. It is laid out like the official image, so a data volume from
+    # an earlier install is used as it is.
     build:
       context: ./deploy/minio
-    image: burnerbyte-minio:RELEASE.2025-09-07T16-13-09Z
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.0
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
@@ -275,7 +278,7 @@ services:
   minio-init:
     build:
       context: ./deploy/minio
-    image: burnerbyte-minio:RELEASE.2025-09-07T16-13-09Z
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.0
     entrypoint: ["/bin/sh", "/deploy/minio-init.sh"]
     environment:
       MINIO_ENDPOINT: http://minio:9000
