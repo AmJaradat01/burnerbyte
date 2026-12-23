@@ -213,9 +213,19 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	user, tokens, err := h.svc.Login(ctx, input.LoginInput, clientip.From(r), r.UserAgent())
 	if err != nil {
+		// user.locked is recorded once per lock, by the wrong password that
+		// set it (which still answers 401); attempts refused while it lasts
+		// are recorded as failed logins with reason account_locked.
+		var trippedErr *service.LockTrippedError
+		if errors.As(err, &trippedErr) {
+			scope := "ip"
+			if trippedErr.AccountWide {
+				scope = "account"
+			}
+			auditRecordEnhanced(r, uuid.Nil, "user.locked", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "lockout_duration": trippedErr.RetryAfter.String(), "scope": scope})
+		}
 		var lockedErr *service.LockedError
 		if errors.As(err, &lockedErr) {
-			auditRecordEnhanced(r, uuid.Nil, "user.locked", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "lockout_duration": lockedErr.RetryAfter.String()})
 			auditRecordEnhanced(r, uuid.Nil, "user.login_failed", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "reason": "account_locked"})
 			writeLocked(w, lockedErr)
 			return

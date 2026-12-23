@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,19 +34,29 @@ type capturedAudit struct {
 	meta         map[string]any
 }
 
-// capturingRecorder implements the handler AuditRecorder interface.
-type capturingRecorder struct{ calls []capturedAudit }
+// capturingRecorder implements the handler AuditRecorder interface. Safe
+// for concurrent requests.
+type capturingRecorder struct {
+	mu    sync.Mutex
+	calls []capturedAudit
+}
 
 func (c *capturingRecorder) RecordFromRequest(r *http.Request, orgID uuid.UUID, action, resourceType string, resourceID uuid.UUID, metadata any) {
 	m, _ := metadata.(map[string]any)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls = append(c.calls, capturedAudit{action: action, resourceID: resourceID, ip: r.RemoteAddr, meta: m})
 }
 
 func (c *capturingRecorder) RecordEnhanced(r *http.Request, orgID uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls = append(c.calls, capturedAudit{action: action, resourceID: resourceID, resourceName: resourceName, ip: r.RemoteAddr, meta: metadata})
 }
 
 func (c *capturingRecorder) count(action string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	n := 0
 	for _, call := range c.calls {
 		if call.action == action {
@@ -56,6 +67,8 @@ func (c *capturingRecorder) count(action string) int {
 }
 
 func (c *capturingRecorder) find(action string) *capturedAudit {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for i := range c.calls {
 		if c.calls[i].action == action {
 			return &c.calls[i]

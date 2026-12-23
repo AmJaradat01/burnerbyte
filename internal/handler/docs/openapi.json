@@ -2038,7 +2038,7 @@
             }
           },
           "423": {
-            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); code `locked`, see `retry_after` / Retry-After",
+            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); code `locked`, see `retry_after` / Retry-After. Attempts are counted before the password is checked, so attempts sent concurrently past the limit are refused here without being checked.",
             "headers": {
               "Retry-After": {
                 "schema": {

@@ -381,13 +381,23 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 
 	// Throttling is keyed on the address and client IP, not the user ID, so
 	// unknown addresses are throttled exactly like real ones.
-	locked, retryAfter, err := s.lockout.Check(ctx, input.Email, ip)
+	//
+	// The attempt is counted before the password is checked, atomically, so
+	// a burst of concurrent guesses gets at most the threshold of checks;
+	// the rest are refused unchecked. A reservation whose password is never
+	// checked (a database error) is taken back.
+	attempt, locked, retryAfter, err := s.lockout.Reserve(ctx, input.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
 	if locked {
 		return nil, nil, &LockedError{RetryAfter: retryAfter}
 	}
+	defer func() {
+		if err := attempt.Release(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("lockout release failed", "error", err)
+		}
+	}()
 
 	// Every outcome that does not prove knowledge of the password — unknown
 	// address, SSO-only account, wrong password — returns the same error
@@ -401,23 +411,27 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	}
 	passwordOK := false
 	if user != nil && user.PasswordHash != nil {
-		passwordOK = auth.CheckPassword(*user.PasswordHash, input.Password)
+		passwordOK = loginCheckPassword(*user.PasswordHash, input.Password)
 	} else {
-		auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
+		loginDummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
 	}
 	if !passwordOK {
-		res, lockErr := s.lockout.RecordFailure(ctx, input.Email, ip)
+		res, lockErr := attempt.Failed(context.WithoutCancel(ctx))
 		if lockErr != nil {
 			slog.Error("lockout record failed", "error", lockErr)
 		}
 		if res.AccountLocked && user != nil {
 			s.sendLockoutEmail(user.Email)
 		}
+		if res.Tripped() {
+			// The handler audits the lock this failure set, once.
+			return nil, nil, &LockTrippedError{RetryAfter: res.RetryAfter, AccountWide: res.AccountLocked}
+		}
 		return nil, nil, ErrInvalidCredentials
 	}
 
 	// The password is correct: this IP is now trusted for the address.
-	if err := s.lockout.RecordSuccess(ctx, input.Email, ip); err != nil {
+	if err := attempt.Succeeded(context.WithoutCancel(ctx)); err != nil {
 		slog.Warn("lockout success record failed", "error", err)
 	}
 
@@ -986,8 +1000,8 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 }
 
 // sendLockoutEmail tells the account holder that failed password attempts
-// locked their account. Sent once per lock period (Lockout.RecordFailure
-// reports AccountLocked only on the failure that trips the lock).
+// locked their account. Sent once per lock period (Attempt.Failed reports
+// AccountLocked only on the failure that sets the lock).
 func (s *AuthService) sendLockoutEmail(to string) {
 	if s.mailer == nil {
 		return
@@ -1038,19 +1052,24 @@ func (s *AuthService) sendLockoutEmail(to string) {
 // the strength of a session that has since ended.
 func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.User, sessionID uuid.UUID, password, ip string) error {
 	ip = stripPort(ip)
-	locked, retryAfter, err := s.lockout.Check(ctx, user.Email, ip)
+	ipAttempt, locked, retryAfter, err := s.lockout.Reserve(ctx, user.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
 	if locked {
 		return &LockedError{RetryAfter: retryAfter}
 	}
+	defer func() {
+		if err := ipAttempt.Release(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("lockout release failed", "error", err)
+		}
+	}()
 	attempt, limit := s.reserveReauthAttempt(ctx, sessionID)
 	if limit > 0 && attempt > limit {
 		return ErrReauthAttemptsExhausted
 	}
 	if user.PasswordHash == nil || !reauthCheckPassword(*user.PasswordHash, password) {
-		res, lockErr := s.lockout.RecordFailure(ctx, user.Email, ip)
+		res, lockErr := ipAttempt.Failed(context.WithoutCancel(ctx))
 		if lockErr != nil {
 			slog.Error("lockout record failed", "error", lockErr)
 		}
@@ -1068,7 +1087,7 @@ func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.Us
 		}
 		return ErrIncorrectPassword
 	}
-	if err := s.lockout.RecordSuccess(ctx, user.Email, ip); err != nil {
+	if err := ipAttempt.Succeeded(context.WithoutCancel(ctx)); err != nil {
 		slog.Warn("lockout success record failed", "error", err)
 	}
 	if limit > 0 {
@@ -2457,6 +2476,26 @@ type LockedError struct {
 func (e *LockedError) Error() string {
 	return fmt.Sprintf("too many failed password attempts, retry after %s", e.RetryAfter.Round(time.Second))
 }
+
+// LockTrippedError is a wrong password that set a lockout: the per-IP lock
+// for the address, or (AccountWide) the account-wide one. Only the attempt
+// that set the lock gets it, so the handler audits each lock once. It is
+// still a wrong password: errors.Is(err, ErrInvalidCredentials) holds and
+// the answer is the usual 401; later attempts get LockedError (423).
+type LockTrippedError struct {
+	RetryAfter  time.Duration
+	AccountWide bool
+}
+
+func (e *LockTrippedError) Error() string        { return ErrInvalidCredentials.Error() }
+func (e *LockTrippedError) Is(target error) bool { return target == ErrInvalidCredentials }
+
+// loginCheckPassword and loginDummyCheckPassword are the password checks
+// Login uses; variables so tests can count them.
+var (
+	loginCheckPassword      = auth.CheckPassword
+	loginDummyCheckPassword = auth.DummyCheckPassword
+)
 
 // SessionLimitError is returned by Login() when the session limit is reached
 // and the user needs to choose which session to revoke.
