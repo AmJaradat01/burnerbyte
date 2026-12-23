@@ -58,6 +58,7 @@ var schemaContracts = []schemaContract{
 	{schema: "BulkItemResult", typ: reflect.TypeOf(domain.BulkItemResult{})},
 	{schema: "BulkResult", typ: reflect.TypeOf(domain.BulkResult{})},
 	{schema: "BulkAssignRequest", typ: reflect.TypeOf(domain.BulkAssignRequest{})},
+	{schema: "ActivityRange", typ: reflect.TypeOf(domain.ActivityRange{})},
 }
 
 type oaSchema struct {

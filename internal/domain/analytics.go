@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 type OrgStats struct {
 	TotalEmails         int64          `json:"total_emails"`
 	TotalInboxes        int64          `json:"total_inboxes"`
@@ -71,4 +73,72 @@ type SystemStats struct {
 	StorageUsedBytes    int64 `json:"storage_used_bytes"`
 	TotalWebhooks       int64 `json:"total_webhooks"`
 	TotalAPIKeys        int64 `json:"total_api_keys"`
+}
+
+// ActivityRange is the analytics range view: the metrics of a date range,
+// bucketed in the viewer's time zone, next to the same metrics for the
+// period of equal length just before it.
+type ActivityRange struct {
+	Scope          string               `json:"scope"`
+	Range          ActivityWindow       `json:"range"`
+	Previous       ActivityComparison   `json:"previous"`
+	Limits         ActivityRangeLimits  `json:"limits"`
+	Metrics        []ActivityMetric     `json:"metrics"`
+	Series         []ActivitySeriesItem `json:"series"`
+	PreviousSeries []ActivitySeriesItem `json:"previous_series"`
+	PeakHours      []HourlyPoint        `json:"peak_hours"`
+}
+
+// ActivityWindow is the requested range: [From, To) in Timezone, with the
+// series cut at CurrentUntil (now, while the range has not ended yet).
+type ActivityWindow struct {
+	Preset       string    `json:"preset"`
+	From         time.Time `json:"from"`
+	To           time.Time `json:"to"`
+	CurrentUntil time.Time `json:"current_until"`
+	Timezone     string    `json:"timezone"`
+	Granularity  string    `json:"granularity"`
+	Days         int       `json:"days"`
+}
+
+// ActivityComparison is the previous period. Its series covers [From, To);
+// the metric totals stop at ComparedUntil, as far into the previous period
+// as the current one has run, so a range that ends today is compared with
+// the same stretch of the period before. Partial is set when part of the
+// previous period is older than the retention window.
+type ActivityComparison struct {
+	From          time.Time `json:"from"`
+	To            time.Time `json:"to"`
+	ComparedUntil time.Time `json:"compared_until"`
+	Partial       bool      `json:"partial"`
+}
+
+// ActivityRangeLimits bound a custom range: Earliest is the first instant
+// still inside the retention window (null when data is kept forever).
+type ActivityRangeLimits struct {
+	Earliest *time.Time `json:"earliest"`
+	MaxDays  int        `json:"max_days"`
+}
+
+// ActivityMetric is one KPI of the range view. DeltaPct is null when the
+// previous value is zero; Change is then "new" (or "flat" when both are
+// zero). HigherIsBetter is null for a metric where neither direction is
+// better.
+type ActivityMetric struct {
+	Key            string   `json:"key"`
+	Current        int64    `json:"current"`
+	Previous       int64    `json:"previous"`
+	Delta          int64    `json:"delta"`
+	DeltaPct       *float64 `json:"delta_pct"`
+	Change         string   `json:"change"`
+	HigherIsBetter *bool    `json:"higher_is_better"`
+}
+
+// ActivitySeriesItem is one bucket of a range series; Start is the bucket's
+// first instant, given with the zone's offset.
+type ActivitySeriesItem struct {
+	Start          time.Time `json:"start"`
+	EmailsReceived int64     `json:"emails_received"`
+	InboxesCreated int64     `json:"inboxes_created"`
+	StorageBytes   int64     `json:"storage_bytes"`
 }
