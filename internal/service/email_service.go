@@ -3,6 +3,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -16,6 +19,7 @@ type EmailService struct {
 	attachmentRepo *postgres.AttachmentRepo
 	attachmentSvc  AttachmentCleaner
 	perms          TeamPermissionChecker
+	changes        InboxChangePublisher
 }
 
 // SetTeamPermissionChecker installs the RBAC check the flat /emails routes
@@ -85,17 +89,22 @@ func (s *EmailService) GetEmail(ctx context.Context, emailID, userID uuid.UUID) 
 }
 
 func (s *EmailService) ListByInbox(ctx context.Context, inboxID, userID uuid.UUID, page, perPage int) ([]domain.EmailSummary, int, error) {
-	if _, err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found", permEmailsView); err != nil {
-		return nil, 0, err
-	}
-	if page < 1 {
-		page = 1
-	}
-	perPage = domain.ClampPerPage(perPage)
-	return s.emailRepo.ListByInbox(ctx, inboxID, page, perPage)
+	return s.List(ctx, inboxID, userID, domain.EmailFilter{}, page, perPage)
 }
 
 func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, query string, page, perPage int) ([]domain.EmailSummary, int, error) {
+	return s.List(ctx, inboxID, userID, domain.EmailFilter{Query: query}, page, perPage)
+}
+
+// List returns a page of the inbox's emails narrowed by f, for a caller
+// holding team.emails.view. f is validated: the query is trimmed and at most
+// domain.MaxEmailQueryRunes long, the sort is newest or oldest, and the date
+// range is not reversed.
+func (s *EmailService) List(ctx context.Context, inboxID, userID uuid.UUID, f domain.EmailFilter, page, perPage int) ([]domain.EmailSummary, int, error) {
+	f, err := normalizeEmailFilter(f)
+	if err != nil {
+		return nil, 0, err
+	}
 	if _, err := s.checkInboxAccess(ctx, inboxID, userID, "inbox not found", permEmailsView); err != nil {
 		return nil, 0, err
 	}
@@ -103,7 +112,29 @@ func (s *EmailService) Search(ctx context.Context, inboxID, userID uuid.UUID, qu
 		page = 1
 	}
 	perPage = domain.ClampPerPage(perPage)
-	return s.emailRepo.Search(ctx, inboxID, query, page, perPage)
+	return s.emailRepo.List(ctx, inboxID, f, page, perPage)
+}
+
+// normalizeEmailFilter trims the query and checks the filter's values.
+func normalizeEmailFilter(f domain.EmailFilter) (domain.EmailFilter, error) {
+	f.Query = strings.TrimSpace(f.Query)
+	if utf8.RuneCountInString(f.Query) > domain.MaxEmailQueryRunes {
+		return f, fmt.Errorf("search query too long (max %d characters)", domain.MaxEmailQueryRunes)
+	}
+	if strings.ContainsRune(f.Query, 0) || !utf8.ValidString(f.Query) {
+		return f, errors.New("search query contains invalid characters")
+	}
+	switch f.Sort {
+	case "":
+		f.Sort = domain.EmailSortNewest
+	case domain.EmailSortNewest, domain.EmailSortOldest:
+	default:
+		return f, fmt.Errorf("invalid sort %q: use newest or oldest", f.Sort)
+	}
+	if f.ReceivedFrom != nil && f.ReceivedBefore != nil && !f.ReceivedFrom.Before(*f.ReceivedBefore) {
+		return f, errors.New("invalid date range: received_from must be before received_to")
+	}
+	return f, nil
 }
 
 func (s *EmailService) MarkReadUnread(ctx context.Context, emailID, userID uuid.UUID, isRead bool) error {

@@ -68,3 +68,13 @@ func TestPreview(t *testing.T) {
 		t.Errorf("rune cap: got %q", got)
 	}
 }
+
+func TestNewEmailReceivedData_FromName(t *testing.T) {
+	e := &domain.Email{FromAddress: "ada@example.com", RawHeaders: map[string]string{"From": "Ada Lovelace <ada@example.com>"}}
+	if got := NewEmailReceivedData(e).FromName; got != "Ada Lovelace" {
+		t.Fatalf("FromName = %q", got)
+	}
+	if got := NewEmailReceivedData(&domain.Email{FromAddress: "a@b.c"}).FromName; got != "" {
+		t.Fatalf("FromName without headers = %q", got)
+	}
+}

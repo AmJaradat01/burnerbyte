@@ -24,10 +24,13 @@ const PreviewMaxRunes = 200
 // existing consumers (from_address, to_address, subject, inbox_id) keep
 // working unchanged.
 type EmailReceivedData struct {
-	ID             uuid.UUID `json:"id"`
-	EmailID        uuid.UUID `json:"email_id"`
-	InboxID        uuid.UUID `json:"inbox_id"`
-	FromAddress    string    `json:"from_address"`
+	ID          uuid.UUID `json:"id"`
+	EmailID     uuid.UUID `json:"email_id"`
+	InboxID     uuid.UUID `json:"inbox_id"`
+	FromAddress string    `json:"from_address"`
+	// FromName is the From header's display name, so a client can tell
+	// whether the new email matches a search on the sender's name.
+	FromName       string    `json:"from_name,omitempty"`
 	ToAddress      string    `json:"to_address"`
 	Subject        string    `json:"subject"`
 	Preview        string    `json:"preview"`
@@ -51,6 +54,9 @@ func NewEmailReceivedData(e *domain.Email) EmailReceivedData {
 		SpamScore:      e.SpamScore,
 		IsRead:         e.IsRead,
 		ReceivedAt:     e.ReceivedAt,
+	}
+	if h, ok := e.RawHeaders.(map[string]string); ok {
+		d.FromName = truncateRunes(domain.SenderDisplayName(h["From"]), 320)
 	}
 	if e.Subject != nil {
 		d.Subject = truncateRunes(*e.Subject, 998)
