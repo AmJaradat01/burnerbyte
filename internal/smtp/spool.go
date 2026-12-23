@@ -186,6 +186,33 @@ func (s *Spool) writeMeta(meta SpoolMeta) error {
 	return nil
 }
 
+// spoolIDOf returns the message ID a spool file name belongs to:
+// <id>.eml, <id>.json and their temp files <id>.json.<random>.tmp.
+func spoolIDOf(name string) string {
+	id, _, _ := strings.Cut(name, ".")
+	return id
+}
+
+// ReadMeta loads a message's current metadata. A message that has been
+// removed or parked since it was listed reports fs.ErrNotExist.
+func (s *Spool) ReadMeta(id string) (SpoolMeta, error) {
+	var m SpoolMeta
+	if !validSpoolID(id) {
+		return m, fmt.Errorf("invalid spool id %q", id)
+	}
+	raw, err := os.ReadFile(s.metaPath(id))
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return m, fmt.Errorf("spool metadata %s: %w", id, err)
+	}
+	if m.ID != id {
+		return m, fmt.Errorf("spool metadata %s names message %q", id, m.ID)
+	}
+	return m, nil
+}
+
 // ReadData loads a spooled message.
 func (s *Spool) ReadData(id string) ([]byte, error) {
 	if !validSpoolID(id) {
@@ -219,7 +246,14 @@ func (s *Spool) MoveToFailed(meta SpoolMeta) error {
 // List returns the metadata of every committed message and discards
 // interrupted writes (temp files, and .eml files with no metadata older
 // than a minute — a younger one may be mid-Write).
-func (s *Spool) List() ([]SpoolMeta, error) {
+//
+// busy, if not nil, reports messages that a worker owns right now: List
+// neither returns nor cleans up their files, since the owner may be
+// writing, removing or parking them (MoveToFailed moves the .eml before the
+// .json, so for a moment the metadata has no message next to it). The
+// snapshot can still be stale by the time the caller acts on it; a caller
+// that claims a listed message re-reads it with ReadMeta first.
+func (s *Spool) List(busy func(id string) bool) ([]SpoolMeta, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -234,6 +268,9 @@ func (s *Spool) List() ([]SpoolMeta, error) {
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() {
+			continue
+		}
+		if busy != nil && busy(spoolIDOf(name)) {
 			continue
 		}
 		info, _ := e.Info()

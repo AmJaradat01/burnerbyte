@@ -237,3 +237,225 @@ func TestRetryDelayBacksOff(t *testing.T) {
 		t.Fatalf("delays: %v %v %v", s.retryDelay(1), s.retryDelay(3), s.retryDelay(50))
 	}
 }
+
+// drainQueue processes every queued job on the calling goroutine, the way
+// a worker would, and returns how many there were.
+func drainQueue(s *Server) int {
+	n := 0
+	for {
+		select {
+		case job := <-s.queue:
+			s.processJob(0, job)
+			n++
+		default:
+			return n
+		}
+	}
+}
+
+// A scan that lists the spool right after Accept commits a message, before
+// Accept queues it, must not queue it a second time. Accept used to claim
+// the message only after the commit, so the scan claimed it too and two
+// workers stored it twice and raced on its metadata (the CI failure of
+// TestServerRetriesTransientFailuresWithoutDuplicates).
+func TestAcceptedMessageIsNotQueuedAgainByConcurrentScan(t *testing.T) {
+	dir := t.TempDir()
+	p := &fakeProcessor{transient: map[string]int{"y@ok.test": 1}}
+	s := newTestServer(t, dir, p, nil)
+	scanned := false
+	s.afterSpoolWrite = func(string) {
+		if spoolCount(t, dir) != 1 {
+			t.Fatal("the message must be committed when the hook runs")
+		}
+		s.scanSpool(true)
+		scanned = true
+	}
+	if _, err := s.Accept("a@b.test", []string{"x@ok.test", "y@ok.test"}, []byte(simpleMsg), ""); err != nil {
+		t.Fatal(err)
+	}
+	if !scanned {
+		t.Fatal("hook did not run")
+	}
+	if n := len(s.queue); n != 1 {
+		t.Fatalf("message queued %d times, want once", n)
+	}
+	drainQueue(s)
+	s.now = func() time.Time { return time.Now().Add(time.Hour) }
+	s.scanSpool(false)
+	drainQueue(s)
+	if p.count("x@ok.test") != 1 || p.count("y@ok.test") != 1 || spoolCount(t, dir) != 0 {
+		t.Fatalf("x=%d y=%d spooled=%d, want 1 1 0", p.count("x@ok.test"), p.count("y@ok.test"), spoolCount(t, dir))
+	}
+}
+
+// A scan's listing can be stale by the time it claims a message: the job
+// that owned it may have stored some recipients and scheduled a retry in
+// between. The scan must act on the message's current metadata, not the
+// listed copy, or it queues the message early and re-delivers recipients
+// that were already stored.
+func TestScanActsOnCurrentMetadataNotItsListing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		advance time.Duration // clock moved after the owner finishes
+		queued  int
+	}{
+		{"retry not yet due", 0, 0},
+		{"retry due", time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := &fakeProcessor{transient: map[string]int{"y@ok.test": 1}}
+			s := newTestServer(t, dir, p, nil)
+			clock := time.Now()
+			s.now = func() time.Time { return clock }
+			if _, err := s.Accept("a@b.test", []string{"x@ok.test", "y@ok.test"}, []byte(simpleMsg), ""); err != nil {
+				t.Fatal(err)
+			}
+			first := <-s.queue
+
+			// The scan lists the message (it is not owned for a moment, as
+			// between a job finishing and the next claim)...
+			s.unclaim(first.meta.ID)
+			s.afterSpoolList = func() {
+				s.afterSpoolList = nil
+				// ...and before it claims it, the first attempt runs to
+				// completion: x is stored, y is scheduled for a retry.
+				s.claim(first.meta.ID)
+				s.processJob(0, first)
+				clock = clock.Add(tc.advance)
+			}
+			s.scanSpool(false)
+
+			if n := len(s.queue); n != tc.queued {
+				t.Fatalf("queued %d, want %d", n, tc.queued)
+			}
+			if tc.queued == 1 {
+				job := <-s.queue
+				if fmt.Sprint(job.meta.Delivered) != "[x@ok.test]" || job.meta.Attempts != 1 {
+					t.Fatalf("queued the listed copy, not the current one: %+v", job.meta)
+				}
+				s.processJob(0, job)
+			}
+			clock = clock.Add(time.Hour)
+			s.scanSpool(false)
+			drainQueue(s)
+			if p.count("x@ok.test") != 1 || p.count("y@ok.test") != 1 || spoolCount(t, dir) != 0 {
+				t.Fatalf("x=%d y=%d spooled=%d, want 1 1 0", p.count("x@ok.test"), p.count("y@ok.test"), spoolCount(t, dir))
+			}
+		})
+	}
+}
+
+// Many messages with failing recipients, accepted from several goroutines
+// while the server retries them and extra scans run alongside its own:
+// every recipient is stored exactly once, and nothing is parked or left in
+// the spool.
+func TestServerStressStoresEachRecipientExactlyOnce(t *testing.T) {
+	dir := t.TempDir()
+	const senders, perSender, rcpts = 4, 10, 3
+	p := &fakeProcessor{transient: map[string]int{}}
+	addr := func(sender, msg, r int) string { return fmt.Sprintf("r%d-%d-%d@ok.test", sender, msg, r) }
+	for i := 0; i < senders; i++ {
+		for j := 0; j < perSender; j++ {
+			for r := 0; r < rcpts; r++ {
+				p.transient[addr(i, j, r)] = (i + j + r) % 3 // 0-2 transient failures
+			}
+		}
+	}
+	s := newTestServer(t, dir, p, func(l *Limits) {
+		l.Workers = 4
+		l.SpoolRetryInterval = time.Millisecond
+	})
+	stop := runServer(t, s)
+	defer stop()
+
+	done := make(chan struct{})
+	var scanners sync.WaitGroup
+	for k := 0; k < 2; k++ {
+		scanners.Add(1)
+		go func() {
+			defer scanners.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					s.scanSpool(false)
+				}
+			}
+		}()
+	}
+	var accepts sync.WaitGroup
+	for i := 0; i < senders; i++ {
+		accepts.Add(1)
+		go func(i int) {
+			defer accepts.Done()
+			for j := 0; j < perSender; j++ {
+				to := make([]string, rcpts)
+				for r := range to {
+					to[r] = addr(i, j, r)
+				}
+				for {
+					_, err := s.Accept("a@b.test", to, []byte(simpleMsg), "")
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, ErrQueueFull) {
+						t.Error(err)
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}(i)
+	}
+	accepts.Wait()
+	waitFor(t, func() bool { return spoolCount(t, dir) == 0 })
+	close(done)
+	scanners.Wait()
+
+	for i := 0; i < senders; i++ {
+		for j := 0; j < perSender; j++ {
+			for r := 0; r < rcpts; r++ {
+				if n := p.count(addr(i, j, r)); n != 1 {
+					t.Errorf("%s stored %d times, want 1", addr(i, j, r), n)
+				}
+			}
+		}
+	}
+	if parked, _ := filepath.Glob(filepath.Join(dir, "failed", "*")); len(parked) != 0 {
+		t.Fatalf("messages parked as failed: %v", parked)
+	}
+}
+
+// A scan neither returns nor cleans up the files of a message a worker
+// owns: while MoveToFailed has moved the .eml but not yet the .json, the
+// metadata looks orphaned and used to be deleted.
+func TestSpoolListSkipsOwnedMessages(t *testing.T) {
+	dir := t.TempDir()
+	sp, err := OpenSpool(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := sp.Write(SpoolMeta{From: "a@b.test", Recipients: []string{"r@ok.test"}}, []byte(simpleMsg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Halfway through MoveToFailed.
+	if err := os.Rename(sp.emlPath(meta.ID), filepath.Join(dir, "failed", meta.ID+".eml")); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := sp.List(func(id string) bool { return id == meta.ID })
+	if err != nil || len(metas) != 0 {
+		t.Fatalf("owned message listed: %+v %v", metas, err)
+	}
+	if _, err := os.Stat(sp.metaPath(meta.ID)); err != nil {
+		t.Fatalf("an owned message's metadata must not be cleaned up: %v", err)
+	}
+	if _, err := sp.List(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sp.metaPath(meta.ID)); !os.IsNotExist(err) {
+		t.Fatal("unowned orphaned metadata is still cleaned up")
+	}
+}

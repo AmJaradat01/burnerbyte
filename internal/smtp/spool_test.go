@@ -117,7 +117,7 @@ func TestSpoolListRemovesStaleTempFiles(t *testing.T) {
 	legacy := mk(meta.ID+".json"+tempSuffix, true)
 	young := mk(meta.ID+".json.555"+tempSuffix, false)
 
-	metas, err := sp.List()
+	metas, err := sp.List(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestSpoolUpdateMetaReplacesAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metas, err := sp2.List()
+	metas, err := sp2.List(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
