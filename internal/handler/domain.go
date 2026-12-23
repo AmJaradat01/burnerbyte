@@ -212,6 +212,9 @@ func (h *DomainHandler) DeleteDomain(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "domain not found")
 			return
 		}
+		if writeConcurrentChanges(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "failed to delete domain")
 		return
 	}

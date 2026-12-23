@@ -381,13 +381,23 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 
 	// Throttling is keyed on the address and client IP, not the user ID, so
 	// unknown addresses are throttled exactly like real ones.
-	locked, retryAfter, err := s.lockout.Check(ctx, input.Email, ip)
+	//
+	// The attempt is counted before the password is checked, atomically, so
+	// a burst of concurrent guesses gets at most the threshold of checks;
+	// the rest are refused unchecked. A reservation whose password is never
+	// checked (a database error) is taken back.
+	attempt, locked, retryAfter, err := s.lockout.Reserve(ctx, input.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
 	if locked {
 		return nil, nil, &LockedError{RetryAfter: retryAfter}
 	}
+	defer func() {
+		if err := attempt.Release(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("lockout release failed", "error", err)
+		}
+	}()
 
 	// Every outcome that does not prove knowledge of the password — unknown
 	// address, SSO-only account, wrong password — returns the same error
@@ -401,23 +411,27 @@ func (s *AuthService) Login(ctx context.Context, input domain.LoginInput, ip, us
 	}
 	passwordOK := false
 	if user != nil && user.PasswordHash != nil {
-		passwordOK = auth.CheckPassword(*user.PasswordHash, input.Password)
+		passwordOK = loginCheckPassword(*user.PasswordHash, input.Password)
 	} else {
-		auth.DummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
+		loginDummyCheckPassword(input.Password, s.cfg.PasswordPolicy())
 	}
 	if !passwordOK {
-		res, lockErr := s.lockout.RecordFailure(ctx, input.Email, ip)
+		res, lockErr := attempt.Failed(context.WithoutCancel(ctx))
 		if lockErr != nil {
 			slog.Error("lockout record failed", "error", lockErr)
 		}
 		if res.AccountLocked && user != nil {
 			s.sendLockoutEmail(user.Email)
 		}
+		if res.Tripped() {
+			// The handler audits the lock this failure set, once.
+			return nil, nil, &LockTrippedError{RetryAfter: res.RetryAfter, AccountWide: res.AccountLocked}
+		}
 		return nil, nil, ErrInvalidCredentials
 	}
 
 	// The password is correct: this IP is now trusted for the address.
-	if err := s.lockout.RecordSuccess(ctx, input.Email, ip); err != nil {
+	if err := attempt.Succeeded(context.WithoutCancel(ctx)); err != nil {
 		slog.Warn("lockout success record failed", "error", err)
 	}
 
@@ -986,8 +1000,8 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, inpu
 }
 
 // sendLockoutEmail tells the account holder that failed password attempts
-// locked their account. Sent once per lock period (Lockout.RecordFailure
-// reports AccountLocked only on the failure that trips the lock).
+// locked their account. Sent once per lock period (Attempt.Failed reports
+// AccountLocked only on the failure that sets the lock).
 func (s *AuthService) sendLockoutEmail(to string) {
 	if s.mailer == nil {
 		return
@@ -1018,45 +1032,75 @@ func (s *AuthService) sendLockoutEmail(to string) {
 // guess made during the lock reveals nothing. Otherwise a wrong password
 // returns ErrIncorrectPassword.
 //
-// Wrong passwords are also counted per session (sessionID, the access
-// token's sid). After security.reauth_max_failures of them in a row within
-// the lockout window the session is revoked through the usual path, which
-// rejects its access tokens and closes its live sockets, and
-// ErrReauthSessionRevoked is returned. A correct password resets the count.
-// The lockout throttles guessing per IP; this ends the session a stolen
-// access token is using, from any IP. Tokens without a sid are not counted.
+// Attempts are also counted per session (sessionID, the access token's
+// sid), before the password is checked: security.reauth_max_failures
+// attempts in a row within the lockout window are allowed. The attempt that
+// reaches the limit with a wrong password revokes the session through the
+// usual path, which rejects its access tokens and closes its live sockets,
+// and returns ErrReauthSessionRevoked (the handler audits it). Every later
+// attempt in the window is refused without checking the password
+// (ErrReauthAttemptsExhausted), so a burst of parallel requests on one
+// stolen token gets exactly reauth_max_failures guesses, however many it
+// sends. A correct password resets the count. The lockout throttles
+// guessing per IP; this ends the session a stolen access token is using,
+// from any IP. Tokens without a sid are not counted.
+//
+// A correct password on a session that was signed out while the password
+// was being checked (another request in the same burst hit the limit, or
+// the user signed it out) returns ErrReauthSessionSignedOut: the access
+// token was checked when the request started, and nothing may be done on
+// the strength of a session that has since ended.
 func (s *AuthService) verifyCurrentPassword(ctx context.Context, user *domain.User, sessionID uuid.UUID, password, ip string) error {
 	ip = stripPort(ip)
-	locked, retryAfter, err := s.lockout.Check(ctx, user.Email, ip)
+	ipAttempt, locked, retryAfter, err := s.lockout.Reserve(ctx, user.Email, ip)
 	if err != nil {
 		slog.Error("lockout check failed", "error", err)
 	}
 	if locked {
 		return &LockedError{RetryAfter: retryAfter}
 	}
-	if user.PasswordHash == nil || !auth.CheckPassword(*user.PasswordHash, password) {
-		res, lockErr := s.lockout.RecordFailure(ctx, user.Email, ip)
+	defer func() {
+		if err := ipAttempt.Release(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("lockout release failed", "error", err)
+		}
+	}()
+	attempt, limit := s.reserveReauthAttempt(ctx, sessionID)
+	if limit > 0 && attempt > limit {
+		return ErrReauthAttemptsExhausted
+	}
+	if user.PasswordHash == nil || !reauthCheckPassword(*user.PasswordHash, password) {
+		res, lockErr := ipAttempt.Failed(context.WithoutCancel(ctx))
 		if lockErr != nil {
 			slog.Error("lockout record failed", "error", lockErr)
 		}
 		if res.AccountLocked {
 			s.sendLockoutEmail(user.Email)
 		}
-		if s.reauthFailuresExhausted(ctx, user.ID, sessionID) {
+		if limit > 0 && attempt == limit {
+			// The attempt that reached the limit, and only that one,
+			// signs the session out.
+			if err := s.revokeSessionFamily(ctx, user.ID, sessionID); err != nil {
+				slog.Error("failed to revoke session after failed re-verifications", "user_id", user.ID, "error", err)
+				return ErrReauthAttemptsExhausted
+			}
 			return ErrReauthSessionRevoked
 		}
 		return ErrIncorrectPassword
 	}
-	if err := s.lockout.RecordSuccess(ctx, user.Email, ip); err != nil {
+	if err := ipAttempt.Succeeded(context.WithoutCancel(ctx)); err != nil {
 		slog.Warn("lockout success record failed", "error", err)
 	}
-	if sessionID != uuid.Nil && s.reauthMaxFailures() > 0 {
+	if limit > 0 {
 		if err := s.lockout.ResetReauthFailures(ctx, sessionID.String()); err != nil {
 			slog.Warn("re-verification failure reset failed", "error", err)
 		}
 	}
-	return nil
+	return s.requireSessionActive(ctx, user.ID, sessionID)
 }
+
+// reauthCheckPassword is the password check verifyCurrentPassword uses; a
+// variable so tests can count the checks.
+var reauthCheckPassword = auth.CheckPassword
 
 func (s *AuthService) reauthMaxFailures() int {
 	if s.cfg == nil {
@@ -1065,31 +1109,46 @@ func (s *AuthService) reauthMaxFailures() int {
 	return s.cfg.Security.ReauthMaxFailures
 }
 
-// reauthFailuresExhausted counts a failed re-verification on sessionID and,
-// once security.reauth_max_failures is reached, revokes the session and
-// reports true. A count or revocation that fails is logged and reported as
-// false: the lockout still throttles the caller.
-func (s *AuthService) reauthFailuresExhausted(ctx context.Context, userID, sessionID uuid.UUID) bool {
-	limit := s.reauthMaxFailures()
-	if limit <= 0 || sessionID == uuid.Nil {
-		return false
+// reserveReauthAttempt counts one re-verification attempt on sessionID,
+// atomically and before the password is checked, and returns its number
+// with the limit. limit is 0 when attempts are not counted (no limit set,
+// a token without a sid, or a counter that failed: the lockout still
+// throttles the caller).
+func (s *AuthService) reserveReauthAttempt(ctx context.Context, sessionID uuid.UUID) (attempt, limit int64) {
+	maxFailures := s.reauthMaxFailures()
+	if maxFailures <= 0 || sessionID == uuid.Nil {
+		return 0, 0
 	}
-	n, err := s.lockout.RecordReauthFailure(ctx, sessionID.String())
+	n, err := s.lockout.RecordReauthAttempt(ctx, sessionID.String())
 	if err != nil {
-		slog.Error("re-verification failure count failed", "error", err)
-		return false
+		slog.Error("re-verification attempt count failed", "error", err)
+		return 0, 0
 	}
-	if n < int64(limit) {
-		return false
+	return n, int64(maxFailures)
+}
+
+// requireSessionActive returns ErrReauthSessionSignedOut unless the user's
+// sign-in that sessionID belongs to is still live. A token without a sid
+// has nothing to check.
+func (s *AuthService) requireSessionActive(ctx context.Context, userID, sessionID uuid.UUID) error {
+	if sessionID == uuid.Nil || s.sessionRepo == nil {
+		return nil
 	}
-	if err := s.revokeSessionFamily(ctx, userID, sessionID); err != nil {
-		slog.Error("failed to revoke session after failed re-verifications", "user_id", userID, "error", err)
-		return false
+	sess, err := s.sessionRepo.GetByIDForUser(ctx, userID, sessionID)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return ErrReauthSessionSignedOut
 	}
-	if err := s.lockout.ResetReauthFailures(ctx, sessionID.String()); err != nil {
-		slog.Warn("re-verification failure reset failed", "error", err)
+	if err != nil {
+		return fmt.Errorf("check session: %w", err)
 	}
-	return true
+	live, err := s.sessionRepo.FamilyActive(ctx, userID, sess.TokenFamily)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return ErrReauthSessionSignedOut
+	}
+	return nil
 }
 
 // IsPasswordChangeBlocked returns true when the user belongs to an org that enforces SSO.
@@ -1108,8 +1167,15 @@ var (
 	ErrPasswordRequired  = errors.New("password is required")
 	ErrIncorrectPassword = errors.New("incorrect password")
 	// ErrReauthSessionRevoked: too many wrong passwords in a row on this
-	// session (security.reauth_max_failures); the session was signed out.
+	// session (security.reauth_max_failures); this attempt reached the limit
+	// and signed the session out.
 	ErrReauthSessionRevoked = errors.New("too many incorrect passwords: this session has been signed out")
+	// ErrReauthAttemptsExhausted: the session has used up its attempts and
+	// is (being) signed out; the password was not checked.
+	ErrReauthAttemptsExhausted = errors.New("too many incorrect passwords: this session has been signed out")
+	// ErrReauthSessionSignedOut: the password was right, but the session was
+	// signed out while it was being checked.
+	ErrReauthSessionSignedOut = errors.New("this session has been signed out")
 	// ErrCurrentPasswordIncorrect is ChangePassword's answer to a wrong
 	// current password.
 	ErrCurrentPasswordIncorrect = errors.New("current password is incorrect")
@@ -2410,6 +2476,26 @@ type LockedError struct {
 func (e *LockedError) Error() string {
 	return fmt.Sprintf("too many failed password attempts, retry after %s", e.RetryAfter.Round(time.Second))
 }
+
+// LockTrippedError is a wrong password that set a lockout: the per-IP lock
+// for the address, or (AccountWide) the account-wide one. Only the attempt
+// that set the lock gets it, so the handler audits each lock once. It is
+// still a wrong password: errors.Is(err, ErrInvalidCredentials) holds and
+// the answer is the usual 401; later attempts get LockedError (423).
+type LockTrippedError struct {
+	RetryAfter  time.Duration
+	AccountWide bool
+}
+
+func (e *LockTrippedError) Error() string        { return ErrInvalidCredentials.Error() }
+func (e *LockTrippedError) Is(target error) bool { return target == ErrInvalidCredentials }
+
+// loginCheckPassword and loginDummyCheckPassword are the password checks
+// Login uses; variables so tests can count them.
+var (
+	loginCheckPassword      = auth.CheckPassword
+	loginDummyCheckPassword = auth.DummyCheckPassword
+)
 
 // SessionLimitError is returned by Login() when the session limit is reached
 // and the user needs to choose which session to revoke.

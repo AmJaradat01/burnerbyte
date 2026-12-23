@@ -1080,7 +1080,7 @@
       },
       "ReauthSessionRevoked": {
         "type": "object",
-        "description": "The session was signed out after too many wrong passwords in a row while confirming a sensitive action (security.reauth_max_failures).",
+        "description": "The session was signed out: too many password attempts in a row while confirming a sensitive action (security.reauth_max_failures), or it was signed out while the password was being checked.",
         "properties": {
           "error": {
             "type": "string"
@@ -1153,6 +1153,21 @@
                 "description": "The account is the only system admin."
               }
             }
+          }
+        }
+      },
+      "ConcurrentChanges": {
+        "type": "object",
+        "description": "The operation gave up after restarting a few times because other requests kept changing the data it was about to change (users joining or gaining rows in the organization, team or domain being deleted or moved, or the roles of the account being deleted). Nothing was changed; retrying normally succeeds.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "concurrent_changes"
+            ]
           }
         }
       }
@@ -1820,11 +1835,18 @@
             "description": "User not found"
           },
           "409": {
-            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first",
+            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first; or other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionBlocked"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionBlocked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConcurrentChanges"
+                    }
+                  ]
                 }
               }
             }
@@ -2016,7 +2038,7 @@
             }
           },
           "423": {
-            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); code `locked`, see `retry_after` / Retry-After",
+            "description": "Too many failed attempts for this address from this IP (or account-wide from untrusted IPs); code `locked`, see `retry_after` / Retry-After. Attempts are counted before the password is checked, so attempts sent concurrently past the limit are refused here without being checked.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -2212,15 +2234,32 @@
           "400": {
             "description": "Password missing or incorrect, or confirm_email does not match the account"
           },
-          "403": {
-            "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
-          },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReauthSessionRevoked"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
+          },
+          "409": {
+            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first; or other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AccountDeletionBlocked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConcurrentChanges"
+                    }
+                  ]
                 }
               }
             }
@@ -2239,16 +2278,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LockedError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The account is the last owner of an organization, the last lead of a team or the last system admin (code `account_deletion_blocked`); `blockers` lists what to hand over first",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountDeletionBlocked"
                 }
               }
             }
@@ -2320,7 +2349,7 @@
             "description": "Password changes disabled (SSO enforced) or API key used"
           },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3498,18 +3527,28 @@
           "400": {
             "description": "Invalid org ID or body, or password missing for an account with a password"
           },
-          "403": {
-            "description": "API key, missing permission, incorrect password, or (code `reauth_required`) an account without a password that has not signed in recently; the body then carries `max_age_seconds`"
-          },
-          "500": {
-            "description": "Identity could not be verified or the organization could not be deleted"
-          },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReauthSessionRevoked"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key, missing permission, incorrect password, or (code `reauth_required`) an account without a password that has not signed in recently; the body then carries `max_age_seconds`"
+          },
+          "404": {
+            "description": "Organization not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
                 }
               }
             }
@@ -3531,6 +3570,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "Identity could not be verified or the organization could not be deleted"
           }
         },
         "description": "Permanently deletes the organization (permission `org.delete`). The caller confirms it is them as for DELETE /auth/me: accounts with a password send it in `password` (400 when missing, 403 `incorrect password` when wrong); accounts without one must have signed in, or re-authenticated with their identity provider (POST /auth/sso/{provider}/reauth), on this session within security.reauth_max_age, otherwise the answer is 403 with code `reauth_required` and `max_age_seconds`. Not available to API keys.",
@@ -3750,6 +3792,16 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
@@ -3855,7 +3907,14 @@
             }
           },
           "409": {
-            "description": "The domain has active inboxes and force was not set; carries active_inboxes"
+            "description": "The domain has active inboxes and force was not set; carries active_inboxes; or other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
@@ -3924,6 +3983,16 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
@@ -4405,6 +4474,23 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "The member is the last owner of the organization or the last lead of one of its teams (the message names the teams); make someone else owner or lead first. Or (code `concurrent_changes`) the member's team roles kept changing while they were being deactivated; nothing was changed, try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConcurrentChanges"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "description": "Removes the user from the organization and all its teams and expires their inboxes on the org's domains. Sessions are handled here: they are revoked only when the user belongs to no other organization. Clients must not follow this with DELETE /admin/users/{userId}/sessions. Requires org.members.remove."
@@ -4602,6 +4688,16 @@
         "responses": {
           "200": {
             "description": "Team deleted"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
@@ -5048,6 +5144,16 @@
         "responses": {
           "200": {
             "description": "Domain unassigned"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
@@ -5371,6 +5477,16 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }

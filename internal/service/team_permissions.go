@@ -69,3 +69,18 @@ func requireTeamPermission(ctx context.Context, perms TeamPermissionChecker, use
 	}
 	return nil
 }
+
+// teamPermitted is requireTeamPermission for filters: false for a denial,
+// an error (matching rbac.ErrCheckFailed) only when the check could not be
+// completed, which the caller must not read as a denial.
+func teamPermitted(ctx context.Context, perms TeamPermissionChecker, userID, orgID, teamID uuid.UUID, key string) (bool, error) {
+	err := requireTeamPermission(ctx, perms, userID, orgID, teamID, key)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, rbac.ErrCheckFailed):
+		return false, err
+	default:
+		return false, nil
+	}
+}

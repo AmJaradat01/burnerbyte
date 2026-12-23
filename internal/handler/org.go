@@ -201,7 +201,13 @@ func (h *OrgHandler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.deleter.DeleteOrg(r.Context(), orgID); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete org")
+		switch {
+		case writeConcurrentChanges(w, err):
+		case errors.Is(err, postgres.ErrNotFound):
+			writeError(w, http.StatusNotFound, "organization not found")
+		default:
+			writeInternalError(w, err)
+		}
 		return
 	}
 

@@ -372,3 +372,60 @@ func TestIntegration_BackgroundDeletes_SkipLockedRows(t *testing.T) {
 		t.Fatal("the skipped session was not deleted by the next run")
 	}
 }
+
+// A busy inbox (a notification held by another transaction) does not make
+// the batch come back short: the next expired inboxes take its place, so the
+// worker, which stops at a short batch, keeps going until nothing else is
+// left. Before, one busy row among the first `limit` ended the whole run.
+func TestIntegration_DeleteExpiredBatch_BusyRowDoesNotShortenBatch(t *testing.T) {
+	pool := testPool(t)
+	repo := NewInboxRepo(pool)
+	f := seedExpiryFixture(t, pool)
+	ctx := context.Background()
+
+	// The busy inbox expired first, so it leads every batch.
+	held := f.inbox(t, pool, time.Now().AddDate(-50, 0, 0))
+	if _, err := pool.Exec(ctx, `INSERT INTO notifications (user_id, title, inbox_id) VALUES ($1,'n',$2)`, f.user, held); err != nil {
+		t.Fatal(err)
+	}
+	var free []uuid.UUID
+	for i := 0; i < 7; i++ {
+		free = append(free, f.inbox(t, pool, time.Now().Add(-time.Minute)))
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM notifications WHERE inbox_id = $1`, held); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	batch, err := repo.DeleteExpiredBatch(waitCtx, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batch) != 3 {
+		t.Fatalf("batch of %d, want a full batch of 3 despite the busy inbox", len(batch))
+	}
+	for _, ib := range batch {
+		if ib.ID == held {
+			t.Fatal("the busy inbox was deleted")
+		}
+	}
+
+	// Draining until a short batch, as the worker does, clears every other
+	// expired inbox while the busy one is still held.
+	drainExpired(t, repo, 3)
+	for _, id := range free {
+		if inboxExists(t, pool, id) {
+			t.Fatal("an expired inbox was left behind because of the busy one")
+		}
+	}
+	if !inboxExists(t, pool, held) {
+		t.Fatal("the busy inbox was deleted")
+	}
+}

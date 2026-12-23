@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -125,5 +126,119 @@ func TestDeleteOrg_NoDeadlockWithMemberAndTeamChangesIntegration(t *testing.T) {
 					}
 				})
 		})
+	}
+}
+
+// Deleting an organization with 20,000+ users once failed with "out of
+// shared memory" (SQLSTATE 53200): it took one advisory lock per member and
+// per audit-log actor. The access locks are striped now, so the delete takes
+// at most postgres.UserAccessBuckets of them however large the org is.
+func TestDeleteOrg_LargeOrgTakesBoundedLocksIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seeds 25,000 users")
+	}
+	pool := svcTestPool(t)
+	f := newDeletionFixture(t, pool)
+	orgSvc := newOrgSvcDB(pool)
+	orgSvc.SetMemberAccessDeps(postgres.NewInboxRepo(pool), f.keys, nil, nil)
+	ctx := context.Background()
+
+	const members, historical = 20001, 5000
+	fx := seedInboxFixture(t, pool)
+	// Members, and past users who only appear in the audit log.
+	mustExec(t, pool, `
+		WITH u AS (
+			INSERT INTO users (id, email, display_name, email_verified)
+			SELECT gen_random_uuid(), 'big-' || gen_random_uuid() || '@corp.com', 'Big', false
+			  FROM generate_series(1, $2::int)
+			RETURNING id)
+		INSERT INTO org_memberships (id, user_id, org_id, role)
+		SELECT gen_random_uuid(), id, $1, 'member' FROM u`, fx.org, members)
+	mustExec(t, pool, `
+		WITH u AS (
+			INSERT INTO users (id, email, display_name, email_verified)
+			SELECT gen_random_uuid(), 'old-' || gen_random_uuid() || '@corp.com', 'Old', false
+			  FROM generate_series(1, $2::int)
+			RETURNING id)
+		INSERT INTO audit_logs (org_id, actor_id, action, resource_type, resource_id)
+		SELECT $1, id, 'member.removed', 'user', id FROM u`, fx.org, historical)
+	t.Cleanup(func() {
+		mustExec(t, pool, `DELETE FROM users WHERE email LIKE 'big-%@corp.com' OR email LIKE 'old-%@corp.com'`)
+	})
+
+	users, err := postgres.ScopeUserIDs(ctx, pool, postgres.RowScope{OrgID: fx.org})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) < members+historical {
+		t.Fatalf("scope lists %d users, want at least %d", len(users), members+historical)
+	}
+
+	var advisory int
+	scopeLockedHook = func(ctx context.Context, tx pgx.Tx) {
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM pg_locks
+			 WHERE locktype = 'advisory' AND pid = pg_backend_pid()`).Scan(&advisory); err != nil {
+			t.Errorf("count locks: %v", err)
+		}
+	}
+	t.Cleanup(func() { scopeLockedHook = nil })
+
+	if err := orgSvc.DeleteOrg(ctx, fx.org); err != nil {
+		t.Fatalf("delete org with %d users: %v", len(users), err)
+	}
+	// The access buckets, plus the owners guard lock.
+	if advisory == 0 || advisory > postgres.UserAccessBuckets+1 {
+		t.Fatalf("delete held %d advisory locks, want 1..%d", advisory, postgres.UserAccessBuckets+1)
+	}
+	t.Logf("%d users in scope, %d advisory locks held", len(users), advisory)
+	if n := count(t, pool, `SELECT COUNT(*) FROM organizations WHERE id = $1`, fx.org); n != 0 {
+		t.Fatal("org still exists")
+	}
+	if n := count(t, pool, `SELECT COUNT(*) FROM org_memberships WHERE org_id = $1`, fx.org); n != 0 {
+		t.Fatalf("%d memberships left", n)
+	}
+}
+
+// The bucket function is what every path must agree on: it is stable, in
+// range, and spreads ids across the buckets.
+func TestUserAccessBuckets(t *testing.T) {
+	id := uuid.MustParse("6f1c1b8e-4a4c-4c39-9a53-1f6f1b2a3c4d")
+	if a, b := postgres.UserAccessBucket(id), postgres.UserAccessBucket(id); a != b {
+		t.Fatal("bucket is not stable")
+	}
+	hits := make(map[int32]int)
+	ids := make([]uuid.UUID, 50000)
+	for i := range ids {
+		ids[i] = uuid.New()
+		b := postgres.UserAccessBucket(ids[i])
+		if b < 0 || b >= postgres.UserAccessBuckets {
+			t.Fatalf("bucket %d out of range", b)
+		}
+		hits[b]++
+	}
+	if len(hits) != postgres.UserAccessBuckets {
+		t.Fatalf("50,000 ids hit %d of %d buckets", len(hits), postgres.UserAccessBuckets)
+	}
+	got := postgres.UserAccessBucketsOf(ids)
+	if len(got) != postgres.UserAccessBuckets {
+		t.Fatalf("UserAccessBucketsOf returned %d buckets", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i] <= got[i-1] {
+			t.Fatal("buckets are not strictly ascending")
+		}
+	}
+}
+
+// Giving up after scopeLockAttempts stale attempts is reported as
+// ErrConcurrentChanges, which handlers answer 409.
+func TestWithScopeRetry_GivesUpWithConcurrentChanges(t *testing.T) {
+	attempts := 0
+	err := withScopeRetry(func() error { attempts++; return errScopeUsersStale })
+	if !errors.Is(err, ErrConcurrentChanges) {
+		t.Fatalf("err = %v, want ErrConcurrentChanges", err)
+	}
+	if attempts != scopeLockAttempts {
+		t.Fatalf("%d attempts, want %d", attempts, scopeLockAttempts)
 	}
 }

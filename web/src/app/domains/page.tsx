@@ -4,6 +4,7 @@ import { NoAccessState } from "@/components/no-access-state";
 import { useState, useMemo } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { NoOrgState } from "@/components/no-org-state";
 import { timeAgo } from "@/lib/time";
 import { useOrgStore } from "@/stores/org-store";
@@ -94,7 +95,7 @@ export default function DomainsPage() {
       afterChange(1);
       toast.success("Domain removed");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to remove domain")),
   });
 
   const bulkVerify = useMutation({
@@ -328,7 +329,7 @@ function BulkDeleteDialog({ orgId, ids, domains, onDone }: {
       if (notDeleted.size) { toast.warning(msg); setResult(res); }
       else { toast.success(msg); close(); }
     },
-    onError: (err) => { onDone([], 0); toast.error(err instanceof Error ? err.message : "Bulk delete failed"); },
+    onError: (err) => { onDone([], 0); toast.error(errorMessage(err, "Bulk delete failed")); },
   });
 
   function close() {

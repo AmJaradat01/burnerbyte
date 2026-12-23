@@ -128,7 +128,15 @@ func (h *DomainAssignmentHandler) UpdateAssignment(w http.ResponseWriter, r *htt
 
 	// access_level and attachments_enabled are org-controlled: a team lead
 	// (team.domains.manage) may only narrow max_inbox_ttl.
-	orgLevel := RBAC != nil && !denyScopeSilently(r, "org.domains.manage") && RBAC.HasOrgPermission(r, orgID, "org.domains.manage")
+	// A permission lookup that failed answers 500 rather than treating an
+	// org admin as a team lead and refusing the change.
+	orgLevel := false
+	if RBAC != nil && !denyScopeSilently(r, "org.domains.manage") {
+		if orgLevel, err = RBAC.OrgPermission(r, orgID, "org.domains.manage"); err != nil {
+			writeInternalError(w, err)
+			return
+		}
+	}
 
 	// Fetch before state for diff (bound to the org)
 	beforeAssignment, err := h.svc.GetInOrg(r.Context(), orgID, teamID, domainID)
@@ -180,7 +188,15 @@ func (h *DomainAssignmentHandler) Unassign(w http.ResponseWriter, r *http.Reques
 		}
 		// Creator emails are member PII: only show them to callers who may
 		// list the org's members.
-		if RBAC == nil || !RBAC.HasOrgPermission(r, orgID, "org.members.view") {
+		canViewMembers := false
+		if RBAC != nil {
+			var cerr error
+			if canViewMembers, cerr = RBAC.OrgPermission(r, orgID, "org.members.view"); cerr != nil {
+				writeInternalError(w, cerr)
+				return
+			}
+		}
+		if !canViewMembers {
 			for i := range inboxes {
 				inboxes[i].CreatedByEmail = ""
 			}

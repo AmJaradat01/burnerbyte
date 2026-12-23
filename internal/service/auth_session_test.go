@@ -455,10 +455,13 @@ func TestChangePassword_KeepsCurrentSessionAndReissuesAccessToken(t *testing.T) 
 			switch {
 			case strings.Contains(sql, "FROM users"):
 				return authUserRow(userID, "u@corp.com", &hash, true)
-			case strings.Contains(sql, "FROM sessions WHERE id = $1 AND user_id = $2 AND revoked = FALSE"):
+			case strings.Contains(sql, "FROM sessions WHERE id = $1 AND user_id = $2"):
 				if args[0].(uuid.UUID) == current {
 					return sessionRow(current, userID, uuid.New(), false, nil)
 				}
+			case strings.Contains(sql, "WHERE token_family = $1 AND user_id = $2 AND revoked = FALSE"):
+				// The sign-in is still live after the password check.
+				return &mockRow{values: []any{true}}
 			}
 			return &mockRow{err: pgx.ErrNoRows}
 		},
