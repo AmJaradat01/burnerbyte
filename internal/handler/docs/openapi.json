@@ -4464,6 +4464,23 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "The member is the last owner of the organization or the last lead of one of its teams (the message names the teams); make someone else owner or lead first. Or (code `concurrent_changes`) the member's team roles kept changing while they were being deactivated; nothing was changed, try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConcurrentChanges"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "description": "Removes the user from the organization and all its teams and expires their inboxes on the org's domains. Sessions are handled here: they are revoked only when the user belongs to no other organization. Clients must not follow this with DELETE /admin/users/{userId}/sessions. Requires org.members.remove."

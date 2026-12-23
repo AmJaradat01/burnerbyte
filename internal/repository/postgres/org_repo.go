@@ -252,6 +252,53 @@ func (r *OrgRepo) CountOwners(ctx context.Context, orgID uuid.UUID) (int, error)
 	return count, err
 }
 
+// TeamsLedInOrg returns the teams of the org the user leads, by id. It is an
+// unlocked read: callers lock LockTeamLeads for them and then confirm with
+// LockTeamRolesInOrg.
+func (r *OrgRepo) TeamsLedInOrg(ctx context.Context, userID, orgID uuid.UUID) ([]uuid.UUID, error) {
+	return collectIDs(ctx, r.db,
+		`SELECT tm.team_id FROM team_memberships tm JOIN teams t ON t.id = tm.team_id
+		 WHERE tm.user_id = $1 AND t.org_id = $2 AND tm.role = 'lead' ORDER BY tm.team_id`, userID, orgID)
+}
+
+// LockTeamRolesInOrg locks the user's team membership rows in the org FOR
+// UPDATE and returns the user's role in each team. While they are held the
+// user cannot be promoted or demoted in those teams.
+func (r *OrgRepo) LockTeamRolesInOrg(ctx context.Context, userID, orgID uuid.UUID) (map[uuid.UUID]string, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT tm.team_id, tm.role FROM team_memberships tm JOIN teams t ON t.id = tm.team_id
+		 WHERE tm.user_id = $1 AND t.org_id = $2 ORDER BY tm.team_id FOR UPDATE OF tm`, userID, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("lock team memberships: %w", err)
+	}
+	defer rows.Close()
+	out := map[uuid.UUID]string{}
+	for rows.Next() {
+		var id uuid.UUID
+		var role string
+		if err := rows.Scan(&id, &role); err != nil {
+			return nil, err
+		}
+		out[id] = role
+	}
+	return out, rows.Err()
+}
+
+// TeamsWhereSoleLeadInOrg returns the names of the org's teams in which the
+// user is the only lead, by name.
+func (r *OrgRepo) TeamsWhereSoleLeadInOrg(ctx context.Context, userID, orgID uuid.UUID) ([]string, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT t.name FROM team_memberships tm JOIN teams t ON t.id = tm.team_id
+		 WHERE tm.user_id = $1 AND t.org_id = $2 AND tm.role = 'lead'
+		   AND NOT EXISTS (SELECT 1 FROM team_memberships o
+		                   WHERE o.team_id = tm.team_id AND o.role = 'lead' AND o.user_id <> $1)
+		 ORDER BY t.name, t.id`, userID, orgID)
+	if err != nil {
+		return nil, fmt.Errorf("list sole-lead teams: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // ── Invites ──
 
 func (r *OrgRepo) CreateInvite(ctx context.Context, inv *domain.Invite) error {

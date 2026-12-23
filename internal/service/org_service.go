@@ -614,57 +614,16 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 	res := &DeactivateResult{}
 	var addresses []string
 	var remainingOrgs int
-	err := withTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
-			return err
+	var err error
+	for attempt := 1; ; attempt++ {
+		addresses, remainingOrgs, err = s.deactivateUserTx(ctx, orgID, targetUserID)
+		if !errors.Is(err, errDeactivateLocksStale) {
+			break
 		}
-		// Same per-user lock as account deletion, which touches these
-		// membership and inbox rows in the opposite order.
-		if err := lockUserAccess(ctx, tx, targetUserID); err != nil {
-			return err
+		if attempt == deletionLockAttempts {
+			return nil, concurrentChanges("the member's team roles kept changing while they were being deactivated; try again")
 		}
-		orgRepoTx := s.orgRepo.WithTx(tx)
-		m, err := orgRepoTx.GetMembership(ctx, targetUserID, orgID)
-		if err != nil {
-			if errors.Is(err, postgres.ErrNotFound) {
-				return notFound("user is not a member of this organization")
-			}
-			return err
-		}
-		if m.Role == rbac.OrgOwner {
-			count, err := orgRepoTx.CountOwners(ctx, orgID)
-			if err != nil {
-				return err
-			}
-			if count <= 1 {
-				return fmt.Errorf("cannot deactivate the last owner")
-			}
-		}
-
-		// 1. Remove from all teams in this org
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM team_memberships WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE org_id = $2)`,
-			targetUserID, orgID); err != nil {
-			return fmt.Errorf("remove team memberships: %w", err)
-		}
-
-		// 2. Remove org membership
-		if err := orgRepoTx.DeleteMembership(ctx, targetUserID, orgID); err != nil {
-			return fmt.Errorf("remove org membership: %w", err)
-		}
-
-		// 3. Expire their inboxes on this org's domains
-		if s.inboxRepo != nil {
-			addrs, err := s.inboxRepo.WithTx(tx).ExpireForUserInOrg(ctx, targetUserID, orgID)
-			if err != nil {
-				return fmt.Errorf("expire inboxes: %w", err)
-			}
-			addresses = addrs
-		}
-
-		remainingOrgs, err = orgRepoTx.CountMembershipsByUser(ctx, targetUserID)
-		return err
-	})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -698,6 +657,101 @@ func (s *OrgService) DeactivateUser(ctx context.Context, orgID, targetUserID uui
 		}
 	}
 	return res, nil
+}
+
+// errDeactivateLocksStale reports that the member became a lead of another
+// team between choosing the team-leads locks and locking their rows.
+var errDeactivateLocksStale = errors.New("member's team roles changed while taking the deactivation locks")
+
+// deactivateUserTx is one attempt at DeactivateUser. Locks follow the global
+// order (see scope_locking.go): the org-owners lock, then LockTeamLeads of
+// every team in the org the member leads, by id, then the member's access
+// lock, then their team membership rows. A team they were promoted to lead
+// in between makes the attempt start over with that team's lock as well.
+//
+// It refuses, with 409, to leave the org without an owner or any of its
+// teams without a lead, as ChangeRole, LeaveTeam and RemoveMember do.
+func (s *OrgService) deactivateUserTx(ctx context.Context, orgID, targetUserID uuid.UUID) (addresses []string, remainingOrgs int, err error) {
+	err = withTx(ctx, s.pool, func(tx pgx.Tx) error {
+		addresses = nil
+		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockOrgOwners, orgID); err != nil {
+			return err
+		}
+		orgRepoTx := s.orgRepo.WithTx(tx)
+		led, err := orgRepoTx.TeamsLedInOrg(ctx, targetUserID, orgID)
+		if err != nil {
+			return err
+		}
+		for _, teamID := range led {
+			if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockTeamLeads, teamID); err != nil {
+				return err
+			}
+		}
+		// Same per-user lock as account deletion, which touches these
+		// membership and inbox rows in the opposite order.
+		if err := lockUserAccess(ctx, tx, targetUserID); err != nil {
+			return err
+		}
+		m, err := orgRepoTx.GetMembership(ctx, targetUserID, orgID)
+		if err != nil {
+			if errors.Is(err, postgres.ErrNotFound) {
+				return notFound("user is not a member of this organization")
+			}
+			return err
+		}
+		if m.Role == rbac.OrgOwner {
+			count, err := orgRepoTx.CountOwners(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			if count <= 1 {
+				return &conflictError{msg: "cannot deactivate the last owner"}
+			}
+		}
+
+		roles, err := orgRepoTx.LockTeamRolesInOrg(ctx, targetUserID, orgID)
+		if err != nil {
+			return err
+		}
+		for teamID, role := range roles {
+			if role == rbac.TeamLead && !slices.Contains(led, teamID) {
+				return errDeactivateLocksStale
+			}
+		}
+		soleLead, err := orgRepoTx.TeamsWhereSoleLeadInOrg(ctx, targetUserID, orgID)
+		if err != nil {
+			return err
+		}
+		if len(soleLead) > 0 {
+			return &conflictError{msg: "cannot deactivate the last lead of " + strings.Join(soleLead, ", ") +
+				": make another member lead of " + plural(len(soleLead), "that team", "those teams") + " first"}
+		}
+
+		// 1. Remove from all teams in this org
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM team_memberships WHERE user_id = $1 AND team_id IN (SELECT id FROM teams WHERE org_id = $2)`,
+			targetUserID, orgID); err != nil {
+			return fmt.Errorf("remove team memberships: %w", err)
+		}
+
+		// 2. Remove org membership
+		if err := orgRepoTx.DeleteMembership(ctx, targetUserID, orgID); err != nil {
+			return fmt.Errorf("remove org membership: %w", err)
+		}
+
+		// 3. Expire their inboxes on this org's domains
+		if s.inboxRepo != nil {
+			addrs, err := s.inboxRepo.WithTx(tx).ExpireForUserInOrg(ctx, targetUserID, orgID)
+			if err != nil {
+				return fmt.Errorf("expire inboxes: %w", err)
+			}
+			addresses = addrs
+		}
+
+		remainingOrgs, err = orgRepoTx.CountMembershipsByUser(ctx, targetUserID)
+		return err
+	})
+	return addresses, remainingOrgs, err
 }
 
 // ── Invites ──
