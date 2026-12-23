@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Globe, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { listAll } from "@/lib/pagination";
 import { ACCESS_LEVELS, accessLabel, assignmentForm, assignmentPatch, isValidTTL, type AssignmentForm } from "@/lib/assignments";
 import { Button } from "@/components/ui/button";
@@ -54,7 +55,7 @@ export function TeamDomainsTab({
   const unassign = useMutation({
     mutationFn: (domainId: string) => api.del(`/orgs/${orgId}/teams/${team.id}/domains/${domainId}?force=true`),
     onSuccess: () => { invalidate(); toast.success("Domain unassigned"); },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to unassign domain"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to unassign domain")),
   });
 
   const filtered = search

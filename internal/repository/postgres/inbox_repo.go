@@ -387,17 +387,17 @@ func (r *InboxRepo) ExpireOldestForUser(ctx context.Context, userID uuid.UUID, k
 		          ORDER BY created_at DESC OFFSET $2)`, userID, keep)
 }
 
-// LockTeamInboxAddresses locks the team's domain assignments and returns the
-// full address of every inbox on them. Run it in the transaction that deletes
-// the team: the row locks make a concurrent inbox create on those assignments
-// wait (its foreign-key check needs the assignment row) and then fail, so the
-// list holds every inbox the deletion's cascade removes.
 // WaitForCreates waits for the inbox creations in flight on the named domain
 // to finish (see WaitForInboxCreates).
 func (r *InboxRepo) WaitForCreates(ctx context.Context, domainName string) error {
 	return WaitForInboxCreates(ctx, r.db, domainName)
 }
 
+// LockTeamInboxAddresses locks the team's domain assignments and returns the
+// full address of every inbox on them. Run it in the transaction that deletes
+// the team: the row locks make a concurrent inbox create on those assignments
+// wait (its foreign-key check needs the assignment row) and then fail, so the
+// list holds every inbox the deletion's cascade removes.
 func (r *InboxRepo) LockTeamInboxAddresses(ctx context.Context, teamID uuid.UUID) ([]string, error) {
 	if _, err := r.db.Exec(ctx,
 		`SELECT id FROM domain_assignments WHERE team_id = $1 ORDER BY id FOR UPDATE`, teamID); err != nil {
@@ -579,7 +579,9 @@ func (r *InboxRepo) listImpact(ctx context.Context, where string, args ...any) (
 //     way. An inbox with a notification another transaction holds (an
 //     account deletion removing its user's notifications) is left for the
 //     next run; deleting it now would wait for that transaction, which is
-//     itself about to wait for this one to clear the inbox's creator;
+//     itself about to wait for this one to clear the inbox's creator. The
+//     next expired inboxes take its place, so a batch comes back short only
+//     when nothing else is left to delete;
 //  3. the remaining inboxes are deleted, and an inbox is announced if and
 //     only if it was deleted.
 //
@@ -598,23 +600,34 @@ func (r *InboxRepo) DeleteExpiredBatch(ctx context.Context, limit int) ([]domain
 	var inboxes []domain.Inbox
 	err := InTx(ctx, db, func(tx pgx.Tx) error {
 		inboxes = nil
-		victims, err := collectIDs(ctx, tx,
-			`SELECT id FROM inboxes WHERE expires_at < NOW()
-			 ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
-		if err != nil || len(victims) == 0 {
-			return err
+		// Busy inboxes are replaced by the next expired ones, so the batch
+		// stays full while there is anything left to delete: the worker
+		// reads a short batch as "nothing left" and ends its run, and one
+		// busy row used to end it early.
+		var victims, seen []uuid.UUID
+		for len(victims) < limit {
+			more, err := collectIDs(ctx, tx,
+				`SELECT id FROM inboxes WHERE expires_at < NOW() AND id <> ALL($2)
+				 ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit-len(victims), nonNilIDs(seen))
+			if err != nil {
+				return err
+			}
+			if len(more) == 0 {
+				break
+			}
+			seen = append(seen, more...)
+			locked, err := collectIDs(ctx, tx,
+				`SELECT id FROM notifications WHERE inbox_id = ANY($1) FOR UPDATE SKIP LOCKED`, more)
+			if err != nil {
+				return err
+			}
+			busy, err := collectIDs(ctx, tx,
+				`SELECT DISTINCT inbox_id FROM notifications WHERE inbox_id = ANY($1) AND id <> ALL($2)`, more, nonNilIDs(locked))
+			if err != nil {
+				return err
+			}
+			victims = append(victims, withoutIDs(more, busy)...)
 		}
-		locked, err := collectIDs(ctx, tx,
-			`SELECT id FROM notifications WHERE inbox_id = ANY($1) FOR UPDATE SKIP LOCKED`, victims)
-		if err != nil {
-			return err
-		}
-		busy, err := collectIDs(ctx, tx,
-			`SELECT DISTINCT inbox_id FROM notifications WHERE inbox_id = ANY($1) AND id <> ALL($2)`, victims, locked)
-		if err != nil {
-			return err
-		}
-		victims = withoutIDs(victims, busy)
 		if len(victims) == 0 {
 			return nil
 		}
@@ -653,6 +666,15 @@ func (r *InboxRepo) DeleteExpiredBatch(ctx context.Context, limit int) ([]domain
 		return nil, err
 	}
 	return inboxes, nil
+}
+
+// nonNilIDs returns ids, or an empty slice for nil, so it binds as an empty
+// array rather than NULL (x <> ALL(NULL) is NULL, which matches no row).
+func nonNilIDs(ids []uuid.UUID) []uuid.UUID {
+	if ids == nil {
+		return []uuid.UUID{}
+	}
+	return ids
 }
 
 // collectIDs runs a query returning one uuid column.

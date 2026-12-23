@@ -40,9 +40,17 @@ If you start 1.28 without upgrading, `docker compose up` stops with
 service "postgres-preflight" didn't complete successfully: exit 1
 ```
 
-and `docker compose logs postgres-preflight` says what it found. Nothing has
-been changed at that point: postgres was not started, and the old volume was
-only read.
+and `docker compose logs postgres-preflight` says what it found. No data has
+been changed at that point: `postgres-preflight` runs before anything else,
+and `init-secrets`, `postgres`, `redis` and `minio` wait for it to succeed, so
+none of them started and the old volume was only read. The containers of the
+previous release were stopped (compose replaced them with the new release's,
+unstarted), so the stack is down until you either upgrade the database or
+check out the previous release and run `docker compose up -d` again, which
+brings it back on its own data. Up to 1.28.0, `redis` could start before the
+preflight failed and leave data Redis 7 cannot read; if `redis` restarts in a
+loop with `Can't handle RDB format version` after going back, remove
+`<project>_redisdata` (see Rolling back for what it holds).
 
 ### Upgrading the database
 
@@ -51,11 +59,12 @@ only read.
 2. Check out the new release, from the repository directory:
 
    ```bash
-   git fetch --tags && git checkout v1.28.0
+   git fetch --tags && git checkout v1.28.1
    ```
 
-3. Run the upgrade. It needs Docker and about twice the database's size in free
-   disk space; it takes as long as a dump and a restore of your data.
+3. Run the upgrade. It needs Docker and free disk space of about twice the
+   old data directory's size; it takes as long as a dump and a restore of your
+   data.
 
    ```bash
    scripts/upgrade-postgres.sh
@@ -63,7 +72,8 @@ only read.
 
    Pass `-p <project>` if the stack runs under a project name other than the
    directory's, and `--backup-dir <dir>` to choose where the dump goes (default
-   `backups/postgres-16-to-19-<timestamp>/`).
+   `backups/postgres-16-to-19-<timestamp>/`). The commands it prints at the
+   end name the project explicitly, so they work from any shell.
 
 4. Start the stack and check it:
 
@@ -77,32 +87,50 @@ only read.
 
 The script:
 
-1. stops `api` (which also runs the background workers), `smtpd`, `frontend`
+1. measures the old data directory and, before stopping anything, refuses
+   unless the disk that receives the dump and the one that holds Docker's
+   volumes have room for it (twice the size, plus a tenth and at least
+   256 MiB, where they are the same disk). `--skip-space-check` overrides
+   this;
+2. stops `api` (which also runs the background workers), `smtpd`, `frontend`
    and `postgres`, and refuses to continue while any container still has the
    old volume mounted;
-2. starts the PostgreSQL 16 image on the old volume with no network, counts the
-   rows of every table, and dumps the whole cluster with PostgreSQL 19's
+3. starts the PostgreSQL 16 image on the old volume with no network, takes an
+   inventory of it, and dumps the whole cluster with PostgreSQL 19's
    `pg_dumpall`;
-3. creates `postgres-data`, initialises PostgreSQL 19 in it with the role and
-   password from the `secrets` volume, and restores the dump;
-4. updates planner statistics, counts every table again and stops with an
-   error unless every count and the migration version match;
-5. stops its temporary containers and prints the next steps.
+4. creates `postgres-data`, initialises PostgreSQL 19 in it with the role and
+   password from the `secrets` volume, and restores the dump. Only the one
+   statement every such restore repeats (creating the database role, which
+   already exists) is left out; the restore stops at the first error, and a
+   failed or interrupted restore fails the upgrade;
+5. updates planner statistics, takes the same inventory of the new cluster and
+   stops with an error unless the two are identical. The inventory covers, for
+   every database, each table's row count and the number of tables, views,
+   indexes (and invalid indexes), constraints of each kind (primary key,
+   unique, foreign key, check, exclusion), triggers, functions, sequences with
+   each one's last value, the installed extensions, and the migration version
+   and dirty flag;
+6. records the upgrade in `postgres-data` (see Rolling back), stops its
+   temporary containers and prints the next steps, with the exact commands
+   for this install.
 
-It never deletes anything. If it fails, the old volume is unchanged and the
-stack can be started on the previous release again (see Rolling back). To try
-again, remove the new volume first: the script refuses to restore into a volume
-that already holds a cluster.
+Until every check has passed, `postgres-data` is marked as an unfinished
+upgrade, and `postgres-preflight` will not start PostgreSQL 19 on it. The
+script never deletes anything. If it fails, the old volume is unchanged and
+the stack can be started on the previous release again (see Rolling back).
+To try again, remove the new volume first: the script refuses to restore into
+a volume that already holds a cluster, and prints these commands with your
+project's name filled in:
 
 ```bash
-docker compose stop postgres && docker compose rm -f postgres
+docker compose down     # the one-shot jobs keep the volume mounted
 docker volume rm <project>_postgres-data
 ```
 
 The backup directory holds the dump (every row, and the database role's
-password hash), both sets of row counts and the restore log. It is created
-readable by its owner only, and `backups/` is ignored by git and by the Docker
-build context. Delete it once you no longer need it.
+password hash), both inventories, the extension versions and the restore log.
+It is created readable by its owner only, and `backups/` is ignored by git and
+by the Docker build context. Delete it once you no longer need it.
 
 ### Rolling back
 
@@ -111,12 +139,27 @@ not change. Anything written after the upgrade is not carried back.
 
 ```bash
 docker compose down               # never with -v: that deletes the volumes
-docker volume rm <project>_redisdata
+docker volume rm <project>_postgres-data <project>_redisdata
 git checkout v1.27.2
 docker compose up -d --build
 ```
 
-Redis 7 cannot read the files Redis 8 writes, hence the second line. Redis
+`postgres-data` goes because it is out of date as soon as 1.27 writes to
+`pgdata`; to move to 1.28 again later, run `scripts/upgrade-postgres.sh`
+again, which copies the newest data. Keep `pgdata`: after a rollback it is the
+volume with your newest data.
+
+If `postgres-data` is kept, 1.28.1 and later notice: the upgrade records a
+checksum of the old cluster's control file, which PostgreSQL rewrites whenever
+the cluster starts or stops, and `postgres-preflight` refuses to start the
+PostgreSQL 19 copy once `pgdata` has been used since (for copies made by the
+1.28.0 script, which kept no record, when `pgdata` was written after the copy
+was created). It says so in `docker compose logs postgres-preflight`, and
+`scripts/upgrade-postgres.sh` then prints the commands that remove the
+out-of-date copy before upgrading again. 1.28.0 would have started on the
+copy and hidden everything written since the rollback.
+
+Redis 7 cannot read the files Redis 8 writes, hence `redisdata`. Redis
 holds only short-lived state (caches that are rebuilt from the database,
 rate-limit and lockout counters, sign-in and WebSocket tickets, and the marks
 that cut off revoked access tokens before they expire). Leaving the stack down
@@ -125,7 +168,8 @@ starting it again keeps a token revoked just before the rollback from working.
 
 ### Cleaning up
 
-Once 1.28 has run long enough that you will not roll back:
+Once 1.28 has run long enough that you will not roll back (and not after a
+rollback: then `pgdata` is the volume with your newest data):
 
 ```bash
 docker volume rm <project>_pgdata

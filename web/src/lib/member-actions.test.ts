@@ -43,9 +43,26 @@ describe("deactivateMember", () => {
   });
 
   it("throws when deactivation itself fails", async () => {
-    post.mockRejectedValue(new ApiError("cannot deactivate the last owner", 400));
+    post.mockRejectedValue(new ApiError("cannot deactivate the last owner", 409, { error: "cannot deactivate the last owner" }));
     await expect(deactivateMember("o1", "u1")).rejects.toThrow("cannot deactivate the last owner");
     expect(del).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's message for the last-owner and last-lead refusals", async () => {
+    for (const msg of [
+      "cannot deactivate the last owner",
+      "cannot deactivate the last lead of Platform: make another member lead of that team first",
+    ]) {
+      post.mockRejectedValueOnce(new ApiError(msg, 409, { error: msg }));
+      const err = await deactivateMember("o1", "u1").catch((e: unknown) => e);
+      expect(errorMessage(err, "Failed to deactivate user")).toBe(msg);
+    }
+  });
+
+  it("explains a deactivation that lost to concurrent changes", async () => {
+    post.mockRejectedValue(new ApiError("the member's team roles kept changing while they were being deactivated; try again", 409, { code: "concurrent_changes" }));
+    const err = await deactivateMember("o1", "u1").catch((e: unknown) => e);
+    expect(errorMessage(err, "Failed to deactivate user")).toBe("Someone else changed this at the same time; try again.");
   });
 });
 

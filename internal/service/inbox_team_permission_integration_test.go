@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
@@ -193,5 +195,44 @@ func TestIntegration_FlatRoutes_APIKeyRecheckedAgainstCreatorRole(t *testing.T) 
 	// And a key never exceeds its own scopes.
 	if _, _, err := f.emailSvc.DeleteEmail(keyCtx, f.emailID, f.user); !isForbidden(err) {
 		t.Fatalf("key without team.emails.manage deleted an email")
+	}
+}
+
+// The listings filter teams by permission. A check that could not be
+// completed fails the listing; it does not silently drop the team, which
+// would return a valid-looking but wrong list.
+func TestIntegration_ListingsFailOnCheckFailure(t *testing.T) {
+	pool := svcTestPool(t)
+	f := newFlatRouteFixture(t, pool, "member")
+	ctx := asUser(f.user)
+
+	f.inboxSvc.SetTeamPermissionChecker(&failingPerms{})
+	if _, _, err := f.inboxSvc.ListByUserWithStatus(ctx, f.user, "active", "", 1, 20); !errors.Is(err, rbac.ErrCheckFailed) {
+		t.Fatalf("inbox listing: err = %v, want ErrCheckFailed", err)
+	}
+
+	assignSvc := NewDomainAssignmentService(pool, postgres.NewDomainAssignmentRepo(pool), postgres.NewDomainRepo(pool),
+		postgres.NewOrgRepo(pool), postgres.NewTeamRepo(pool), postgres.NewInboxRepo(pool), newFakeRedisInbox(), testDefaults())
+	assignSvc.SetTeamPermissionChecker(&failingPerms{})
+	if _, err := assignSvc.ListByUser(ctx, f.user); !errors.Is(err, rbac.ErrCheckFailed) {
+		t.Fatalf("domain listing: err = %v, want ErrCheckFailed", err)
+	}
+
+	// With a working checker both list the team.
+	checker, _ := dbChecker(pool)
+	assignSvc.SetTeamPermissionChecker(checker)
+	if got, err := assignSvc.ListByUser(ctx, f.user); err != nil || len(got) != 1 {
+		t.Fatalf("domain listing: %d rows, err %v; want 1", len(got), err)
+	}
+}
+
+// Minting an API key checks each scope against the creator's role. A check
+// that could not be completed is not "you do not hold this scope".
+func TestAPIKeyScopesHeld_CheckFailureIsNotDenial(t *testing.T) {
+	s := &APIKeyService{perms: &failingPerms{}}
+	owner := uuid.New()
+	err := s.requireScopesHeld(sessionCtx(owner), owner, uuid.New(), uuid.New(), []string{"team.emails.view"})
+	if !errors.Is(err, rbac.ErrCheckFailed) || strings.HasPrefix(err.Error(), "forbidden") {
+		t.Fatalf("err = %v, want the failed check, not forbidden", err)
 	}
 }

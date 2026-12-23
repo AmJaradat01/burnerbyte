@@ -107,6 +107,10 @@ func lockoutKeysFor(email, ip string) lockoutKeys {
 
 // Check reports whether password attempts for email from ip are currently
 // refused, and for how long.
+//
+// Check, RecordFailure and RecordSuccess read and count without reserving:
+// a check-then-count caller lets concurrent attempts through. Password
+// checks use Reserve and the Attempt it returns instead.
 func (l *Lockout) Check(ctx context.Context, email, ip string) (bool, time.Duration, error) {
 	if l == nil || l.rdb == nil {
 		return false, 0, nil
@@ -126,15 +130,6 @@ func (l *Lockout) Check(ctx context.Context, email, ip string) (bool, time.Durat
 		return true, d, nil
 	}
 	return false, 0, nil
-}
-
-// FailureResult describes what a recorded failure triggered.
-type FailureResult struct {
-	// Locked is true when this IP is now refused for this address.
-	Locked bool
-	// AccountLocked is true when this failure tripped the account-wide
-	// threshold (reported once, when it happens).
-	AccountLocked bool
 }
 
 // RecordFailure counts a failed password attempt for email from ip.
@@ -183,6 +178,213 @@ func (l *Lockout) RecordFailure(ctx context.Context, email, ip string) (FailureR
 	return res, nil
 }
 
+// reserveAttemptScript counts one password attempt for an address from an
+// IP before the password is checked, so concurrent attempts each get a
+// distinct number and those past a limit are refused without a check.
+//
+// KEYS: pairAttempts, pairLocked, acctAttempts, acctLocked, trusted.
+// ARGV: perIP, perAccount, window in ms.
+//
+// It answers {0, ms} when the attempt is refused for ms more, or
+// {1, pairN, acctN} with the attempt's numbers. A refusal undoes its own
+// counts, so the counters hold only attempts that were (or are being)
+// checked. The rules are those of Check and RecordFailure: a pair lock or
+// perIP attempts from this IP refuse this IP; an account lock or
+// perAccount attempts in total refuse every IP that is not trusted.
+var reserveAttemptScript = redis.NewScript(`
+local pttl = redis.call('PTTL', KEYS[2])
+if pttl > 0 then return {0, pttl} end
+local trusted = redis.call('EXISTS', KEYS[5]) == 1
+pttl = redis.call('PTTL', KEYS[4])
+if pttl > 0 and not trusted then return {0, pttl} end
+local function incr(key)
+  local n = redis.call('INCR', key)
+  local ttl = redis.call('PTTL', key)
+  if n == 1 or ttl < 0 then redis.call('PEXPIRE', key, ARGV[3]) end
+  return n
+end
+local pairN = incr(KEYS[1])
+if pairN > tonumber(ARGV[1]) then
+  redis.call('DECR', KEYS[1])
+  return {0, tonumber(ARGV[3])}
+end
+local acctN = incr(KEYS[3])
+if acctN > tonumber(ARGV[2]) and not trusted then
+  redis.call('DECR', KEYS[3])
+  redis.call('DECR', KEYS[1])
+  return {0, tonumber(ARGV[3])}
+end
+return {1, pairN, acctN}
+`)
+
+// failAttemptScript records that a reserved attempt had a wrong password.
+// The attempt whose number reached a limit sets that lock (SET NX, so each
+// lock is reported once, by the attempt that set it) and clears its counter.
+//
+// KEYS as reserveAttemptScript. ARGV: pairN, acctN, perIP, perAccount,
+// window in ms. Answers {locked, pairTripped, acctTripped}.
+var failAttemptScript = redis.NewScript(`
+local locked, pairTripped, acctTripped = 0, 0, 0
+if tonumber(ARGV[1]) >= tonumber(ARGV[3]) then
+  if redis.call('SET', KEYS[2], '1', 'PX', ARGV[5], 'NX') then pairTripped = 1 end
+  redis.call('DEL', KEYS[1])
+  locked = 1
+end
+if tonumber(ARGV[2]) >= tonumber(ARGV[4]) then
+  if redis.call('SET', KEYS[4], '1', 'PX', ARGV[5], 'NX') then
+    acctTripped = 1
+    redis.call('DEL', KEYS[3])
+  end
+  if redis.call('EXISTS', KEYS[5]) == 0 then locked = 1 end
+end
+return {locked, pairTripped, acctTripped}
+`)
+
+// succeedAttemptScript records that a reserved attempt had the right
+// password: as RecordSuccess, this IP's failures and lock are cleared and
+// the IP becomes trusted for the address. The attempt is also taken back
+// off the account-wide counter (ARGV[2] = 1 when it was counted), which
+// before reservations only ever counted failures.
+var succeedAttemptScript = redis.NewScript(`
+redis.call('DEL', KEYS[1], KEYS[2])
+redis.call('SET', KEYS[5], '1', 'PX', ARGV[1])
+if ARGV[2] == '1' then
+  local n = tonumber(redis.call('GET', KEYS[3]) or '0')
+  if n > 0 then redis.call('DECR', KEYS[3]) end
+end
+return 1
+`)
+
+// releaseAttemptScript takes back a reservation whose password was never
+// checked (the request failed or was refused for another reason).
+var releaseAttemptScript = redis.NewScript(`
+for i = 1, 2 do
+  local n = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if n > 0 then redis.call('DECR', KEYS[i]) end
+end
+return 1
+`)
+
+// Attempt is one password attempt reserved with Reserve. Exactly one of
+// Failed, Succeeded or Release should follow; later calls do nothing.
+type Attempt struct {
+	l            *Lockout
+	k            lockoutKeys
+	lim          lockoutLimits
+	pairN, acctN int64
+	counted      bool
+	done         bool
+}
+
+// Reserve counts a password attempt for email from ip before the password
+// is checked, atomically. It returns a non-nil Attempt when the password
+// may be checked, or locked with how long to wait when it may not. The
+// threshold is enforced at reservation, so a burst of concurrent attempts
+// gets at most max_attempts password checks per IP (and account_max_attempts
+// in total from IPs that are not trusted), however many it sends.
+//
+// When Redis fails the attempt is allowed, as Check allows it, and err says
+// why; the returned Attempt then counts nothing.
+func (l *Lockout) Reserve(ctx context.Context, email, ip string) (a *Attempt, locked bool, retryAfter time.Duration, err error) {
+	a = &Attempt{l: l}
+	if l == nil || l.rdb == nil {
+		return a, false, 0, nil
+	}
+	a.lim = l.limits()
+	a.k = lockoutKeysFor(email, ip)
+	win := a.lim.duration.Milliseconds()
+	if win < 1 {
+		win = 1
+	}
+	res, err := reserveAttemptScript.Run(ctx, l.rdb,
+		[]string{a.k.pairAttempts, a.k.pairLocked, a.k.acctAttempts, a.k.acctLocked, a.k.trusted},
+		a.lim.perIP, a.lim.perAccount, win).Int64Slice()
+	if err == nil && (len(res) < 2 || (res[0] == 1 && len(res) != 3)) {
+		err = errors.New("lockout: unexpected reserve script reply")
+	}
+	if err != nil {
+		return a, false, 0, err
+	}
+	if res[0] == 0 {
+		return nil, true, time.Duration(res[1]) * time.Millisecond, nil
+	}
+	a.pairN, a.acctN, a.counted = res[1], res[2], true
+	return a, false, 0, nil
+}
+
+// FailureResult describes what a recorded failure triggered.
+type FailureResult struct {
+	// Locked is true when this IP is now refused for this address.
+	Locked bool
+	// AccountLocked is true when this failure tripped the account-wide
+	// threshold (reported once, when it happens).
+	AccountLocked bool
+	// IPLocked is true when this failure tripped the lock for this IP on
+	// this address (reported once, when it happens). Set by Attempt.Failed.
+	IPLocked bool
+	// RetryAfter is how long a lock this failure set lasts.
+	RetryAfter time.Duration
+}
+
+// Tripped reports whether this failure set a lock.
+func (r FailureResult) Tripped() bool { return r.IPLocked || r.AccountLocked }
+
+// Failed records that the attempt's password was wrong. The attempt whose
+// number reached a threshold sets the lock, and only that one reports it.
+func (a *Attempt) Failed(ctx context.Context) (FailureResult, error) {
+	var res FailureResult
+	if a == nil || a.done || !a.counted {
+		return res, nil
+	}
+	a.done = true
+	win := a.lim.duration.Milliseconds()
+	if win < 1 {
+		win = 1
+	}
+	out, err := failAttemptScript.Run(ctx, a.l.rdb,
+		[]string{a.k.pairAttempts, a.k.pairLocked, a.k.acctAttempts, a.k.acctLocked, a.k.trusted},
+		a.pairN, a.acctN, a.lim.perIP, a.lim.perAccount, win).Int64Slice()
+	if err != nil {
+		return res, err
+	}
+	if len(out) != 3 {
+		return res, errors.New("lockout: unexpected failure script reply")
+	}
+	res.Locked, res.IPLocked, res.AccountLocked = out[0] == 1, out[1] == 1, out[2] == 1
+	if res.Tripped() {
+		res.RetryAfter = a.lim.duration
+	}
+	return res, nil
+}
+
+// Succeeded records that the attempt's password was right: this IP's
+// failures and lock are cleared and the IP is trusted for the address, as
+// RecordSuccess does.
+func (a *Attempt) Succeeded(ctx context.Context) error {
+	if a == nil || a.done || a.l == nil || a.l.rdb == nil {
+		return nil
+	}
+	a.done = true
+	// An attempt Redis failed to count still clears this IP's failures and
+	// trusts it, but takes nothing back off the account counter.
+	counted := "0"
+	if a.counted {
+		counted = "1"
+	}
+	return succeedAttemptScript.Run(ctx, a.l.rdb,
+		[]string{a.k.pairAttempts, a.k.pairLocked, a.k.acctAttempts, a.k.acctLocked, a.k.trusted},
+		a.lim.trustedTTL.Milliseconds(), counted).Err()
+}
+
+// Release takes back an attempt whose password was not checked.
+func (a *Attempt) Release(ctx context.Context) error {
+	if a == nil || a.done || !a.counted {
+		return nil
+	}
+	a.done = true
+	return releaseAttemptScript.Run(ctx, a.l.rdb, []string{a.k.pairAttempts, a.k.acctAttempts}).Err()
+}
+
 // incrWindowScript counts one failure in a fixed window atomically: it
 // increments the counter, starts the window when the key is new (and
 // repairs a counter that has no expiry), and returns the count with the
@@ -229,11 +431,14 @@ func reauthFailuresKey(sessionID string) string {
 	return "lockout:v2:reauth:" + lockoutDigest("session", sessionID) + ":failures"
 }
 
-// RecordReauthFailure counts a failed password re-verification (confirming
-// a password change, account deletion or org deletion) on one session and
-// returns how many there have been in a row within the lockout window.
-// The window starts with the first failure; ResetReauthFailures clears it.
-func (l *Lockout) RecordReauthFailure(ctx context.Context, sessionID string) (int64, error) {
+// RecordReauthAttempt counts a password re-verification attempt
+// (confirming a password change, account deletion or org deletion) on one
+// session and returns its number within the lockout window. It runs before
+// the password is checked, in one atomic script, so concurrent attempts each
+// get a distinct number and the caller can refuse those past its limit
+// without checking them. The window starts with the first attempt;
+// ResetReauthFailures (after a correct password) clears it.
+func (l *Lockout) RecordReauthAttempt(ctx context.Context, sessionID string) (int64, error) {
 	if l == nil || l.rdb == nil {
 		return 0, nil
 	}
@@ -241,8 +446,8 @@ func (l *Lockout) RecordReauthFailure(ctx context.Context, sessionID string) (in
 	return n, err
 }
 
-// ResetReauthFailures clears the session's re-verification failures, after
-// a correct password or once the session has been revoked for them.
+// ResetReauthFailures clears the session's re-verification attempts after a
+// correct password.
 func (l *Lockout) ResetReauthFailures(ctx context.Context, sessionID string) error {
 	if l == nil || l.rdb == nil {
 		return nil

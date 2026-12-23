@@ -103,9 +103,15 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 	// Org roles that manage teams see every team; everyone else sees only the
 	// teams they belong to. Decided by the org-scoped permission rather than a
 	// rank threshold so custom org roles behave as configured.
+	// A permission lookup that failed answers 500: falling back to the
+	// caller's own teams would return a valid-looking but wrong list.
 	isAdmin := uc.IsSystemAdmin
-	if !isAdmin && RBAC != nil {
-		isAdmin = RBAC.HasOrgPermission(r, orgID, "org.teams.manage")
+	if !isAdmin {
+		var err error
+		if isAdmin, err = RBAC.OrgPermission(r, orgID, "org.teams.manage"); err != nil {
+			writeInternalError(w, err)
+			return
+		}
 	}
 
 	if isAdmin {
@@ -227,7 +233,9 @@ func (h *TeamHandler) DeleteTeam(w http.ResponseWriter, r *http.Request) {
 		teamName = beforeTeam.Name
 	}
 	if err := h.svc.DeleteTeam(r.Context(), orgID, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete team")
+		if !writeConcurrentChanges(w, err) {
+			writeError(w, http.StatusInternalServerError, "failed to delete team")
+		}
 		return
 	}
 	auditRecordEnhanced(r, orgID, "team.deleted", "team", id, teamName, map[string]any{"team_id": id.String(), "name": teamName})

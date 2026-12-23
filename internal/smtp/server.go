@@ -49,7 +49,10 @@ type Server struct {
 	stopped     atomic.Bool
 
 	processTimeout time.Duration
-	now            func() time.Time
+	// sanitizeTimeout bounds each sanitiser pass over a message's HTML
+	// body (see sanitizeBodyHTML).
+	sanitizeTimeout time.Duration
+	now             func() time.Time
 }
 
 type spoolJob struct {
@@ -78,14 +81,15 @@ func NewServer(cfg config.SMTPConfig, handler Processor) *Server {
 
 func newServer(cfg config.SMTPConfig, limits Limits, handler Processor, spool *Spool) *Server {
 	return &Server{
-		cfg:            cfg,
-		limits:         limits,
-		handler:        handler,
-		spool:          spool,
-		parser:         newParsePool(limits.ParseWorkers, limits.ParseTimeout, limits.MaxMIMEParts),
-		queue:          make(chan *spoolJob, limits.QueueSize),
-		processTimeout: 2 * time.Minute,
-		now:            time.Now,
+		cfg:             cfg,
+		limits:          limits,
+		handler:         handler,
+		spool:           spool,
+		parser:          newParsePool(limits.ParseWorkers, limits.ParseTimeout, limits.MaxMIMEParts),
+		queue:           make(chan *spoolJob, limits.QueueSize),
+		processTimeout:  2 * time.Minute,
+		sanitizeTimeout: defaultSanitizeTimeout,
+		now:             time.Now,
 	}
 }
 
@@ -263,12 +267,13 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 	}
 
 	pm := s.parse(meta, data)
-	var lastErr error
-	for _, rcpt := range meta.pending() {
-		email := &InboundEmail{
+	pending := meta.pending()
+	var base InboundEmail
+	if len(pending) > 0 {
+		// Clean and sanitise the message once; only the recipient differs.
+		base = InboundEmail{
 			MessageID:    pm.MessageID,
 			From:         meta.From,
-			To:           rcpt,
 			Subject:      pm.Subject,
 			BodyText:     pm.Text,
 			BodyHTML:     pm.HTML,
@@ -278,12 +283,21 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 			ReceivedAt:   meta.ReceivedAt,
 			ConnectingIP: meta.RemoteIP,
 		}
-		sanitizeInbound(email)
+		sanitizeInbound(&base)
+		if base.BodyHTML != "" {
+			base.BodyHTML = sanitizeBodyHTML(context.Background(), base.BodyHTML, s.sanitizeTimeout)
+		}
+		base.htmlSanitized = true
+	}
+	var lastErr error
+	for _, rcpt := range pending {
+		email := base
+		email.To = clip(cleanText(rcpt), 320)
 
 		// Detached from the server context so a shutdown does not abort an
 		// insert half-way; bounded so a hung database cannot hold a worker.
 		ctx, cancel := context.WithTimeout(context.Background(), s.processTimeout)
-		err := s.handler.Process(ctx, email)
+		err := s.handler.Process(ctx, &email)
 		cancel()
 		switch {
 		case err == nil:
