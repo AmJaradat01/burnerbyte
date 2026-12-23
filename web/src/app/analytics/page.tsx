@@ -25,7 +25,7 @@ import {
 import { DomainDetailChart } from "./domain-detail-chart";
 import { RangePicker } from "./range-picker";
 import { ComparisonChart, KpiTiles, PeakHoursChart, RangeSectionSkeleton } from "./range-view";
-import { AllTimeSkeleton, AnalyticsHeader } from "./analytics-skeleton";
+import { AllTimeSkeleton, AnalyticsHeader, AnalyticsPageSkeleton } from "./analytics-skeleton";
 
 interface OrgStats {
   total_members: number; total_teams: number; total_domains: number;
@@ -61,7 +61,7 @@ export default function AnalyticsPage() {
   if (!currentOrg) return <NoOrgState />;
   // The org analytics need org.analytics.view; without it every request
   // would fail with 403. Until the role is loaded, permissions are unknown.
-  if (!isSystemAdmin && !roleLoaded) return null;
+  if (!isSystemAdmin && !roleLoaded) return <AnalyticsPageSkeleton />;
   if (!isSystemAdmin && !hasPermission("org.analytics.view")) return <NoAccessState what="analytics" />;
 
   const range = parseRangeParams(searchParams);

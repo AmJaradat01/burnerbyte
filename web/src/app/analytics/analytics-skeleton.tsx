@@ -1,5 +1,6 @@
 import { BarChart3 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { RouteLoading } from "@/components/skeletons/page-skeletons";
 import { RangeSectionSkeleton } from "./range-view";
 
 export function AnalyticsHeader() {
@@ -33,7 +34,7 @@ export function AllTimeSkeleton({ count }: { count: 4 | 8 }) {
  *  toolbar's controls, the range section and the all-time figures. */
 export function AnalyticsPageSkeleton() {
   return (
-    <div className="space-y-6">
+    <RouteLoading label="Loading analytics" className="space-y-6">
       <AnalyticsHeader />
       <div className="space-y-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between" aria-hidden="true">
@@ -50,6 +51,6 @@ export function AnalyticsPageSkeleton() {
         <Skeleton className="h-5 w-20" />
         <AllTimeSkeleton count={8} />
       </div>
-    </div>
+    </RouteLoading>
   );
 }

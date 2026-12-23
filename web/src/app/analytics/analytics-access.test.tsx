@@ -47,10 +47,11 @@ describe("analytics page without org.analytics.view", () => {
     expect(replace).toHaveBeenCalledWith("/");
   });
 
-  it("renders nothing until the role is known", () => {
+  it("keeps the loading placeholder until the role is known", () => {
     useOrgStore.setState({ currentOrg: org as never, teams: [], roleLoaded: false, permissions: [], teamPermissions: {} });
-    const { container } = renderWithClient(<AnalyticsPage />);
-    expect(container).toBeEmptyDOMElement();
+    renderWithClient(<AnalyticsPage />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading analytics");
+    expect(screen.queryByText("No access")).not.toBeInTheDocument();
     expect(api.get).not.toHaveBeenCalled();
   });
 });

@@ -24,7 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
-import { Skeleton } from "@/components/ui/skeleton";
+import { WebhookListSkeleton, WebhooksPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { toast } from "sonner";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
@@ -150,7 +150,7 @@ export default function WebhooksPage() {
   });
 
   if (!currentOrg || teams.length === 0) return <NoTeamState resource="Webhooks" />;
-  if (!perms.loaded) return <WebhookListSkeleton />;
+  if (!perms.loaded) return <WebhooksPageSkeleton />;
   if (!team) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
 
   const total = data?.total ?? data?.data?.length ?? 0;
@@ -741,28 +741,6 @@ function DeliveryLogPanel({ orgId, teamId, webhookId }: { orgId: string; teamId:
   );
 }
 
-/* ── Skeleton ── */
-
-function WebhookListSkeleton() {
-  return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-7 w-7 rounded-md shrink-0" />
-            <Skeleton className="h-4 w-48" />
-            <Skeleton className="h-5 w-16 rounded-full ml-4" />
-            <div className="flex gap-1 ml-4">
-              <Skeleton className="h-4 w-14 rounded-full" />
-              <Skeleton className="h-4 w-12 rounded-full" />
-            </div>
-            <Skeleton className="h-4 w-16 ml-auto" />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 /* ── Event card (for create/edit dialogs) ── */
 

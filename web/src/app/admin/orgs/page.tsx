@@ -9,7 +9,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { OrgTableSkeleton } from "@/components/skeletons/page-skeletons";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
@@ -74,7 +74,7 @@ export default function AdminOrgsPage() {
       {isError ? (
         <ErrorState message="Failed to load organizations" onRetry={() => refetch()} />
       ) : isLoading ? (
-        <div className="space-y-2">{Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+        <OrgTableSkeleton />
       ) : orgs.length === 0 ? (
         <EmptyState icon={Building2} title="No organizations yet" description="Organizations appear here once users create them." />
       ) : (

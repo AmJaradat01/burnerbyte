@@ -36,7 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { ApiKeyListSkeleton, ApiKeysPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { Pagination } from "@/components/pagination";
@@ -204,7 +204,7 @@ export default function ApiKeysPage() {
   });
 
   if (!currentOrg || teams.length === 0) return <NoTeamState resource="API keys" />;
-  if (!perms.loaded) return <ApiKeyListSkeleton />;
+  if (!perms.loaded) return <ApiKeysPageSkeleton />;
   if (!team)
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
@@ -498,39 +498,6 @@ function ApiKeyCard({
         </div>
       </CardContent>
     </Card>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Skeleton
-// ---------------------------------------------------------------------------
-
-function ApiKeyListSkeleton() {
-  return (
-    <div className="space-y-4">
-      {Array.from({ length: 3 }).map((_, i) => (
-        <Card key={i}>
-          <CardHeader className="pb-3">
-            <div className="flex items-start gap-3">
-              <Skeleton className="h-10 w-10 rounded-lg shrink-0" />
-              <div className="flex-1 space-y-1.5">
-                <Skeleton className="h-4 w-1/3" />
-                <Skeleton className="h-3 w-1/4" />
-              </div>
-              <Skeleton className="h-8 w-8 rounded-md shrink-0" />
-            </div>
-          </CardHeader>
-          <CardContent className="pt-0 space-y-2">
-            <div className="flex gap-1.5">
-              <Skeleton className="h-5 w-16 rounded-full" />
-              <Skeleton className="h-5 w-20 rounded-full" />
-              <Skeleton className="h-5 w-14 rounded-full" />
-            </div>
-            <Skeleton className="h-3 w-1/2" />
-          </CardContent>
-        </Card>
-      ))}
-    </div>
   );
 }
 

@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorState } from "@/components/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SettingsPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { Activity, AlertTriangle, Check, CheckCircle2, Clock, Copy, Database, HardDrive, Info, Key, Loader2, Lock, Mail, Monitor, Paperclip, Pencil, Play, Plus, RefreshCw, Save, Search, Settings, Shield, Trash2, Users, XCircle } from "lucide-react";
 import Link from "next/link";
 import { UnifiedUsersTab } from "@/components/settings/unified-users-tab";
@@ -40,7 +41,7 @@ export default function SettingsPage() {
   const user = useAuthStore((s) => s.user);
   const isAdmin = hasPermission("org.settings.manage") || user?.is_system_admin;
   // Until the role is loaded an empty permission list means "unknown".
-  if (!isAdmin) return roleLoaded ? <NoAccessState what="the organization's settings" /> : null;
+  if (!isAdmin) return roleLoaded ? <NoAccessState what="the organization's settings" /> : <SettingsPageSkeleton />;
 
   const isSysAdmin = user?.is_system_admin ?? false;
   // Org-scoped settings (General, Users) need an organization; platform settings

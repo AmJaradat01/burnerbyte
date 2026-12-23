@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/skeleton";
+import { DomainListSkeleton, DomainsPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { toast } from "sonner";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
@@ -133,7 +133,7 @@ export default function DomainsPage() {
   const filtering = !!debouncedSearch || statusFilter !== "all";
 
   if (!currentOrg) return <NoOrgState />;
-  if (!loaded) return <DomainListSkeleton />;
+  if (!loaded) return <DomainsPageSkeleton />;
   if (!canView) return <NoAccessState what="the organization's domains" />;
 
   const resetPaging = () => { setPage(1); };
@@ -159,7 +159,7 @@ export default function DomainsPage() {
       </header>
 
       {/* Filters */}
-      {(totalDomains > 0 || filtering) && (
+      {(isLoading || totalDomains > 0 || filtering) && (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative max-w-sm flex-1">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -598,29 +598,6 @@ function DnsChip({ verified, label }: { verified: boolean; label: string }) {
   );
 }
 
-/* ── Skeleton ── */
-
-function DomainListSkeleton() {
-  return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-7 w-7 rounded-md shrink-0" />
-            <Skeleton className="h-4 w-40" />
-            <Skeleton className="h-5 w-16 rounded-full ml-4" />
-            <div className="flex gap-1.5 ml-4">
-              <Skeleton className="h-5 w-10 rounded-full" />
-              <Skeleton className="h-5 w-10 rounded-full" />
-            </div>
-            <Skeleton className="h-4 w-12 ml-auto" />
-            <Skeleton className="h-4 w-16" />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 /* ── Delete domain dialog with impact preview ── */
 

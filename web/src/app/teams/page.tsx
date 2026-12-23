@@ -25,7 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Skeleton } from "@/components/ui/skeleton";
+import { TeamGridSkeleton, TeamsPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -97,7 +97,7 @@ export default function TeamsPage() {
 
   const isOrgMember = !!currentRole || perms.isSystemAdmin;
   const canCreate = perms.can("org.teams.create");
-  if (!isOrgMember) return perms.loaded ? <NoAccessState what="this organization's teams" fallback="/" /> : null;
+  if (!isOrgMember) return perms.loaded ? <NoAccessState what="this organization's teams" fallback="/" /> : <TeamsPageSkeleton />;
 
   // Team detail view
   if (selectedTeam) {
@@ -379,27 +379,6 @@ function TeamMobileRow({ team, onSelect }: { team: Team; onSelect: () => void })
   );
 }
 
-function TeamGridSkeleton() {
-  return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-8 w-8 rounded-md shrink-0" />
-            <div className="space-y-1 flex-1">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-3 w-20" />
-            </div>
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-16" />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssignDomains: boolean }) {
   const [name, setName] = useState("");
