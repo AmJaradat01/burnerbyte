@@ -5,7 +5,8 @@ import { timeAgo } from "@/lib/time";
 import { buildSandboxedHtml, hasRemoteContent, hasInsecureRemoteContent, EMAIL_IFRAME_SANDBOX } from "@/lib/email-html";
 import { extractVerificationCode } from "@/lib/verification-code";
 import { copyToClipboard } from "@/lib/clipboard";
-import { api, getAccessToken } from "@/lib/api";
+import { API_BASE } from "@/lib/api";
+import { downloadError, fetchAuthenticated, saveBlob } from "@/lib/download";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
@@ -235,38 +236,14 @@ function AttachmentChip({ attachment, emailId }: { attachment: Attachment; email
   const download = async () => {
     setDownloading(true);
     try {
-      const res = await api.get<{ url: string }>(`/emails/${emailId}/attachments/${attachment.id}`);
-      if (!res.url.startsWith('http://') && !res.url.startsWith('https://')) {
-        toast.error('Invalid download URL');
-        return;
-      }
-      // Local-FS URLs (/api/v1/files) require the JWT — browser anchor navigation
-      // can't carry the Authorization header, so we fetch+blob instead. MinIO
-      // presigned URLs are self-contained credentials; direct anchor is fine.
-      if (res.url.includes('/api/v1/files')) {
-        const token = getAccessToken();
-        const resp = await fetch(res.url, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (!resp.ok) { toast.error("Failed to download"); return; }
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = blobUrl;
-        a.download = attachment.filename;
-        a.click();
-        URL.revokeObjectURL(blobUrl);
-      } else {
-        const a = document.createElement("a");
-        a.href = res.url;
-        a.download = attachment.filename;
-        a.rel = "noopener";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-    } catch {
-      toast.error("Failed to download");
+      // Through the API, with the session's token: a presigned storage URL
+      // names an endpoint the browser may not reach (MinIO on a private
+      // network), and the local-storage URL needs the token anyway.
+      const res = await fetchAuthenticated(`${API_BASE}/emails/${emailId}/attachments/${attachment.id}/content`);
+      if (!res.ok) throw await downloadError(res, "Failed to download");
+      saveBlob(await res.blob(), attachment.filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to download");
     } finally {
       setDownloading(false);
     }

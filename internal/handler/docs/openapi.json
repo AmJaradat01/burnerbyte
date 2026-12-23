@@ -3360,7 +3360,8 @@
         "tags": [
           "Emails"
         ],
-        "summary": "Download attachment",
+        "summary": "Get a download URL for an attachment",
+        "description": "Returns a presigned URL for the attachment, valid for defaults.presigned_url_ttl. The URL names the storage endpoint the API itself uses, so it only works where that endpoint is reachable by the client (with local storage it is the API's /files endpoint, which needs the same Authorization header). To download through the API instead, use .../content.",
         "parameters": [
           {
             "$ref": "#/components/parameters/emailId"
@@ -3370,8 +3371,72 @@
           }
         ],
         "responses": {
-          "302": {
-            "description": "Redirect to presigned URL"
+          "200": {
+            "description": "Download URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key without the team.emails.view scope, or a team role without team.emails.view"
+          },
+          "404": {
+            "description": "No such attachment, or not visible to the caller"
+          },
+          "501": {
+            "description": "Attachments are not configured"
+          }
+        }
+      }
+    },
+    "/emails/{emailId}/attachments/{attachmentId}/content": {
+      "get": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Download an attachment",
+        "description": "Streams the attachment through the API, with the same authorization as the download URL endpoint. Always sent as application/octet-stream with Content-Disposition: attachment and the file's name (RFC 6266, UTF-8 names encoded per RFC 5987), so the client needs no access to object storage. The email in the path must be the one the attachment belongs to.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/emailId"
+          },
+          {
+            "$ref": "#/components/parameters/attachmentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The attachment's bytes",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key without the team.emails.view scope, or a team role without team.emails.view"
+          },
+          "404": {
+            "description": "No such attachment on this email, or not visible to the caller"
+          },
+          "501": {
+            "description": "Attachments are not configured"
           }
         }
       }

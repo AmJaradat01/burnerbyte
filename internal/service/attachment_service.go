@@ -172,6 +172,36 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, us
 	return presignedURL.String(), nil
 }
 
+// objectOpener is implemented by *storage.Manager.
+type objectOpener interface {
+	OpenObject(ctx context.Context, bucket, key string) (io.ReadCloser, int64, error)
+}
+
+// OpenAttachment authorizes the caller exactly as GetDownloadURL does and
+// opens the attachment's content for the API to stream. emailID must be the
+// email the attachment belongs to. The caller closes the reader.
+func (s *AttachmentService) OpenAttachment(ctx context.Context, emailID, attachmentID, userID uuid.UUID) (*domain.Attachment, io.ReadCloser, int64, error) {
+	a, err := s.attachmentRepo.GetByID(ctx, attachmentID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if a.EmailID != emailID {
+		return nil, nil, 0, notFound("attachment not found")
+	}
+	if err := s.checkOwnership(ctx, a, userID); err != nil {
+		return nil, nil, 0, err
+	}
+	opener, ok := s.s3.(objectOpener)
+	if !ok {
+		return nil, nil, 0, fmt.Errorf("storage backend cannot stream attachments")
+	}
+	r, size, err := opener.OpenObject(ctx, s.currentBucket(), a.StorageKey)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("open attachment: %w", err)
+	}
+	return a, r, size, nil
+}
+
 // checkOwnership returns nil only when userID owns the inbox the attachment's
 // email belongs to, is still a member of the team holding that inbox's
 // domain assignment, and holds team.emails.view there. This is the single authorization rule for attachment

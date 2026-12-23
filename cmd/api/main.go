@@ -613,6 +613,7 @@ func main() {
 			r.Patch("/emails/{emailId}", emailHandler.MarkReadUnread)
 			r.Delete("/emails/{emailId}", emailHandler.DeleteEmail)
 			r.Get("/emails/{emailId}/attachments/{attachmentId}", emailHandler.DownloadAttachment)
+			r.Get("/emails/{emailId}/attachments/{attachmentId}/content", emailHandler.AttachmentContent)
 
 			// Admin
 			r.With(auth.RequireSystemAdmin).Get("/admin/stats", adminHandler.Stats)
