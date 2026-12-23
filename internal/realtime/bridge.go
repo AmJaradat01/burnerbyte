@@ -110,6 +110,7 @@ type CounterPersister interface {
 	UpsertSenderDomainStat(ctx context.Context, orgID uuid.UUID, senderDomain string) error
 	UpsertDailyTeamStat(ctx context.Context, teamID uuid.UUID, emailsReceived, inboxesCreated int, storageBytes int64) error
 	IncrementTeamEmail(ctx context.Context, teamID uuid.UUID, sizeBytes int64) error
+	AddActivity(ctx context.Context, at time.Time, orgID, teamID uuid.UUID, emailsReceived, inboxesCreated int, storageBytes int64) error
 }
 
 // notificationFor builds the stored notification for an inbox event: its
@@ -186,6 +187,11 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 					}
 					if err := counterRepo.UpsertDailyStat(ctx, evt.OrgID, 1, 0, evt.SizeBytes); err != nil {
 						slog.Error("failed to upsert daily stat", "error", err)
+					}
+					// The org's (and team's) quarter-hour bucket for the
+					// analytics range view; TeamID is Nil for org-only inboxes.
+					if err := counterRepo.AddActivity(ctx, time.Now(), evt.OrgID, evt.TeamID, 1, 0, evt.SizeBytes); err != nil {
+						slog.Error("failed to add activity bucket", "error", err)
 					}
 					if evt.Hour >= 0 {
 						if err := counterRepo.UpsertHourlyStat(ctx, evt.OrgID, evt.Hour); err != nil {

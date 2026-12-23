@@ -154,3 +154,55 @@ func (r *CounterRepo) GetTeamCounters(ctx context.Context, teamID uuid.UUID) (in
 	}
 	return totalEmails, nil
 }
+
+// ActivityBucket is the 15-minute bucket of org_activity_buckets and
+// team_activity_buckets that holds the instant t.
+func ActivityBucket(t time.Time) time.Time {
+	return t.UTC().Truncate(15 * time.Minute)
+}
+
+// AddActivity adds to the org's 15-minute activity bucket that holds at and,
+// when teamID is set, to the team's. These rollups back the analytics range
+// view, which re-buckets them in the viewer's time zone.
+func (r *CounterRepo) AddActivity(ctx context.Context, at time.Time, orgID, teamID uuid.UUID, emailsReceived, inboxesCreated int, storageBytes int64) error {
+	bucket := ActivityBucket(at)
+	if _, err := r.db.Exec(ctx,
+		`INSERT INTO org_activity_buckets (org_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (org_id, bucket_start) DO UPDATE SET
+		   emails_received = org_activity_buckets.emails_received + EXCLUDED.emails_received,
+		   inboxes_created = org_activity_buckets.inboxes_created + EXCLUDED.inboxes_created,
+		   storage_bytes = org_activity_buckets.storage_bytes + EXCLUDED.storage_bytes`,
+		orgID, bucket, emailsReceived, inboxesCreated, storageBytes); err != nil {
+		return err
+	}
+	if teamID == uuid.Nil {
+		return nil
+	}
+	_, err := r.db.Exec(ctx,
+		`INSERT INTO team_activity_buckets (team_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (team_id, bucket_start) DO UPDATE SET
+		   emails_received = team_activity_buckets.emails_received + EXCLUDED.emails_received,
+		   inboxes_created = team_activity_buckets.inboxes_created + EXCLUDED.inboxes_created,
+		   storage_bytes = team_activity_buckets.storage_bytes + EXCLUDED.storage_bytes`,
+		teamID, bucket, emailsReceived, inboxesCreated, storageBytes)
+	return err
+}
+
+// PurgeActivityOlderThan deletes org and team activity buckets that start
+// before cutoff and returns how many rows went.
+func (r *CounterRepo) PurgeActivityOlderThan(ctx context.Context, cutoff time.Time) (int64, error) {
+	var total int64
+	for _, q := range []string{
+		`DELETE FROM org_activity_buckets WHERE bucket_start < $1`,
+		`DELETE FROM team_activity_buckets WHERE bucket_start < $1`,
+	} {
+		tag, err := r.db.Exec(ctx, q, cutoff)
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+	}
+	return total, nil
+}

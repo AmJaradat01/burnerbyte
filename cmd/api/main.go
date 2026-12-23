@@ -1016,8 +1016,9 @@ func main() {
 				AuditLogs:         cfg.Workers.AuditLogRetention,
 				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
 				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
+				ActivityBuckets:   service.EffectiveActivityRetention(cfg.Workers.AnalyticsActivityRetention),
 			}
-		}))
+		}, worker.WithActivityPurge(counterRepo)))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })

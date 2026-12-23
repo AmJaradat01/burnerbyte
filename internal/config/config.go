@@ -484,6 +484,11 @@ type WorkersConfig struct {
 	AuditLogRetention time.Duration `mapstructure:"audit_log_retention"`
 	// WebhookDeliveryRetention: webhook delivery logs older than this are deleted.
 	WebhookDeliveryRetention time.Duration `mapstructure:"webhook_delivery_retention"`
+	// AnalyticsActivityRetention: the 15-minute activity rollups behind the
+	// analytics range view are deleted after this long, and custom ranges
+	// must lie inside the window. A non-zero value below 366 days is raised
+	// to 366 days so the 12-month preset always fits.
+	AnalyticsActivityRetention time.Duration `mapstructure:"analytics_activity_retention"`
 	// UnverifiedDomainTTL: a domain whose ownership (TXT) was never verified,
 	// and which holds no assignments or inboxes, is released after this long
 	// so the name can be claimed by an organization that can prove ownership.
@@ -734,6 +739,7 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.retention_interval", "6h")
 	v.SetDefault("workers.audit_log_retention", "8760h")
 	v.SetDefault("workers.webhook_delivery_retention", "720h")
+	v.SetDefault("workers.analytics_activity_retention", "17544h")
 	v.SetDefault("workers.unverified_domain_ttl", "168h")
 	v.SetDefault("workers.dns_downgrade_threshold", 2)
 	v.SetDefault("workers.dns_lookup_timeout", "5s")
