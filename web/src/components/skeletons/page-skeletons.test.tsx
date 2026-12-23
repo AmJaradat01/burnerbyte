@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import * as skeletons from "./page-skeletons";
 
-const pages = Object.entries(skeletons).filter(([name]) => name.endsWith("PageSkeleton") || name === "InboxHomeSkeleton" || name === "InboxDetailSkeleton");
+const pages = Object.entries(skeletons).filter(([name]) => name.endsWith("PageSkeleton") || name === "InboxDetailSkeleton");
 
 describe("page placeholders", () => {
   it.each(pages)("%s is busy, hidden from assistive technology and announced", (_, Component) => {
@@ -21,7 +21,7 @@ describe("page placeholders", () => {
   it("covers every page", () => {
     expect(pages.map(([n]) => n).sort()).toEqual([
       "AdminOrgsPageSkeleton", "ApiKeysPageSkeleton", "AuditPageSkeleton", "DashboardPageSkeleton", "DomainsPageSkeleton",
-      "EmailPageSkeleton", "InboxDetailSkeleton", "InboxHomeSkeleton", "SettingsPageSkeleton", "TeamsPageSkeleton", "WebhooksPageSkeleton",
+      "EmailPageSkeleton", "InboxDetailSkeleton", "InboxListPageSkeleton", "SettingsPageSkeleton", "TeamsPageSkeleton", "WebhooksPageSkeleton",
     ]);
   });
 });

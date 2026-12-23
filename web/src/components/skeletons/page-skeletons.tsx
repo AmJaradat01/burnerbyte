@@ -516,55 +516,82 @@ export function DashboardPageSkeleton() {
   );
 }
 
-/** The inbox home: greeting, the quick-create card and the inbox grid. */
-export function InboxHomeSkeleton() {
+/** The rows of the inbox list (/inboxes): the count bar, then a table on
+ *  wide screens and stacked cards on phones. The page shows it on its own
+ *  while the first page of results loads, under the real filters. */
+export function InboxListRowsSkeleton() {
   return (
-    <RouteLoading label="Loading your inboxes" className="space-y-6">
-      <div>
-        <div className="flex h-[35px] items-center"><Skeleton className="h-7 w-[400px] max-w-full" /></div>
-        <div className="mt-1.5 flex h-5 items-center"><Skeleton className="h-3.5 w-72 max-w-full" /></div>
+    <div className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex items-center gap-3 border-b bg-muted/30 px-4 py-2">
+        <Skeleton className="h-4 w-4 rounded-sm" />
+        <div className="flex h-4 items-center"><Skeleton className="h-3 w-16" /></div>
       </div>
-      {/* Quick create: the address, the create row and the shortcut hint. */}
-      <div className="flex flex-col items-center gap-5 py-4">
-        <Skeleton className="h-16 w-[572px] max-w-full rounded-2xl" />
-        <div className="flex flex-wrap justify-center gap-2">
-          <Skeleton className="h-11 w-[202px]" />
-          <Skeleton className="h-11 w-[130px]" />
-          <Skeleton className="h-11 w-[104px]" />
+      <div className="hidden md:block">
+        <div className="flex h-[33px] items-center gap-4 border-b px-4">
+          <div className="w-4" />
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="ml-auto h-3 w-10" />
+          <Skeleton className="h-3 w-12" />
+          <Skeleton className="h-3 w-14" />
+          <Skeleton className="h-3 w-12" />
+          <Skeleton className="h-3 w-12" />
         </div>
-        <Skeleton className="h-4 w-36" />
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="flex h-[45px] items-center border-b px-4 last:border-0">
+            <Skeleton className="h-4 w-4 shrink-0 rounded-sm" />
+            <div className="ml-6 min-w-0 flex-1"><Skeleton className="h-3.5 w-64 max-w-full" /></div>
+            <div className="w-[13%] px-2"><Skeleton className="h-3 w-16 max-w-full" /></div>
+            <div className="w-[13%] px-2"><Skeleton className="h-3 w-6" /></div>
+            <div className="w-[11%] px-2"><Skeleton className="h-3 w-14 max-w-full" /></div>
+            <div className="w-[11%] px-2"><Skeleton className="h-4 w-12 rounded-full" /></div>
+            <div className="flex w-[14%] justify-end"><Skeleton className="h-3 w-20 max-w-full" /></div>
+          </div>
+        ))}
       </div>
-      <div>
-        <div className="flex items-center justify-between gap-3 mb-4">
-          <Skeleton className="h-6 w-36" />
-          <Skeleton className="h-9 w-44 sm:w-56" />
+      <div className="divide-y md:hidden">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="flex items-start gap-3 px-4 py-3">
+            <Skeleton className="mt-0.5 h-4 w-4 shrink-0 rounded-sm" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-56 max-w-full" />
+              <div className="flex items-center gap-2">
+                <Skeleton className="h-4 w-12 rounded-full" />
+                <Skeleton className="h-3 w-14" />
+                <Skeleton className="h-3 w-16" />
+              </div>
+              <Skeleton className="h-3 w-40" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The inbox list (/inboxes): title, the filter card and the rows. */
+export function InboxListPageSkeleton() {
+  return (
+    <RouteLoading label="Loading inboxes" className="space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-headline">Inboxes</p>
+          <p className="mt-1 text-sm text-muted-foreground">Search, filter and manage every inbox you can reach.</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, i) => (
-            <Card key={i}>
-              <CardContent className="pt-4 pb-3 space-y-2.5">
-                <div className="flex items-center gap-2.5">
-                  <Skeleton className="h-10 w-10 rounded-lg shrink-0" />
-                  <div className="space-y-1.5 flex-1">
-                    <Skeleton className="h-4 w-3/4" />
-                    <Skeleton className="h-3 w-1/3" />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Skeleton className="h-3 w-16" />
-                  <Skeleton className="h-3 w-20 ml-auto" />
-                </div>
-                <Skeleton className="h-1 w-full rounded-full" />
-                <div className="flex items-center gap-1 pt-0.5 border-t">
-                  <Skeleton className="h-7 w-16" />
-                  <Skeleton className="h-7 w-20" />
-                  <Skeleton className="h-7 w-7 ml-auto rounded" />
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+        <Skeleton className="h-9 w-[104px]" />
+      </div>
+      <div className="space-y-3 rounded-xl border bg-card p-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <Skeleton className="h-9 w-full sm:flex-1" />
+          <Skeleton className="h-9 w-full sm:w-48" />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Skeleton className="h-8 w-[262px] max-w-full rounded-lg" />
+          <Skeleton className="h-8 w-[calc(50%-0.25rem)] sm:w-48" />
+          <Skeleton className="h-8 w-[calc(50%-0.25rem)] sm:w-44" />
+          <Skeleton className="h-8 w-[108px] rounded-lg" />
         </div>
       </div>
+      <InboxListRowsSkeleton />
     </RouteLoading>
   );
 }
