@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,4 +185,112 @@ func TestReauthRevoke_DisabledAndNoSessionIntegration(t *testing.T) {
 			t.Fatal("a sid-less token must not revoke a session")
 		}
 	})
+}
+
+// A burst of concurrent wrong passwords on one session (a stolen access
+// token used from many IPs at once) gets exactly reauth_max_failures
+// password checks: the attempt is counted before the password is checked,
+// and attempts past the limit are refused unchecked. Exactly one request
+// revokes the session (and is audited by the handler), and a correct
+// password afterwards is refused because the session has ended.
+func TestReauthRevoke_ConcurrentBurstIntegration(t *testing.T) {
+	const limit, burst = 5, 40
+	f := newReauthRevokeFixture(t, limit)
+	ctx := context.Background()
+	uid, sid, family := f.seedPasswordSession(t)
+
+	var checks atomic.Int32
+	orig := reauthCheckPassword
+	reauthCheckPassword = func(hash, password string) bool {
+		checks.Add(1)
+		return orig(hash, password)
+	}
+	t.Cleanup(func() { reauthCheckPassword = orig })
+
+	ips := make([]string, burst)
+	for i := range ips {
+		ips[i] = nextReauthIP()
+	}
+	start := make(chan struct{})
+	errs := make(chan error, burst)
+	var wg sync.WaitGroup
+	for i := 0; i < burst; i++ {
+		wg.Add(1)
+		go func(ip string) {
+			defer wg.Done()
+			<-start
+			errs <- f.svc.ConfirmIdentity(ctx, uid, sid, "wrong", ip)
+		}(ips[i])
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	var incorrect, revoked, exhausted int
+	for err := range errs {
+		switch {
+		case errors.Is(err, ErrIncorrectPassword):
+			incorrect++
+		case errors.Is(err, ErrReauthSessionRevoked):
+			revoked++
+		case errors.Is(err, ErrReauthAttemptsExhausted):
+			exhausted++
+		default:
+			t.Fatalf("unexpected answer: %v", err)
+		}
+	}
+	if n := checks.Load(); n != limit {
+		t.Fatalf("%d password checks, want exactly %d", n, limit)
+	}
+	if incorrect != limit-1 || revoked != 1 || exhausted != burst-limit {
+		t.Fatalf("answers: %d incorrect, %d revoked, %d refused; want %d, 1, %d",
+			incorrect, revoked, exhausted, limit-1, burst-limit)
+	}
+	if !f.sessionRevoked(t, sid) || !f.revoked.familyMarked(family) {
+		t.Fatal("session not revoked")
+	}
+
+	// The right password on the revoked session: refused, unchecked.
+	if err := f.svc.ConfirmIdentity(ctx, uid, sid, loginTestPassword, nextReauthIP()); !errors.Is(err, ErrReauthAttemptsExhausted) {
+		t.Fatalf("right password after the burst: %v, want ErrReauthAttemptsExhausted", err)
+	}
+	if n := checks.Load(); n != limit {
+		t.Fatalf("the refused attempt was checked (%d checks)", n)
+	}
+}
+
+// A correct password on a session signed out while the password was being
+// checked does not confirm anything.
+func TestReauthRevoke_RightPasswordOnRevokedSessionIntegration(t *testing.T) {
+	f := newReauthRevokeFixture(t, 5)
+	ctx := context.Background()
+	uid, sid, _ := f.seedPasswordSession(t)
+
+	orig := reauthCheckPassword
+	reauthCheckPassword = func(hash, password string) bool {
+		ok := orig(hash, password)
+		// Another request signs the session out meanwhile.
+		mustExec(t, f.pool, `UPDATE sessions SET revoked = TRUE WHERE id = $1`, sid)
+		return ok
+	}
+	t.Cleanup(func() { reauthCheckPassword = orig })
+
+	if err := f.svc.ConfirmIdentity(ctx, uid, sid, loginTestPassword, nextReauthIP()); !errors.Is(err, ErrReauthSessionSignedOut) {
+		t.Fatalf("ConfirmIdentity: %v, want ErrReauthSessionSignedOut", err)
+	}
+	var before string
+	if err := f.pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, uid).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.ChangePassword(ctx, uid, domain.ChangePasswordInput{CurrentPassword: loginTestPassword, NewPassword: "New-Passw0rd!x"}, sid, nextReauthIP(), "ua")
+	if !errors.Is(err, ErrReauthSessionSignedOut) {
+		t.Fatalf("ChangePassword: %v, want ErrReauthSessionSignedOut", err)
+	}
+	var after string
+	if err := f.pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, uid).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatal("password changed on a revoked session")
+	}
 }

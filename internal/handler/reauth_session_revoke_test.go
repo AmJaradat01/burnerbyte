@@ -88,7 +88,7 @@ func TestReauthSessionRevoke_Endpoints(t *testing.T) {
 			installOwnerRBAC(t)
 			cap := installCapture(t)
 			svc, h := newSvc(t)
-			uid, email, _ := registerUser(t, h)
+			uid, email, password := registerUser(t, h)
 			var sid uuid.UUID
 			if err := pool.QueryRow(context.Background(),
 				`SELECT id FROM sessions WHERE user_id = $1 AND revoked = FALSE LIMIT 1`, uid).Scan(&sid); err != nil {
@@ -115,6 +115,17 @@ func TestReauthSessionRevoke_Endpoints(t *testing.T) {
 			}
 			if ca.meta["action"] != tc.action || ca.meta["session_id"] != sid.String() {
 				t.Fatalf("audit metadata = %v", ca.meta)
+			}
+			// Later attempts on the revoked session, wrong or right, are
+			// refused with the same answer and are not audited again.
+			for _, pw := range []string{"wrong-password", password} {
+				rec := tc.call(h, svc, uid, sid, email, pw)
+				if rec.Code != http.StatusUnauthorized || decodeBody(t, rec)["code"] != "session_revoked_reauth" {
+					t.Fatalf("attempt after revocation: status %d (%s), want 401 session_revoked_reauth", rec.Code, rec.Body.String())
+				}
+			}
+			if n := cap.count("user.reauth_session_revoked"); n != 1 {
+				t.Fatalf("%d user.reauth_session_revoked entries, want 1", n)
 			}
 			var exists bool
 			if err := pool.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)`, uid).Scan(&exists); err != nil || !exists {

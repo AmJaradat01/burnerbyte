@@ -1080,7 +1080,7 @@
       },
       "ReauthSessionRevoked": {
         "type": "object",
-        "description": "The session was signed out after too many wrong passwords in a row while confirming a sensitive action (security.reauth_max_failures).",
+        "description": "The session was signed out: too many password attempts in a row while confirming a sensitive action (security.reauth_max_failures), or it was signed out while the password was being checked.",
         "properties": {
           "error": {
             "type": "string"
@@ -2216,7 +2216,7 @@
             "description": "API key, or (code `reauth_required`) an account without a password that has not signed in recently; the body carries `max_age_seconds`"
           },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2320,7 +2320,7 @@
             "description": "Password changes disabled (SSO enforced) or API key used"
           },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3505,7 +3505,7 @@
             "description": "Identity could not be verified or the organization could not be deleted"
           },
           "401": {
-            "description": "Not signed in, or (code `session_revoked_reauth`) this was the `security.reauth_max_failures`-th wrong password in a row on this session (default 5, within the lockout duration): the session has been signed out and its access tokens and live connections end. Sign in again. A correct password resets the count.",
+            "description": "Not signed in, or (code `session_revoked_reauth`) the session has ended: this was the `security.reauth_max_failures`-th password attempt in a row on this session (default 5, within the lockout duration) and it was wrong, or the session had already used up its attempts (later attempts are refused without checking the password), or the session was signed out while the password was being checked. Its access tokens and live connections end. Sign in again. A correct password resets the count.",
             "content": {
               "application/json": {
                 "schema": {

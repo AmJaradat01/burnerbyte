@@ -45,6 +45,16 @@ func (c *capturingRecorder) RecordEnhanced(r *http.Request, orgID uuid.UUID, act
 	c.calls = append(c.calls, capturedAudit{action: action, resourceID: resourceID, resourceName: resourceName, ip: r.RemoteAddr, meta: metadata})
 }
 
+func (c *capturingRecorder) count(action string) int {
+	n := 0
+	for _, call := range c.calls {
+		if call.action == action {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *capturingRecorder) find(action string) *capturedAudit {
 	for i := range c.calls {
 		if c.calls[i].action == action {
