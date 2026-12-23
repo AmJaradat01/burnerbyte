@@ -60,6 +60,9 @@ ENV MINIO_ACCESS_KEY_FILE=access_key \
     MINIO_CONFIG_ENV_FILE=config.env \
     MC_CONFIG_DIR=/tmp/.mc
 
+# Alpine security fixes released after the pinned base (busybox, OpenSSL),
+# as in the app images.
+RUN apk upgrade --no-cache
 COPY --from=build /go/bin/minio /go/bin/mc /usr/bin/
 COPY --from=build /licenses/ /licenses/
 COPY docker-entrypoint.sh /usr/bin/docker-entrypoint.sh
