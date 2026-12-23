@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // Range queries of the analytics range view against a real PostgreSQL:
@@ -34,6 +36,7 @@ func equalInts(a, b []int64) bool {
 
 func TestIntegration_ActivitySeriesDayBoundariesFollowTheZone(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -66,6 +69,7 @@ func TestIntegration_ActivitySeriesDayBoundariesFollowTheZone(t *testing.T) {
 
 func TestIntegration_ActivitySeriesHalfHourZone(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -97,6 +101,7 @@ func TestIntegration_ActivitySeriesHalfHourZone(t *testing.T) {
 // 01:00 UTC, so that local day has 23 hours.
 func TestIntegration_ActivitySeriesSpringForward(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -154,6 +159,7 @@ func TestIntegration_ActivitySeriesSpringForward(t *testing.T) {
 // 01:00 UTC, so 02:00-03:00 happens twice and the day has 25 hours.
 func TestIntegration_ActivitySeriesFallBack(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -209,6 +215,7 @@ func TestIntegration_ActivitySeriesFallBack(t *testing.T) {
 
 func TestIntegration_ActivitySeriesWeekAndMonth(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -239,6 +246,7 @@ func TestIntegration_ActivitySeriesWeekAndMonth(t *testing.T) {
 
 func TestIntegration_ActivityEmptyRangeAndScope(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	counters := NewCounterRepo(pool)
@@ -289,6 +297,7 @@ func TestIntegration_ActivityEmptyRangeAndScope(t *testing.T) {
 
 func TestIntegration_ActivityTotalsPreviousWindow(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -313,6 +322,7 @@ func TestIntegration_ActivityTotalsPreviousWindow(t *testing.T) {
 
 func TestIntegration_ActivitySeriesUnknownZone(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	repo := NewAnalyticsRepo(pool)
 	orgID := seedOrg(t, pool)
 	_, err := repo.ActivitySeries(context.Background(), ActivityOrg, orgID, GranularityDay,
@@ -327,6 +337,7 @@ func TestIntegration_ActivitySeriesUnknownZone(t *testing.T) {
 // replayed for a seeded org.
 func TestIntegration_ActivityBackfillFromDailyStats(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	orgID := seedOrg(t, pool)
 	day := utc("2025-11-03T00:00:00Z")

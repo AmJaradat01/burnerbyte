@@ -13,6 +13,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // DB-backed tests for the writers that are not on the global lock order of
@@ -71,6 +72,7 @@ func seedRaceSubject(t *testing.T, pool *pgxpool.Pool) raceSubject {
 
 func TestDeletionWriters_NoErrorAgainstDeleteUserIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Exclusive(t, pool)
 	bypassDNS(t)
 	f := newDeletionFixture(t, pool)
 	orgSvc := newInviteSvcDB(t, pool)
@@ -166,6 +168,9 @@ func TestDeletionWriters_NoErrorAgainstDeleteUserIntegration(t *testing.T) {
 // exists; never a deadlock or a raw foreign-key error.
 func TestInvite_ByAccountBeingDeletedIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	// seedRaceSubject writes expired rows that a sweep elsewhere would take
+	// while they are being seeded.
+	sweeplock.Shared(t, pool)
 	bypassDNS(t)
 	f := newDeletionFixture(t, pool)
 	orgSvc := newInviteSvcDB(t, pool)

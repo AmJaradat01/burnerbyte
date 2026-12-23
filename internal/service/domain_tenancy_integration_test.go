@@ -12,6 +12,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 	"github.com/amjaradat01/burnerbyte/internal/worker"
 )
 
@@ -33,6 +34,7 @@ func seedNamedDomain(t *testing.T, pool *pgxpool.Pool, orgID uuid.UUID, name str
 // verified or used names stay unique.
 func TestIntegration_AddDomain_ReleasesStaleUnverifiedClaims(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	svc := newDomainSvcDB(pool, newFakeRedisInbox(), 7*24*time.Hour)
 	squatter, owner := seedOrg2(t, pool), seedOrg2(t, pool)
@@ -79,6 +81,7 @@ func TestIntegration_AddDomain_ReleasesStaleUnverifiedClaims(t *testing.T) {
 // webhook delivery logs.
 func TestIntegration_RetentionJob(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	org := seedOrg2(t, pool)
 	suffix := uuid.New().String()[:8] + ".example.com"

@@ -29,6 +29,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // ===========================================================================
@@ -349,6 +350,8 @@ func ctxAs(userID uuid.UUID) context.Context {
 
 func TestIntegration_LiveSockets_SessionRevocation(t *testing.T) {
 	s := newLiveStack(t, time.Hour, true)
+	// The system admins made here must stay admins while the test runs.
+	sweeplock.Shared(t, s.pool)
 	ctx := context.Background()
 
 	t.Run("sign-out closes that sign-in's socket only", func(t *testing.T) {

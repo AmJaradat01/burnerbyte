@@ -12,6 +12,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 type fakeSessionRevoker struct {
@@ -129,6 +130,7 @@ func TestIntegration_UpdateSettings_ValidationAndPersistence(t *testing.T) {
 // inboxes elsewhere, and only revokes sessions once no org membership remains.
 func TestIntegration_DeactivateUser_ExpiresInboxesAndScopesSessionRevocation(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	redis := newFakeRedisInbox()
 	sessions := &fakeSessionRevoker{}

@@ -12,6 +12,7 @@ import (
 
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 const testEncKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
@@ -47,6 +48,7 @@ func storedSecret(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) (secret string
 // with the same value, so existing receivers keep verifying.
 func TestIntegration_WebhookSecretEncryption(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	enc, err := appcrypto.NewEncryptor(testEncKey)
 	if err != nil {
@@ -126,6 +128,7 @@ func TestIntegration_WebhookSecretEncryption(t *testing.T) {
 // 000059 by v1.27.1 or earlier) is flagged, never encrypted a second time.
 func TestIntegration_EncryptPlaintextSecretsIsPerRow(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	enc, err := appcrypto.NewEncryptor(testEncKey)
 	if err != nil {
@@ -210,6 +213,7 @@ func TestIntegration_EncryptPlaintextSecretsIsPerRow(t *testing.T) {
 // ends; without one, the old secret is gone at once.
 func TestIntegration_WebhookSecretRotation(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	enc, _ := appcrypto.NewEncryptor(testEncKey)
 	repo := NewWebhookRepo(pool).WithEncryptor(enc)
@@ -269,6 +273,7 @@ func TestIntegration_WebhookSecretRotation(t *testing.T) {
 // success resets.
 func TestIntegration_WebhookFailureCountIsLifetime(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewWebhookRepo(pool)
 	teamID, userID := seedWebhookTeam(t, pool)
@@ -315,6 +320,7 @@ func insertStoredWebhook(t *testing.T, pool *pgxpool.Pool, teamID, userID uuid.U
 // for ciphertext: secrets are 64 hex characters, sealed ones 184.
 func TestIntegration_WebhookSecretMisflaggedCiphertext(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	enc, err := appcrypto.NewEncryptor(testEncKey)
 	if err != nil {
@@ -403,6 +409,7 @@ func TestIntegration_WebhookSecretMisflaggedCiphertext(t *testing.T) {
 // the repository refuses to store it.
 func TestIntegration_WebhookSecretRefusesSealedShapedPlaintext(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	teamID, userID := seedWebhookTeam(t, pool)
 	repo := NewWebhookRepo(pool)
