@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo } from "react";
+import { groupPermissions } from "@/lib/permission-groups";
+import { useSetSelection } from "@/hooks/use-set-selection";
 import {
   useRoles,
   type RoleInfo,
@@ -61,49 +63,6 @@ import {
   Users,
   X,
 } from "lucide-react";
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-interface PermissionGroup {
-  name: string;
-  permissions: PermissionInfo[];
-}
-
-const GROUP_LABEL_MAP: Record<string, string> = {
-  settings: "Settings",
-  members: "Members",
-  domains: "Domains",
-  teams: "Teams",
-  audit: "Audit",
-  analytics: "Analytics",
-  webhooks: "Webhooks",
-  apikeys: "API Keys",
-  inboxes: "Inboxes",
-  emails: "Emails",
-};
-
-function extractGroupKey(permKey: string): string {
-  const parts = permKey.split(".");
-  return parts.length >= 2 ? parts[1] : "other";
-}
-
-function groupLabel(key: string): string {
-  return GROUP_LABEL_MAP[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
-}
-
-function groupPermissions(permissions: PermissionInfo[]): PermissionGroup[] {
-  const map = new Map<string, PermissionInfo[]>();
-  for (const p of permissions) {
-    const key = extractGroupKey(p.key);
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(p);
-  }
-  return Array.from(map.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, perms]) => ({ name: groupLabel(key), permissions: perms }));
-}
 
 // ---------------------------------------------------------------------------
 // Main component
@@ -579,38 +538,13 @@ function CreateRoleDialog({
   const [label, setLabel] = useState("");
   const [description, setDescription] = useState("");
   const [rank, setRank] = useState(1);
-  const [selectedPerms, setSelectedPerms] = useState<Set<string>>(new Set());
+  const { selected: selectedPerms, setSelected: setSelectedPerms, toggle: togglePerm, selectAll, deselectAll } = useSetSelection();
   const [saving, setSaving] = useState(false);
 
   const permissions = useMemo(
     () => grantablePermissions(scope, orgPermissions, teamPermissions),
     [scope, orgPermissions, teamPermissions],
   );
-
-  const togglePerm = useCallback((key: string) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const selectAll = useCallback((keys: string[]) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      for (const k of keys) next.add(k);
-      return next;
-    });
-  }, []);
-
-  const deselectAll = useCallback((keys: string[]) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      for (const k of keys) next.delete(k);
-      return next;
-    });
-  }, []);
 
   const reset = () => {
     setValue("");
@@ -768,35 +702,8 @@ function EditRoleDialog({
 }) {
   const [label, setLabel] = useState(role.label);
   const [description, setDescription] = useState(role.description);
-  const [selectedPerms, setSelectedPerms] = useState<Set<string>>(
-    new Set(role.permissions ?? []),
-  );
+  const { selected: selectedPerms, toggle: togglePerm, selectAll, deselectAll } = useSetSelection(role.permissions ?? []);
   const [saving, setSaving] = useState(false);
-
-  const togglePerm = useCallback((key: string) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
-
-  const selectAll = useCallback((keys: string[]) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      for (const k of keys) next.add(k);
-      return next;
-    });
-  }, []);
-
-  const deselectAll = useCallback((keys: string[]) => {
-    setSelectedPerms((prev) => {
-      const next = new Set(prev);
-      for (const k of keys) next.delete(k);
-      return next;
-    });
-  }, []);
 
   const dirty =
     label !== role.label ||
