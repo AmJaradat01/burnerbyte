@@ -58,30 +58,108 @@ func (r *EmailRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Email, e
 	return &e, nil
 }
 
+// emailSearchBodyChars is how much of the text body the search document
+// (emails.search_text, migration 000062) holds. Snippets around a match are
+// taken from the same prefix, so a snippet never points past what matched.
+const emailSearchBodyChars = 16384
+
+// ListByInbox lists an inbox's emails, newest first.
 func (r *EmailRepo) ListByInbox(ctx context.Context, inboxID uuid.UUID, page, perPage int) ([]domain.EmailSummary, int, error) {
+	return r.List(ctx, inboxID, domain.EmailFilter{}, page, perPage)
+}
+
+// Search lists the inbox's emails matching query (see domain.EmailFilter).
+func (r *EmailRepo) Search(ctx context.Context, inboxID uuid.UUID, query string, page, perPage int) ([]domain.EmailSummary, int, error) {
+	return r.List(ctx, inboxID, domain.EmailFilter{Query: query}, page, perPage)
+}
+
+// emailFilterWhere builds the WHERE clause of an inbox's filtered email list.
+// $1 is the inbox id; the other values are appended to args, never spliced
+// into the SQL.
+func emailFilterWhere(inboxID uuid.UUID, f domain.EmailFilter) (string, []any) {
+	where := `WHERE e.inbox_id = $1`
+	args := []any{inboxID}
+	if f.Query != "" {
+		// A literal, case-insensitive substring match, answered by the
+		// trigram index on (inbox_id, search_text). EscapeLike makes "%",
+		// "_" and "\" in the term match themselves.
+		args = append(args, "%"+EscapeLike(f.Query)+"%")
+		where += fmt.Sprintf(` AND e.search_text ILIKE $%d ESCAPE '\'`, len(args))
+	}
+	if f.Read != nil {
+		args = append(args, *f.Read)
+		where += fmt.Sprintf(` AND e.is_read = $%d`, len(args))
+	}
+	if f.HasAttachments != nil {
+		args = append(args, *f.HasAttachments)
+		where += fmt.Sprintf(` AND e.has_attachments = $%d`, len(args))
+	}
+	if f.ReceivedFrom != nil {
+		args = append(args, *f.ReceivedFrom)
+		where += fmt.Sprintf(` AND e.received_at >= $%d`, len(args))
+	}
+	if f.ReceivedBefore != nil {
+		args = append(args, *f.ReceivedBefore)
+		where += fmt.Sprintf(` AND e.received_at < $%d`, len(args))
+	}
+	return where, args
+}
+
+// List lists an inbox's emails narrowed by f, one page at a time. Rows are
+// ordered by received time and then id, so pages do not overlap or skip rows
+// that share a timestamp. With a query, the snippet is taken around the
+// first match in the body (when the match is there) instead of from its start.
+func (r *EmailRepo) List(ctx context.Context, inboxID uuid.UUID, f domain.EmailFilter, page, perPage int) ([]domain.EmailSummary, int, error) {
+	where, args := emailFilterWhere(inboxID, f)
+
 	var total int
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM emails WHERE inbox_id = $1`, inboxID).Scan(&total)
-	if err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM emails e `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
+	order := `e.received_at DESC, e.id DESC`
+	if f.Sort == domain.EmailSortOldest {
+		order = `e.received_at ASC, e.id ASC`
+	}
+	if page < 1 {
+		page = 1
+	}
 	offset := (page - 1) * perPage
-	rows, err := r.db.Query(ctx,
-		`SELECT id, from_address, subject, COALESCE(LEFT(body_text, 120), ''), has_attachments, is_read, size_bytes, received_at
-		 FROM emails WHERE inbox_id = $1 ORDER BY received_at DESC LIMIT $2 OFFSET $3`,
-		inboxID, perPage, offset)
+	args = append(args, f.Query, emailSearchBodyChars, perPage, offset)
+	qIdx, bodyIdx, limitIdx, offsetIdx := len(args)-3, len(args)-2, len(args)-1, len(args)
+	// The page is chosen first; the snippet (a lower-cased scan of up to
+	// emailSearchBodyChars of each body) is then worked out for its rows
+	// only, not for every row that matched.
+	query := fmt.Sprintf(`
+		SELECT e.id, e.from_address, e.from_header, e.subject,
+		       regexp_replace(COALESCE(
+		           CASE WHEN m.pos > 0 THEN
+		                    CASE WHEN m.pos > 41 THEN '…' ELSE '' END || substr(e.body_text, GREATEST(1, m.pos - 40), 160)
+		                ELSE LEFT(e.body_text, 120) END, ''), '\s+', ' ', 'g'),
+		       e.has_attachments, e.is_read, e.size_bytes, e.received_at
+		FROM (SELECT e.id, e.from_address, COALESCE(e.raw_headers ->> 'From', '') AS from_header, e.subject, e.body_text,
+		             e.has_attachments, e.is_read, e.size_bytes, e.received_at
+		        FROM emails e %s ORDER BY %s LIMIT $%d OFFSET $%d) e
+		CROSS JOIN LATERAL (
+		    SELECT CASE WHEN $%d::text = '' THEN 0
+		                ELSE strpos(lower(LEFT(COALESCE(e.body_text, ''), $%d)), lower($%d::text)) END AS pos
+		) m
+		ORDER BY %s`, where, order, limitIdx, offsetIdx, qIdx, bodyIdx, qIdx, order)
+	rows, err := r.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	var emails []domain.EmailSummary
+	emails := []domain.EmailSummary{}
 	for rows.Next() {
 		var e domain.EmailSummary
-		if err := rows.Scan(&e.ID, &e.FromAddress, &e.Subject, &e.Snippet, &e.HasAttachments,
+		var fromHeader string
+		if err := rows.Scan(&e.ID, &e.FromAddress, &fromHeader, &e.Subject, &e.Snippet, &e.HasAttachments,
 			&e.IsRead, &e.SizeBytes, &e.ReceivedAt); err != nil {
 			return nil, 0, err
 		}
+		e.FromName = domain.SenderDisplayName(fromHeader)
 		emails = append(emails, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -90,39 +168,58 @@ func (r *EmailRepo) ListByInbox(ctx context.Context, inboxID uuid.UUID, page, pe
 	return emails, total, nil
 }
 
-func (r *EmailRepo) Search(ctx context.Context, inboxID uuid.UUID, query string, page, perPage int) ([]domain.EmailSummary, int, error) {
-	var total int
-	err := r.db.QueryRow(ctx,
-		`SELECT COUNT(*) FROM emails WHERE inbox_id = $1 AND search_vector @@ plainto_tsquery('english', $2)`,
-		inboxID, query).Scan(&total)
-	if err != nil {
-		return nil, 0, err
-	}
+// EmailRef is what a bulk action needs to know about an email before it is
+// authorized: the inbox it belongs to, its sender (for the audit log) and
+// whether it has attachments to remove from storage.
+type EmailRef struct {
+	ID             uuid.UUID
+	InboxID        uuid.UUID
+	FromAddress    string
+	HasAttachments bool
+}
 
-	offset := (page - 1) * perPage
+// Refs returns the emails among ids that exist. Unknown ids are left out.
+func (r *EmailRepo) Refs(ctx context.Context, ids []uuid.UUID) ([]EmailRef, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, from_address, subject, COALESCE(LEFT(body_text, 120), ''), has_attachments, is_read, size_bytes, received_at
-		 FROM emails WHERE inbox_id = $1 AND search_vector @@ plainto_tsquery('english', $2)
-		 ORDER BY received_at DESC LIMIT $3 OFFSET $4`,
-		inboxID, query, perPage, offset)
+		`SELECT id, inbox_id, from_address, has_attachments FROM emails WHERE id = ANY($1::uuid[])`, ids)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	defer rows.Close()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (EmailRef, error) {
+		var e EmailRef
+		err := row.Scan(&e.ID, &e.InboxID, &e.FromAddress, &e.HasAttachments)
+		return e, err
+	})
+}
 
-	var emails []domain.EmailSummary
-	for rows.Next() {
-		var e domain.EmailSummary
-		if err := rows.Scan(&e.ID, &e.FromAddress, &e.Subject, &e.Snippet, &e.HasAttachments,
-			&e.IsRead, &e.SizeBytes, &e.ReceivedAt); err != nil {
-			return nil, 0, err
-		}
-		emails = append(emails, e)
+// SetReadMany sets is_read on the emails among ids that are in inboxID and
+// returns the ids it updated (already in that state counts as updated). The
+// rows are locked in id order first, so two bulk updates over overlapping
+// sets queue instead of deadlocking.
+func (r *EmailRepo) SetReadMany(ctx context.Context, inboxID uuid.UUID, ids []uuid.UUID, isRead bool) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx,
+		`UPDATE emails SET is_read = $3
+		  WHERE id IN (SELECT id FROM emails WHERE inbox_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE)
+		  RETURNING id`, inboxID, ids, isRead)
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+}
+
+// DeleteMany deletes the emails among ids that are in inboxID and returns
+// the ids it deleted. Rows are locked in id order first (see SetReadMany).
+// Their attachment rows go with them; the attachments trigger queues the
+// stored objects for the storage deletion job.
+func (r *EmailRepo) DeleteMany(ctx context.Context, inboxID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := r.db.Query(ctx,
+		`DELETE FROM emails
+		  WHERE id IN (SELECT id FROM emails WHERE inbox_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR UPDATE)
+		  RETURNING id`, inboxID, ids)
+	if err != nil {
+		return nil, err
 	}
-	return emails, total, nil
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
 func (r *EmailRepo) MarkRead(ctx context.Context, id uuid.UUID, isRead bool) error {

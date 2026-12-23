@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"net/mail"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,8 +28,11 @@ type Email struct {
 }
 
 type EmailSummary struct {
-	ID             uuid.UUID `json:"id"`
-	FromAddress    string    `json:"from_address"`
+	ID          uuid.UUID `json:"id"`
+	FromAddress string    `json:"from_address"`
+	// FromName is the display name of the From header ("Ada Lovelace" in
+	// "Ada Lovelace <ada@example.com>"), empty when the header has none.
+	FromName       string    `json:"from_name,omitempty"`
 	Subject        *string   `json:"subject,omitempty"`
 	Snippet        string    `json:"snippet"`
 	HasAttachments bool      `json:"has_attachments"`
@@ -36,6 +41,51 @@ type EmailSummary struct {
 	ReceivedAt     time.Time `json:"received_at"`
 }
 
-type SearchInput struct {
-	Query string `json:"query"`
+// Sort orders for an inbox's email list.
+const (
+	EmailSortNewest = "newest"
+	EmailSortOldest = "oldest"
+)
+
+// MaxEmailQueryRunes bounds the free-text email search term.
+const MaxEmailQueryRunes = 200
+
+// EmailFilter narrows and orders an inbox's email list. The zero value lists
+// every email, newest first.
+type EmailFilter struct {
+	// Query is matched as a literal, case-insensitive substring of the
+	// sender address, the From header (display name), the subject and the
+	// indexed part of the text body. LIKE metacharacters in it are literal.
+	Query string
+	// Read keeps only read (true) or unread (false) emails when set.
+	Read *bool
+	// HasAttachments keeps only emails with (true) or without (false)
+	// attachments when set.
+	HasAttachments *bool
+	// ReceivedFrom (inclusive) and ReceivedBefore (exclusive) bound the
+	// received time when set.
+	ReceivedFrom   *time.Time
+	ReceivedBefore *time.Time
+	// Sort is EmailSortNewest (default) or EmailSortOldest.
+	Sort string
+}
+
+// SenderDisplayName returns the display name of a From header value, or ""
+// when it has none. The header is the decoded value smtpd stores in
+// raw_headers ("Ada Lovelace <ada@example.com>", `"Lovelace, Ada"
+// <ada@example.com>`, or a bare address).
+func SenderDisplayName(header string) string {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return ""
+	}
+	if addr, err := mail.ParseAddress(header); err == nil {
+		return strings.TrimSpace(addr.Name)
+	}
+	// Not RFC 5322 (unquoted specials, a missing angle bracket): take what
+	// precedes the address, without quotes.
+	if i := strings.LastIndex(header, "<"); i > 0 {
+		return strings.Trim(strings.TrimSpace(header[:i]), `"' `)
+	}
+	return ""
 }
