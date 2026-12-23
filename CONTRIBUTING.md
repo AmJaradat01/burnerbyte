@@ -71,6 +71,46 @@ Go tests include [`rapid`](https://github.com/flyingmutant/rapid) property
 tests. When one fails it writes a reproduction file under `testdata/rapid/`;
 those are local debugging artifacts and are not committed.
 
+### End-to-end tests
+
+`e2e/` holds a Playwright suite that drives the real product in a browser: the
+Go API and smtpd, a production build of the web app, Postgres, Redis, MinIO, and
+[Mailpit](https://mailpit.axllent.org) catching the mail the platform sends.
+Nothing is mocked. Mail arrives over SMTP, webhooks are delivered to a receiver
+the test starts, and accessibility is checked with axe-core on every main page.
+
+```bash
+(cd e2e && pnpm install && pnpm exec playwright install chromium)   # once
+make e2e                      # or: cd e2e && pnpm e2e
+make e2e ARGS="tests/auth.spec.ts --project=desktop"
+```
+
+`make e2e` builds the stack from your checkout with Docker Compose
+(`docker-compose.yml` plus `e2e/docker-compose.e2e.yml`), runs the suite, saves
+the container logs to `e2e/.stack/logs/` and removes the stack and its volumes.
+Every run starts from an empty database: the first test completes the setup
+wizard. The HTML report is in `e2e/playwright-report/`
+(`cd e2e && pnpm report`).
+
+To iterate faster, `E2E_MODE=local` builds api and smtpd with `go build` and
+the web app with `next build` on your machine and keeps only the data services
+in containers. Bring the stack up once, then rerun tests against it:
+
+```bash
+E2E_MODE=local scripts/e2e.sh up
+E2E_MODE=local scripts/e2e.sh test tests/inbox-mail.spec.ts
+E2E_MODE=local scripts/e2e.sh down
+```
+
+`scripts/e2e.sh` lists the ports it uses and the variables that change them.
+Tests run in parallel. Each builds its own team, users, verified domain and
+inboxes, so none depends on another or on their order. Retries are off
+locally; CI allows one and records a trace for it. The domain verification step
+is done with a database update from the test fixtures (`e2e/fixtures/db.ts`),
+because the suite has no DNS to verify against. The product has no backdoor
+for it. Webhook deliveries go to a private address that the stack allows through
+`BB_SECURITY_WEBHOOK_ALLOWED_CIDRS`, over TLS with a CA the script creates.
+
 ### Product screenshots
 
 The images in `web/public/screenshots/` (used by the README, by file name)
