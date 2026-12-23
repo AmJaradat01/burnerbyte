@@ -61,6 +61,15 @@ addresses rather than let the wizard probe your internal network. The wizard
 shows such a host as "Not tested here"; the settings are still saved, and you
 can test them from **Settings → System** once you are signed in as the admin.
 
+The first `docker compose up` builds the images: the API, the SMTP server, the
+web app and MinIO, which is compiled from its pinned upstream source because
+MinIO no longer publishes free images (see
+[`deploy/minio/Dockerfile`](deploy/minio/Dockerfile)). Expect it to take about
+5 to 10 minutes on a 4-core machine, with 2 GB of free memory and about 3 GB
+of disk for the build, and network access to Docker Hub, the Go module proxy
+(`proxy.golang.org`, `sum.golang.org`), the npm registry and the Alpine
+package mirrors. Later `up`s reuse the built images.
+
 That works on a clean checkout with no `.env` at all (Docker Compose v2.24 or
 newer). On first boot a one-shot `init-secrets` container generates every secret
 the stack needs — the JWT signing key, the encryption key for stored
@@ -427,6 +436,10 @@ for Docker and Kubernetes secrets; a non-empty `<NAME>` wins over it. See
 [`config.example.yaml`](config.example.yaml) for the file form. Mailer, storage,
 SSO and platform settings can also be changed at runtime from the admin UI and
 take effect without a restart.
+
+The bundled MinIO is a convenience too: to keep attachments in AWS S3 or any
+other S3-compatible store, enter it under **Settings → System → Object
+Storage** (or in the setup wizard). The bundled MinIO keeps running, unused.
 
 The bundled Postgres and Redis containers are a convenience, not a requirement.
 To run against managed instances, set `EXTERNAL_DATABASE_URL` and

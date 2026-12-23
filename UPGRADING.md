@@ -6,6 +6,30 @@ operator has to do.
 
 ## 1.29
 
+### MinIO is built from source
+
+Nothing to do. MinIO no longer publishes free images, and
+`quay.io/minio/minio` now refuses anonymous pulls, so the stack builds the same
+release it used before, `RELEASE.2025-09-07T16-13-09Z`, from upstream source
+(`deploy/minio/Dockerfile`). The first `docker compose up -d --build` after
+upgrading compiles it, which adds a few minutes once; it needs
+`proxy.golang.org` and `sum.golang.org` (or a `GOPROXY` you set) during the
+build.
+
+The image is laid out like the official one (same binaries, entrypoint,
+command, `/data` volume, environment, and it runs as root as before), and it
+is the same release, so the existing `miniodata` volume is used as it is: no
+data moves and file ownership does not change. If `minio-init` ever reported
+"secret file secret_key is missing", that is fixed too: it now names the
+stack's root password file explicitly instead of picking up the image's
+default.
+
+To stop using the bundled MinIO, point storage at AWS S3 or another
+S3-compatible service under **Settings → System → Object Storage**. Objects
+already in MinIO stay there: copy them across first (for example with
+`mc mirror`) if old attachments must stay downloadable. The bundled service
+keeps running, unused.
+
 ### Email search index
 
 Nothing to do beyond the usual upgrade, but plan for a short pause in mail

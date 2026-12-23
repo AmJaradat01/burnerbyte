@@ -33,7 +33,7 @@ make dev-env
 # Infrastructure only — postgres, redis and minio, with their ports published
 # on 127.0.0.1. (`make docker-up` would run the whole stack including the API,
 # which you are about to run yourself.)
-make docker-infra
+make docker-infra    # the first run builds MinIO from source: a few minutes, once
 
 make migrate-up
 
@@ -282,8 +282,30 @@ issue references inline (`fixes #123`) rather than at the start of a line.
 Every pull request runs `.github/workflows/ci.yml` on GitHub Actions: `go build`,
 `go vet` and `go test -race` against real Postgres and Redis services, then
 `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`, and finally a
-`docker compose build` to prove a clean checkout still produces all three
-images. It needs no secrets, so it runs on forks too.
+`docker compose build` to prove a clean checkout still produces every image
+(api, smtpd, frontend and MinIO), followed by a boot of the stack as shipped
+with every service checked healthy. Each image, MinIO included, is scanned with
+Trivy, and the end-to-end suite runs against the compose stack. It needs no
+secrets, so it runs on forks too.
+
+### MinIO
+
+MinIO no longer publishes free images, so `deploy/minio/Dockerfile` builds the
+server and `mc` from upstream source at pinned commits; Go verifies every
+module against the checksum database. Dependabot keeps its base images current,
+but not the MinIO release itself. To move to a newer release, change
+`MINIO_RELEASE`/`MINIO_COMMIT` (and `MC_RELEASE`/`MC_COMMIT`) together, using
+the commit the release tag points at:
+
+```bash
+git ls-remote https://github.com/minio/minio 'refs/tags/RELEASE.<date>^{}'
+git ls-remote https://github.com/minio/mc 'refs/tags/RELEASE.<date>^{}'
+```
+
+then update the image tag (`burnerbyte-minio:<release>`) in
+`docker-compose.yml` and `scripts/e2e.sh`. Read MinIO's release notes for
+on-disk format changes, and check that a data volume written by the previous
+release still opens, with its objects downloadable through the app.
 
 Run `make test`, `make web-test` and `make lint` locally and CI should be a
 formality.
