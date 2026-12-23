@@ -25,6 +25,15 @@ type RedisInboxStore interface {
 	Delete(ctx context.Context, fullAddress string) error
 }
 
+// inboxKeyWriteTimeout bounds the routing-key write CreateInbox makes while
+// it holds the domain's inbox-creation lock; inboxKeyRollbackTimeout bounds
+// taking the key back after a create that did not commit. A healthy Redis
+// answers in well under a millisecond.
+var (
+	inboxKeyWriteTimeout    = 250 * time.Millisecond
+	inboxKeyRollbackTimeout = 2 * time.Second
+)
+
 // inboxCreateBeforeCommit, when set (tests only), runs inside CreateInbox's
 // transaction after the inbox row and its routing key are written and before
 // the commit, so tests can interleave a concurrent deletion there.
@@ -313,12 +322,25 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 			return err
 		}
 
-		// Store in Redis for SMTP lookups. A failure is logged, not fatal:
-		// smtpd falls back to the database when the key is missing.
-		if err := s.redisInboxRepo.Set(ctx, fullAddress, inbox.ID.String(), ttl); err != nil {
-			slog.Error("redis: failed to cache new inbox", "address", fullAddress, "error", err)
-		} else {
-			keyWritten = true
+		// Store in Redis for SMTP lookups. This runs under the domain-wide
+		// creation lock, which every other create on the domain (and smtpd
+		// delivering to a not-yet-visible address there) waits for, so the
+		// call gets a short budget of its own: a slow or unreachable Redis
+		// must not hold the lock for the client's dial, read and write
+		// timeouts times its retries. A failure is logged, not fatal: smtpd
+		// falls back to the database when the key is missing. A write that
+		// timed out may still have reached Redis, so it is taken back like
+		// a successful one if the transaction does not commit.
+		keyWritten = true
+		setCtx, cancel := context.WithTimeout(ctx, inboxKeyWriteTimeout)
+		setErr := s.redisInboxRepo.Set(setCtx, fullAddress, inbox.ID.String(), ttl)
+		cancel()
+		if setErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr // the request itself ended
+			}
+			slog.Error("redis: failed to cache new inbox; smtpd will look it up in the database",
+				"address", fullAddress, "error", setErr, "timeout", inboxKeyWriteTimeout)
 		}
 		if inboxCreateBeforeCommit != nil {
 			inboxCreateBeforeCommit(ctx, inbox)
@@ -328,8 +350,12 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 	if err != nil {
 		if keyWritten {
 			// The inbox was not created: take its key back. Use a context
-			// that outlives a cancelled request.
-			if derr := s.redisInboxRepo.Delete(context.WithoutCancel(ctx), fullAddress); derr != nil {
+			// that outlives a cancelled request, but bounded: the locks are
+			// released by now, so this only delays the caller's answer.
+			delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxKeyRollbackTimeout)
+			derr := s.redisInboxRepo.Delete(delCtx, fullAddress)
+			cancel()
+			if derr != nil {
 				slog.Error("redis: failed to remove the key of an inbox that was not created", "address", fullAddress, "error", derr)
 			}
 		}
