@@ -19,7 +19,7 @@ interface SSOStatus {
   enforce_sso?: boolean;
 }
 
-/* The one deliberately dark, art-directed section. Light is forced app-wide,
+/* The one deliberately dark, art-directed section. The app is light-only,
    so these tokens are set explicitly rather than via a theme class. */
 const dark = {
   bg: "bg-[oklch(0.16_0.018_265)]",

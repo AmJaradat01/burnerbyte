@@ -12,7 +12,7 @@ import { LiveInboxDemo } from "@/components/landing/live-inbox-demo";
  * form unchanged. The panel is desktop-only; on small screens a compact logo
  * + tagline takes its place.
  *
- * Light is forced app-wide, so the panel's dark tokens are set explicitly.
+ * The app is light-only, so the panel's dark tokens are set explicitly.
  */
 const panel = {
   bg: "bg-[oklch(0.16_0.018_265)]",
