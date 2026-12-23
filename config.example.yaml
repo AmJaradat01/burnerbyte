@@ -291,6 +291,11 @@ workers:
   retention_interval: 6h           # how often the retention purge runs
   audit_log_retention: 8760h       # delete audit logs older than this (0 = keep forever)
   webhook_delivery_retention: 720h # delete webhook delivery logs older than this (0 = keep forever)
+  # Analytics range view: delete the 15-minute activity rollups older than
+  # this, and keep custom ranges inside it (0 = keep forever). The default is
+  # two years, so a 12-month range can still be compared with the 12 months
+  # before it. Values under 366 days are raised to 366 days.
+  analytics_activity_retention: 17544h
   unverified_domain_ttl: 168h      # release never-verified, unused domain claims after this (0 = never)
   # Consecutive negative DNS answers (record missing / NXDOMAIN) required
   # before the background recheck downgrades a verified record. Timeouts and

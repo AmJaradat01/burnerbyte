@@ -82,7 +82,7 @@ demo data. Two scripts do it:
   role, three domains, inboxes with received mail (plain text, HTML, a PDF
   attachment) sent through smtpd, two webhooks (one healthy with a secret
   rotation in progress, one in a failure streak), API keys, sign-ins from
-  several devices and 30 days of analytics history. What a local stack cannot
+  several devices and 13 months of analytics history. What a local stack cannot
   produce on its own (DNS verification of the demo domains, past analytics
   and webhook deliveries) it writes to the database with `psql`.
 - `web/scripts/capture-screenshots.mjs` signs in as the seeded owner and

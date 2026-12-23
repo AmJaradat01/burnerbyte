@@ -66,6 +66,15 @@ function readRecents(): string[] {
   }
 }
 
+/** Window event that opens the palette from a button elsewhere in the app
+ *  (the not-found page, for one). */
+export const OPEN_COMMAND_PALETTE_EVENT = "bb:open-command-palette";
+
+/** Opens the command palette of the app shell. */
+export function openCommandPalette(): void {
+  window.dispatchEvent(new Event(OPEN_COMMAND_PALETTE_EVENT));
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -83,8 +92,13 @@ export function CommandPalette() {
         setOpen((v) => !v);
       }
     };
+    const openPalette = () => setOpen(true);
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, openPalette);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, openPalette);
+    };
   }, []);
 
   const allItems = buildPaletteItems(manageHrefs);

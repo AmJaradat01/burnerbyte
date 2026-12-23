@@ -217,8 +217,9 @@ skips the installer entirely.
 
 - Webhooks with HMAC-SHA256 signatures, automatic retry, delivery logs and stats
 - Audit logging with filtering and CSV export, plus a platform-wide audit view
-- Analytics dashboard with time-series charts, backed by rollup tables and a
-  cached aggregation worker
+- Analytics over any range from 24 hours to 12 months, or a custom range,
+  compared with the previous period and exportable as CSV, backed by
+  15-minute rollup tables and a cached aggregation worker
 - Prometheus metrics at `/metrics`, restricted to loopback and private addresses
 - Rate limiting, account lockout, and a configurable password policy
 - AES-256-GCM encryption at rest for SSO, SMTP and storage credentials and
@@ -235,6 +236,8 @@ skips the installer entirely.
 - Persistent notifications delivered in real time
 - Per-user timezone and date/time format preferences
 - Contextual empty states on every org- and team-scoped page
+- Loading skeletons shaped like each page, a real 404 page, and not-found
+  states for deleted or unknown inboxes, emails and domains
 - Light-only by design — no theme provider and no dark styles
 - OKLCH semantic color tokens, WCAG AA contrast, reduced-motion support
 - Pull-to-refresh on mobile
@@ -244,7 +247,7 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 168 operations across 128 paths, in these groups:
+which are served at the root. 176 operations across 136 paths, in these groups:
 
 | Group | Base path |
 |---|---|
@@ -263,7 +266,7 @@ which are served at the root. 168 operations across 128 paths, in these groups:
 | Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
 | Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
-| Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights}` |
+| Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, `.../range`, `.../range/export`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights,/range,/range/export}` |
 | Audit | `/orgs/{orgId}/audit`, `/orgs/{orgId}/audit/export` |
 | Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
@@ -346,7 +349,7 @@ lifetime number of failed deliveries and is never reset.
 | `/domains`, `/domains/[domainId]` | Domains and DNS verification |
 | `/teams` | Teams and domain assignments |
 | `/webhooks`, `/api-keys` | Integrations |
-| `/audit`, `/analytics` | Audit log and analytics |
+| `/audit`, `/analytics` | Audit log and analytics (`?range=7d`, or `?range=custom&from=…&to=…`) |
 | `/settings` | Organization settings, members, roles, SSO, system config |
 | `/profile`, `/profile/sessions`, `/profile/delete` | Account management |
 | `/admin` | Platform administration |
@@ -377,7 +380,7 @@ lifetime number of failed deliveries and is never reset.
 
 ## Database
 
-61 migrations produce 37 tables, 91 indexes and 10 triggers. Migrations are
+63 migrations produce 39 tables, 91 indexes and 10 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -392,7 +395,7 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
 `daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
-`storage_deletion_queue`
+`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`
 
 </details>
 

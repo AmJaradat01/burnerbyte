@@ -13,9 +13,9 @@ import { useBulkSelection } from "@/hooks/use-bulk-selection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ErrorState } from "@/components/error-state";
+import { InboxListPageSkeleton, InboxListRowsSkeleton, RouteLoading } from "@/components/skeletons/page-skeletons";
 import { EmptyState } from "@/components/empty-state";
 import { Pagination } from "@/components/pagination";
 import { BulkActionBar } from "@/components/bulk/bulk-action-bar";
@@ -63,7 +63,7 @@ function StatusBadge({ inbox, now }: { inbox: Inbox; now: number }) {
 
 export default function InboxesPage() {
   return (
-    <Suspense fallback={<InboxTableSkeleton />}>
+    <Suspense fallback={<InboxListPageSkeleton />}>
       <InboxesView />
     </Suspense>
   );
@@ -271,7 +271,7 @@ function InboxesView() {
       {isError ? (
         <ErrorState message="Failed to load inboxes" onRetry={() => refetch()} />
       ) : isLoading ? (
-        <InboxTableSkeleton />
+        <RouteLoading label="Loading inboxes"><InboxListRowsSkeleton /></RouteLoading>
       ) : inboxes.length === 0 ? (
         filtered ? (
           <EmptyState
@@ -424,21 +424,6 @@ function InboxesView() {
         onConfirm={() => { setConfirm(null); void runInboxBulk("extend"); }}
       />
       {bulk.reportDialog}
-    </div>
-  );
-}
-
-function InboxTableSkeleton() {
-  return (
-    <div className="space-y-2 rounded-xl border p-4" aria-label="Loading inboxes">
-      {Array.from({ length: 6 }).map((_, i) => (
-        <div key={i} className="flex items-center gap-3">
-          <Skeleton className="h-4 w-4 rounded" />
-          <Skeleton className="h-4 flex-1" />
-          <Skeleton className="h-4 w-16" />
-          <Skeleton className="h-4 w-20" />
-        </div>
-      ))}
     </div>
   );
 }

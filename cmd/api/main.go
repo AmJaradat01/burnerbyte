@@ -357,7 +357,7 @@ func main() {
 	webhookHandler := handler.NewWebhookHandler(webhookSvc)
 	apikeyHandler := handler.NewAPIKeyHandler(apikeySvc)
 	auditHandler := handler.NewAuditHandler(auditSvc)
-	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
+	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays, func() time.Duration { return cfg.Workers.AnalyticsActivityRetention })
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
 	// Every open socket re-checks its session or API key and its stream's
@@ -573,9 +573,13 @@ func main() {
 			r.Get("/orgs/{orgId}/analytics/emails-per-day", analyticsHandler.OrgEmailsPerDay)
 			r.Get("/orgs/{orgId}/analytics/insights", analyticsHandler.OrgInsights)
 			r.Get("/orgs/{orgId}/analytics/domain-series", analyticsHandler.OrgDomainTimeSeries)
+			r.Get("/orgs/{orgId}/analytics/range", analyticsHandler.OrgRange)
+			r.Get("/orgs/{orgId}/analytics/range/export", analyticsHandler.OrgRangeExport)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics", analyticsHandler.TeamAnalytics)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/emails-per-day", analyticsHandler.TeamEmailsPerDay)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/insights", analyticsHandler.TeamInsights)
+			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range", analyticsHandler.TeamRange)
+			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range/export", analyticsHandler.TeamRangeExport)
 
 			// Audit
 			r.Get("/orgs/{orgId}/audit", auditHandler.List)
@@ -1016,8 +1020,9 @@ func main() {
 				AuditLogs:         cfg.Workers.AuditLogRetention,
 				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
 				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
+				ActivityBuckets:   service.EffectiveActivityRetention(cfg.Workers.AnalyticsActivityRetention),
 			}
-		}))
+		}, worker.WithActivityPurge(counterRepo)))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })

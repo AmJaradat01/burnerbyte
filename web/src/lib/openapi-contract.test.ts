@@ -4,6 +4,7 @@ import { buildSSOProviderPayload } from "./sso-provider-payload";
 import { diffOrgIdentity, diffOrgSettings } from "./org-settings";
 import { teamSettingsPatch } from "./team-settings";
 import { buildAdminUserPatch, formFromUser } from "./user-edit";
+import type { ActivityRange } from "./analytics-range";
 import { createWebhookBody, rotateSecretBody, updateWebhookBody, ROTATION_OVERLAP_HOURS } from "./webhook-health";
 
 // The request bodies the web app builds must be valid against the schemas in
@@ -106,5 +107,41 @@ describe("webhooks", () => {
     valid("CreateWebhookInput", createWebhookBody("https://hooks.example.com/x", ["email.received"]));
     valid("UpdateWebhookInput", updateWebhookBody({ url: "https://a.example.com", events: ["email.received"] }, "https://b.example.com", ["inbox.created"]));
     for (const hours of ROTATION_OVERLAP_HOURS) valid("RotateWebhookSecretInput", rotateSecretBody(hours));
+  });
+});
+
+describe("analytics range", () => {
+  // The web reads the range response with the ActivityRange type; a response
+  // of that shape must match the documented schema, required fields and
+  // nullable ones included.
+  const response: ActivityRange = {
+    scope: "team",
+    range: {
+      preset: "custom", from: "2026-02-28T23:00:00Z", to: "2026-03-31T22:00:00Z", current_until: "2026-03-31T22:00:00Z",
+      timezone: "Europe/Berlin", granularity: "day", days: 31,
+    },
+    previous: { from: "2026-01-28T23:00:00Z", to: "2026-02-28T23:00:00Z", compared_until: "2026-02-28T23:00:00Z", partial: true },
+    limits: { earliest: null, max_days: 366 },
+    metrics: [
+      { key: "emails_received", current: 3, previous: 0, delta: 3, delta_pct: null, change: "new", higher_is_better: true },
+      { key: "avg_email_bytes", current: 10, previous: 10, delta: 0, delta_pct: 0, change: "flat", higher_is_better: null },
+    ],
+    series: [{ start: "2026-02-28T23:00:00Z", emails_received: 3, inboxes_created: 1, storage_bytes: 30 }],
+    previous_series: [],
+    peak_hours: [{ hour: 0, count: 3 }],
+  };
+
+  it("matches the documented response", () => {
+    valid("ActivityRange", response);
+    valid("ActivityRange", { ...response, limits: { earliest: "2025-01-01T00:00:00Z", max_days: 366 } });
+  });
+
+  it("documents every field the web reads", () => {
+    const props = (name: string) => Object.keys(doc.components.schemas[name].properties ?? {}).sort();
+    expect(props("ActivityRange")).toEqual(Object.keys(response).sort());
+    expect(props("ActivityWindow")).toEqual(Object.keys(response.range).sort());
+    expect(props("ActivityComparison")).toEqual(Object.keys(response.previous).sort());
+    expect(props("ActivityMetric")).toEqual(Object.keys(response.metrics[0]).sort());
+    expect(props("ActivitySeriesItem")).toEqual(Object.keys(response.series[0]).sort());
   });
 });

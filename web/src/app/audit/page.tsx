@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Skeleton } from "@/components/ui/skeleton";
+import { AuditEntriesSkeleton, AuditPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
@@ -219,7 +219,7 @@ export default function AuditPage() {
   if (!currentOrg && !user?.is_system_admin) return <NoOrgState />;
 
   // Until the role is loaded an empty permission list means "unknown".
-  if (!isSystemAdmin && !roleLoaded) return null;
+  if (!isSystemAdmin && !roleLoaded) return <AuditPageSkeleton />;
   if (!canViewOrgAudit) return <NoAccessState what="the audit log" />;
 
   const uniqueActors = new Set(data?.data?.map((e) => e.actor_email)).size;
@@ -382,7 +382,7 @@ export default function AuditPage() {
 
       {/* Entries */}
       {isError ? <ErrorState message="Failed to load audit log" onRetry={() => refetch()} /> :
-      isLoading ? <AuditSkeleton /> : (
+      isLoading ? <AuditEntriesSkeleton /> : (
       <>
         {(!data?.data || data.data.length === 0) ? (
           <EmptyState icon={Shield} title="No audit entries" description={hasFilters ? "Try adjusting your filters." : "Actions will appear here as they happen."} />
@@ -617,36 +617,3 @@ function BeforeAfterDiff({ before, after }: { before: Record<string, unknown>; a
   );
 }
 
-/* ─── Skeleton ─── */
-
-function AuditSkeleton() {
-  return (
-    <div className="relative">
-      {Array.from({ length: 8 }).map((_, i) => (
-        <div key={i} className="relative flex gap-4">
-          <div className="flex flex-col items-center w-8 shrink-0">
-            {i > 0 && <div className="w-px flex-1 bg-border" />}
-            {i === 0 && <div className="flex-1" />}
-            <div className="w-3 h-3 rounded-full bg-muted shrink-0 ring-4 ring-background" />
-            {i < 7 && <div className="w-px flex-1 bg-border" />}
-            {i === 7 && <div className="flex-1" />}
-          </div>
-          <div className="flex-1 mb-2">
-            <Card className="gap-0 py-0">
-              <CardContent className="py-3 px-4">
-                <div className="flex items-center gap-3">
-                  <Skeleton className="h-9 w-9 rounded-lg" />
-                  <Skeleton className="h-5 w-20 rounded-full" />
-                  <Skeleton className="h-4 w-32" />
-                  <div className="flex-1" />
-                  <Skeleton className="h-6 w-6 rounded-full" />
-                  <Skeleton className="h-4 w-24" />
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}

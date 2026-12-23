@@ -25,6 +25,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
+import { NotFoundState } from "@/components/not-found-state";
+import { isMissingResource, retryUnlessMissing } from "@/lib/missing-resource";
 import { EmptyState } from "@/components/empty-state";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowLeft, ArrowRightLeft, Check, CheckCircle2, Circle, Clock, Copy, FileText, Globe, History, Inbox, Loader2, RefreshCw, XCircle } from "lucide-react";
@@ -129,10 +131,11 @@ export default function DomainDetailPage() {
   const canManage = can("org.domains.manage");
   const qc = useQueryClient();
 
-  const { data: domain, isLoading, isError, refetch } = useQuery({
+  const { data: domain, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["domain", org?.id, domainId],
     queryFn: () => api.get<Domain>(`/orgs/${org!.id}/domains/${domainId}`),
     enabled: !!org && canView,
+    retry: retryUnlessMissing,
   });
 
   const needsPoll = canView && domain && (!domain.mx_verified || !domain.txt_verified);
@@ -155,6 +158,17 @@ export default function DomainDetailPage() {
 
   if (!org) return <NoOrgState />;
   if (loaded && !canView) return <div className="flex items-center justify-center min-h-[50vh]"><p className="text-muted-foreground">You don&apos;t have permission to access this page.</p></div>;
+  if (isMissingResource(error)) {
+    return (
+      <NotFoundState
+        icon={Globe}
+        headingLevel={1}
+        title="Domain not found"
+        description={`This domain is not part of ${org.name}. It may have been removed, or the link may belong to another organization.`}
+        primary={{ href: "/domains", label: "Go to domains" }}
+      />
+    );
+  }
   if (isError) return <ErrorState message="Failed to load domain" onRetry={() => refetch()} />;
 
   const assignments = domain?.assignments ?? [];

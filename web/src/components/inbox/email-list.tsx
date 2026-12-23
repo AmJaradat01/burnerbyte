@@ -421,7 +421,7 @@ function EmptyList({ filtered, onClearFilters }: { filtered: boolean; onClearFil
 
 /* ── Skeleton ── */
 
-function EmailListSkeleton() {
+export function EmailListSkeleton() {
   return (
     <div aria-label="Loading emails">
       {Array.from({ length: 6 }).map((_, i) => (

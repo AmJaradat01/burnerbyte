@@ -18,6 +18,8 @@ type RetentionSettings struct {
 	AuditLogs         time.Duration
 	WebhookDeliveries time.Duration
 	UnverifiedDomains time.Duration
+	// ActivityBuckets is the retention of the analytics activity rollups.
+	ActivityBuckets time.Duration
 }
 
 type auditPurger interface {
@@ -26,6 +28,10 @@ type auditPurger interface {
 
 type deliveryLogPurger interface {
 	PurgeDeliveryLogsOlderThan(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+type activityPurger interface {
+	PurgeActivityOlderThan(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 type staleDomainReleaser interface {
@@ -38,11 +44,28 @@ type releaseRecorder interface {
 	RecordWithName(ctx context.Context, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any)
 }
 
+// RetentionOption adds an optional purge to RetentionJob.
+type RetentionOption func(*retentionOptions)
+
+type retentionOptions struct {
+	activity activityPurger
+}
+
+// WithActivityPurge purges analytics activity buckets older than
+// RetentionSettings.ActivityBuckets.
+func WithActivityPurge(p activityPurger) RetentionOption {
+	return func(o *retentionOptions) { o.activity = p }
+}
+
 // RetentionJob purges audit logs and webhook delivery logs past their
 // retention windows and releases domain names that were added but never
 // verified or used within the squatting window. Each step runs even if an
 // earlier one fails; the errors are joined.
-func RetentionJob(audit auditPurger, deliveries deliveryLogPurger, domains staleDomainReleaser, rec releaseRecorder, settings func() RetentionSettings) func(ctx context.Context) error {
+func RetentionJob(audit auditPurger, deliveries deliveryLogPurger, domains staleDomainReleaser, rec releaseRecorder, settings func() RetentionSettings, opts ...RetentionOption) func(ctx context.Context) error {
+	var o retentionOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	return func(ctx context.Context) error {
 		cfg := settings()
 		now := time.Now()
@@ -63,6 +86,15 @@ func RetentionJob(audit auditPurger, deliveries deliveryLogPurger, domains stale
 				errs = append(errs, fmt.Errorf("webhook delivery logs: %w", err))
 			} else if n > 0 {
 				slog.Info("retention: purged webhook delivery logs", "count", n, "older_than", cfg.WebhookDeliveries.String())
+			}
+		}
+
+		if cfg.ActivityBuckets > 0 && o.activity != nil {
+			n, err := o.activity.PurgeActivityOlderThan(ctx, now.Add(-cfg.ActivityBuckets))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("analytics activity buckets: %w", err))
+			} else if n > 0 {
+				slog.Info("retention: purged analytics activity buckets", "count", n, "older_than", cfg.ActivityBuckets.String())
 			}
 		}
 

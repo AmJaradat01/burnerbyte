@@ -5,10 +5,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
+import { NotFoundState } from "@/components/not-found-state";
+import { EmailPageSkeleton } from "@/components/skeletons/page-skeletons";
+import { isForbiddenResource, isMissingResource, retryUnlessMissing } from "@/lib/missing-resource";
 import { EmailPreview } from "@/components/inbox/email-preview";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, MailX, ShieldOff } from "lucide-react";
 import type { Email } from "@/types";
 import { errorMessage } from "@/lib/errors";
 
@@ -17,9 +19,10 @@ export default function EmailDetailPage() {
   const router = useRouter();
   const qc = useQueryClient();
 
-  const { data: email, isLoading, isError, refetch } = useQuery({
+  const { data: email, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["email", emailId],
     queryFn: () => api.get<Email & { spam_score?: number; raw_headers?: string }>(`/emails/${emailId}`),
+    retry: retryUnlessMissing,
   });
 
   const toggleRead = useMutation({
@@ -36,26 +39,29 @@ export default function EmailDetailPage() {
     },
   });
 
-  if (isLoading) {
+  if (isLoading) return <EmailPageSkeleton />;
+
+  if (isMissingResource(error)) {
     return (
-      <div className="flex flex-col h-[calc(100vh-4rem)]">
-        <div className="hidden md:block shrink-0 border-b bg-background px-4 py-2.5">
-          <Skeleton className="h-8 w-32" />
-        </div>
-        <div className="shrink-0 border-b bg-background px-5 py-4 space-y-3">
-          <Skeleton className="h-6 w-2/3" />
-          <div className="flex items-center gap-3">
-            <Skeleton className="h-10 w-10 rounded-full shrink-0" />
-            <div className="space-y-1.5">
-              <Skeleton className="h-4 w-40" />
-              <Skeleton className="h-3 w-56" />
-            </div>
-          </div>
-        </div>
-        <div className="flex-1 p-5">
-          <Skeleton className="h-full w-full rounded-lg" />
-        </div>
-      </div>
+      <NotFoundState
+        icon={MailX}
+        headingLevel={1}
+        title="Email not found"
+        description="This email does not exist. It may have been deleted, or its inbox may have expired."
+        primary={{ href: "/", label: "Go to your inboxes" }}
+      />
+    );
+  }
+
+  if (isForbiddenResource(error)) {
+    return (
+      <NotFoundState
+        icon={ShieldOff}
+        headingLevel={1}
+        title="No access to this email"
+        description="This email is in an inbox you cannot open. Ask a team lead if you need it."
+        primary={{ href: "/", label: "Go to your inboxes" }}
+      />
     );
   }
 
