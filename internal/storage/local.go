@@ -176,6 +176,33 @@ func (l *LocalFS) GetObject(_ context.Context, bucket, key string, _ minio.GetOb
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+// OpenObject opens a stored file for streaming and returns its size. The
+// key comes from the database, never from a request, but is still kept
+// inside the storage root.
+func (l *LocalFS) OpenObject(bucket, key string) (io.ReadCloser, int64, error) {
+	base, err := filepath.Abs(l.basePath)
+	if err != nil {
+		return nil, 0, err
+	}
+	resolved, err := filepath.Abs(filepath.Join(base, bucket, filepath.Clean("/"+key)))
+	if err != nil {
+		return nil, 0, err
+	}
+	if !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
+		return nil, 0, fmt.Errorf("invalid key")
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	return f, info.Size(), nil
+}
+
 // ServeFile reads the file bytes for a given key, refusing any key that
 // escapes the storage root. It previously joined the key onto basePath with
 // no containment check, so "../../etc/passwd" read whatever it liked. It had

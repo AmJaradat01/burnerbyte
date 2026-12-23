@@ -16,19 +16,19 @@ colors:
   muted-foreground: "oklch(0.46 0.018 265)"
   accent: "oklch(0.945 0.012 265)"
   accent-foreground: "oklch(0.30 0.02 265)"
-  destructive: "oklch(0.577 0.245 27)"
+  destructive: "oklch(0.53 0.22 27)"
   destructive-foreground: "oklch(0.985 0 0)"
-  success: "oklch(0.60 0.17 155)"
+  success: "oklch(0.48 0.13 155)"
   success-foreground: "oklch(0.985 0 0)"
-  warning: "oklch(0.75 0.16 70)"
+  warning: "oklch(0.50 0.11 65)"
   warning-foreground: "oklch(0.25 0.04 70)"
-  info: "oklch(0.60 0.15 245)"
+  info: "oklch(0.50 0.12 245)"
   info-foreground: "oklch(0.985 0 0)"
   border: "oklch(0.90 0.006 265)"
   ring: "oklch(0.52 0.215 264)"
   sidebar: "oklch(0.972 0.006 265)"
   sidebar-foreground: "oklch(0.16 0.028 265)"
-  sidebar-primary: "oklch(0.65 0.19 45)"
+  sidebar-primary: "oklch(0.52 0.15 45)"
   sidebar-primary-foreground: "oklch(0.985 0 0)"
   sidebar-accent: "oklch(0.945 0.01 265)"
   sidebar-accent-foreground: "oklch(0.30 0.02 265)"
@@ -186,7 +186,7 @@ A cool-tinted neutral palette built on a single indigo accent, with a warm amber
 - **Indigo Accent** (`oklch(0.52 0.215 264)`). Primary actions, focus rings, active selection indicators, links. The single dominant accent, deep and confident. Used on ≤10% of any given screen; its rarity is the point.
 
 ### Secondary
-- **Sidebar Amber** (`oklch(0.65 0.19 45)`). Sidebar active background tint, chart-1 series only. Reserved. Never competes with indigo on the same surface; never used for buttons, badges, links, or general accent.
+- **Sidebar Amber** (`oklch(0.52 0.15 45)` in the sidebar, where it is the active item's text on its own tint and must reach 4.5:1; the brighter `oklch(0.65 0.19 45)` as the chart-1 series). Sidebar active state and chart-1 only. Reserved. Never competes with indigo on the same surface; never used for buttons, badges, links, or general accent.
 
 ### Neutral
 - **Ink** (`oklch(0.16 0.028 265)`). Primary text. Indigo-tinted near-black, never pure black.
@@ -198,10 +198,10 @@ A cool-tinted neutral palette built on a single indigo accent, with a warm amber
 - **Wire** (`oklch(0.90 0.006 265)`). Borders, dividers, input strokes. Deliberately soft: cards lean on elevation, not heavy lines.
 
 ### Semantic
-- **Destructive** (`oklch(0.577 0.245 27)`). Errors, delete actions, critical alerts.
-- **Success** (`oklch(0.60 0.17 155)`). Confirmed states. Always paired with an icon.
-- **Warning** (`oklch(0.75 0.16 70)`). Cautionary states. Always paired with an icon.
-- **Info** (`oklch(0.60 0.15 245)`). Neutral notices. Always paired with an icon.
+- **Destructive** (`oklch(0.53 0.22 27)`). Errors, delete actions, critical alerts. Dark enough for 4.5:1 as text on its own 10% tint.
+- **Success** (`oklch(0.48 0.13 155)`). Confirmed states. Always paired with an icon. Dark enough for 4.5:1 as text on its own 15% tint (the success badge).
+- **Warning** (`oklch(0.50 0.11 65)`). Cautionary states. Always paired with an icon. A deep amber, so it reads at 4.5:1 as text on its own 15% tint.
+- **Info** (`oklch(0.50 0.12 245)`). Neutral notices. Always paired with an icon. Reads at 4.5:1 as text on its own 15% tint.
 
 ### Chart Series
 Five series, deliberately not in a single hue family. Used in `recharts` visualizations only.

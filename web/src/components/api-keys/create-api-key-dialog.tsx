@@ -78,8 +78,9 @@ export function CreateApiKeyDialog({
           <div className="space-y-5">
             {/* Name */}
             <div className="space-y-2">
-              <Label>Name</Label>
+              <Label htmlFor="api-key-name">Name</Label>
               <Input
+                id="api-key-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. CI Pipeline"
@@ -108,9 +109,9 @@ export function CreateApiKeyDialog({
 
             {/* Expiration */}
             <div className="space-y-2">
-              <Label>Expiration</Label>
+              <Label htmlFor="api-key-expiration">Expiration</Label>
               <Select value={expiresIn} onValueChange={setExpiresIn}>
-                <SelectTrigger>
+                <SelectTrigger id="api-key-expiration">
                   <SelectValue placeholder="No expiration" />
                 </SelectTrigger>
                 <SelectContent>
@@ -125,8 +126,9 @@ export function CreateApiKeyDialog({
 
             {/* IP Allowlist */}
             <div className="space-y-2">
-              <Label>IP Allowlist (optional)</Label>
+              <Label htmlFor="api-key-allowed-ips">IP Allowlist (optional)</Label>
               <Textarea
+                id="api-key-allowed-ips"
                 value={allowedIps}
                 onChange={(e) => setAllowedIps(e.target.value)}
                 placeholder="Comma-separated IPs or CIDRs, e.g. 10.0.0.1, 192.168.0.0/24"

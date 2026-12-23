@@ -332,6 +332,17 @@ after `defaults.webhook_disable_after` consecutive failed deliveries (default
 is; a success or re-activating it resets the streak. `failure_count` is the
 lifetime number of failed deliveries and is never reset.
 
+**Where a webhook may point.** URLs must use `https`, and both the API (when
+the webhook is saved) and the delivery dialer refuse a host that resolves
+into internal address space: private, carrier-grade NAT, unique-local,
+loopback, link-local and so on. The dialer connects to the address it
+checked, so a DNS answer that changes later cannot redirect a delivery. A
+receiver on your own private network can be allowed with
+`security.webhook_allowed_cidrs` (`BB_SECURITY_WEBHOOK_ALLOWED_CIDRS`, e.g.
+`10.20.0.0/16`); set it on both the API and smtpd. Loopback, link-local
+(including the cloud metadata service), multicast and broadcast can never be
+listed.
+
 ## Frontend routes
 
 | Route | Description |

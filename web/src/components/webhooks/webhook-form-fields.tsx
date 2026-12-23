@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -54,19 +54,23 @@ export function EventCard({ info, selected, onToggle }: { info: typeof EVENT_INF
 /** The endpoint URL, with the https requirement shown as you type. */
 export function UrlInput({ url, onChange }: { url: string; onChange: (v: string) => void }) {
   const showError = url.length > 0 && !isValidWebhookUrl(url);
+  const id = useId();
 
   return (
     <div className="space-y-2">
-      <Label>Endpoint URL</Label>
+      <Label htmlFor={id}>Endpoint URL</Label>
       <Input
+        id={id}
         value={url}
         onChange={(e) => onChange(e.target.value)}
         placeholder="https://your-server.com/webhooks/burnerbyte"
         type="url"
         className={showError ? "border-destructive focus-visible:ring-destructive" : ""}
+        aria-invalid={showError}
+        aria-describedby={showError ? `${id}-error` : undefined}
       />
       {showError && (
-        <p className="text-xs text-destructive flex items-center gap-1">
+        <p id={`${id}-error`} className="text-xs text-destructive flex items-center gap-1">
           <AlertCircle className="h-3 w-3" />
           URL must use https:// (required for signature verification)
         </p>

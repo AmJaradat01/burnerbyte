@@ -3,9 +3,13 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -225,4 +229,66 @@ func (h *EmailHandler) DownloadAttachment(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"url": url})
+}
+
+// AttachmentContent streams an attachment through the API, with the same
+// authorization as DownloadAttachment. The browser app downloads through it:
+// a presigned URL names the storage endpoint the API uses, which a browser
+// often cannot reach (MinIO on a private network, as in the bundled compose
+// stack). The content is always sent as an octet-stream attachment, so a
+// stored HTML or SVG file is never rendered on the API's origin.
+func (h *EmailHandler) AttachmentContent(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	if uc.IsAPIKey() && !auth.HasScope(r.Context(), "team.emails.view") {
+		writeError(w, http.StatusForbidden, "insufficient scope")
+		return
+	}
+	if h.attachmentSvc == nil {
+		writeError(w, http.StatusNotImplemented, "attachments not configured")
+		return
+	}
+	emailID, err := uuid.Parse(chi.URLParam(r, "emailId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid email ID")
+		return
+	}
+	attachmentID, err := uuid.Parse(chi.URLParam(r, "attachmentId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid attachment ID")
+		return
+	}
+	a, body, size, err := h.attachmentSvc.OpenAttachment(r.Context(), emailID, attachmentID, uc.UserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer body.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", attachmentDisposition(a.Filename))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, body); err != nil {
+		slog.Warn("streaming attachment failed", "attachment_id", attachmentID, "error", err)
+	}
+}
+
+// attachmentDisposition is `attachment` with the file's name, encoded per
+// RFC 6266 / 5987 when it is not plain ASCII. A name that cannot be encoded
+// is replaced rather than dropped, so the download still has one.
+func attachmentDisposition(filename string) string {
+	name := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, filename)
+	if strings.TrimSpace(name) == "" {
+		name = "attachment"
+	}
+	if v := mime.FormatMediaType("attachment", map[string]string{"filename": name}); v != "" {
+		return v
+	}
+	return "attachment; filename=\"attachment\""
 }

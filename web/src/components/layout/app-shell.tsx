@@ -54,16 +54,17 @@ function matchesPath(pathname: string, base: string): boolean {
 
 /**
  * Public paths that should redirect authenticated users away to "/".
- * Paths NOT in this list (e.g. /onboarding, /invite, /setup)
+ * Paths NOT in this list (e.g. /onboarding, /invite, /setup, /verify-email)
  * remain accessible to authenticated users — they have legitimate reasons
- * to be there (completing onboarding, accepting invites, etc.).
+ * to be there (completing onboarding, accepting invites, etc.). Registration
+ * signs the new account in, so the verification link is usually opened by a
+ * signed-in user, who must see whether it worked.
  */
 const authBouncePaths = [
   "/login",
   "/register",
   "/forgot-password",
   "/reset-password",
-  "/verify-email",
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {

@@ -40,7 +40,9 @@ export function RangePicker({ value, onChange, today, earliest }: RangePickerPro
               key={p.value}
               type="button"
               aria-pressed={active}
-              aria-label={p.long}
+              // Starts with the visible abbreviation, so speech input that
+              // names what is on screen ("24h") still finds it.
+              aria-label={`${p.label}, ${p.long}`}
               title={p.long}
               onClick={() => onChange({ preset: p.value })}
               className={cn(

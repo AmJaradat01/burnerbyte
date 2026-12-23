@@ -90,12 +90,14 @@ export function ScopePicker({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Filter scopes…"
+          aria-label="Filter scopes"
           className="pl-9 h-8 text-sm"
         />
         {search && (
           <button
             type="button"
             onClick={() => setSearch("")}
+            aria-label="Clear scope filter"
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >
             <X className="h-3.5 w-3.5" />
@@ -169,7 +171,7 @@ export function ScopePicker({
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">{perm.description}</p>
                       </div>
-                      <Switch checked={checked} onCheckedChange={() => onToggle(perm.key)} />
+                      <Switch aria-label={perm.label} checked={checked} onCheckedChange={() => onToggle(perm.key)} />
                     </div>
                   );
                 })}

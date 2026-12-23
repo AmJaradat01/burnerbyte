@@ -188,4 +188,23 @@ describe("AppShell routing", () => {
     expect(screen.getByText(/you are still signed in/i)).toBeInTheDocument();
     expect(nav.replace).not.toHaveBeenCalled();
   });
+  it("lets a signed-in user open the email verification link", async () => {
+    // Registration signs the account in, so this is the usual case.
+    setPath("/verify-email?token=abc");
+    nav.pathname = "/verify-email";
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });
+    useOrgStore.setState({ currentOrg: null, currentRole: null, permissions: [], roleLoaded: true });
+    renderWithClient(<AppShell><p>verifying</p></AppShell>);
+    expect(await screen.findByText("verifying")).toBeInTheDocument();
+    await act(async () => {});
+    expect(nav.replace).not.toHaveBeenCalled();
+  });
+
+  it("still sends a signed-in user away from the sign-in page", async () => {
+    setPath("/login");
+    useAuthStore.setState({ user: { id: "u1", is_system_admin: false } as User, loading: false });
+    useOrgStore.setState({ currentOrg: { id: "o1" } as never, currentRole: "member", permissions: [], roleLoaded: true });
+    renderWithClient(<AppShell><p>sign in</p></AppShell>);
+    await waitFor(() => expect(nav.replace).toHaveBeenCalledWith("/"));
+  });
 });

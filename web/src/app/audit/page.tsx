@@ -438,7 +438,6 @@ function AuditRow({ entry: e, isFirst, isLast }: { entry: AuditEntry; isFirst: b
           tabIndex={0}
           onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); setExpanded(!expanded); } }}
           aria-expanded={expanded}
-          aria-label={`Audit entry ${e.action} on ${RESOURCE_LABELS[e.resource_type] || e.resource_type}`}
         >
           <CardContent className="py-3 px-4">
             <div className="flex items-center gap-3">

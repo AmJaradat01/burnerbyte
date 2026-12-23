@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { renderWithClient } from "@/test/query";
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }));
@@ -64,7 +65,7 @@ describe("NotificationCenter saved notifications", () => {
 
   it("opens the inbox a saved notification is about and marks it read", async () => {
     renderWithClient(<NotificationCenter />);
-    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
     fireEvent.click(await screen.findByText("From: a@example.com — Hello"));
 
     expect(nav.push).toHaveBeenCalledWith(`/inboxes/${inboxId}`);
@@ -73,11 +74,29 @@ describe("NotificationCenter saved notifications", () => {
 
   it("stays put for a notification without an inbox", async () => {
     renderWithClient(<NotificationCenter />);
-    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
     fireEvent.click(await screen.findByText("No inbox here"));
 
     await waitFor(() => expect(screen.getByText("No inbox here")).toBeInTheDocument());
     expect(nav.push).not.toHaveBeenCalled();
     expect(patch).not.toHaveBeenCalled();
+  });
+  it("makes each notification a button that the keyboard can open", async () => {
+    const user = userEvent.setup();
+    renderWithClient(<NotificationCenter />);
+    await user.click(screen.getByRole("button", { name: /^Notifications/ }));
+
+    const item = await screen.findByRole("button", { name: /New email received.*From: a@example.com — Hello/ });
+    expect(item.tagName).toBe("BUTTON");
+    // Its own control, not nested inside the row's other button.
+    expect(screen.getAllByRole("button", { name: "Dismiss notification" }).every((b) => !item.contains(b))).toBe(true);
+
+    item.focus();
+    expect(item).toHaveFocus();
+    expect(item.className).toMatch(/focus-visible:ring/);
+    await user.keyboard("{Enter}");
+
+    expect(nav.push).toHaveBeenCalledWith(`/inboxes/${inboxId}`);
+    expect(patch).toHaveBeenCalledWith("/notifications/n1/read");
   });
 });

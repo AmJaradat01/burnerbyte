@@ -96,7 +96,7 @@ export function InviteRoleField({ access, orgRoles, labelClassName }: {
     <div className="space-y-2">
       <Label className={labelClassName}>Organization Role</Label>
       <Select value={access.role} onValueChange={access.setRole}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectTrigger aria-label="Organization Role"><SelectValue /></SelectTrigger>
         <SelectContent>
           {orgRoles.map((r) => (
             <SelectItem key={r.value} value={r.value}>{r.label} — {r.description}</SelectItem>
@@ -127,14 +127,14 @@ export function AllowedAuthField({ access, hint }: { access: InviteAccess; hint:
             <CheckCircle2 className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-medium">Any method</span>
           </div>
-          <Switch checked={auth.any} onCheckedChange={access.setAuthAny} />
+          <Switch aria-label="Any method" checked={auth.any} onCheckedChange={access.setAuthAny} />
         </div>
         <div className="flex items-center justify-between rounded-lg border p-3">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm">Password</span>
           </div>
-          <Switch checked={auth.any || auth.password} disabled={auth.any} onCheckedChange={access.setAuthPassword} />
+          <Switch aria-label="Password" checked={auth.any || auth.password} disabled={auth.any} onCheckedChange={access.setAuthPassword} />
         </div>
         {access.ssoProviders.map((p) => (
           <div key={p.name} className="flex items-center justify-between rounded-lg border p-3">
@@ -142,7 +142,7 @@ export function AllowedAuthField({ access, hint }: { access: InviteAccess; hint:
               <ProviderIcon providerType={p.provider_type} className="h-4 w-4" />
               <span className="text-sm capitalize">{p.label || p.name}</span>
             </div>
-            <Switch checked={auth.any || (auth.sso[p.name] ?? false)} disabled={auth.any} onCheckedChange={(v) => access.setAuthSSO(p.name, v)} />
+            <Switch aria-label={p.label || p.name} checked={auth.any || (auth.sso[p.name] ?? false)} disabled={auth.any} onCheckedChange={(v) => access.setAuthSSO(p.name, v)} />
           </div>
         ))}
       </div>
@@ -181,7 +181,7 @@ export function TeamAssignmentsField({ access, teamRoles, hint }: {
       {teamAssignments.map((ta, i) => (
         <div key={i} className="flex items-center gap-2">
           <Select value={ta.team_id} onValueChange={(v) => access.updateTeamAssignment(i, "team_id", v)}>
-            <SelectTrigger className="flex-1 h-8 text-xs"><SelectValue placeholder="Select team" /></SelectTrigger>
+            <SelectTrigger aria-label={`Team ${i + 1}`} className="flex-1 h-8 text-xs"><SelectValue placeholder="Select team" /></SelectTrigger>
             <SelectContent>
               {teams.filter((t) => t.id === ta.team_id || !usedTeamIds.has(t.id)).map((t) => (
                 <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>
@@ -189,7 +189,7 @@ export function TeamAssignmentsField({ access, teamRoles, hint }: {
             </SelectContent>
           </Select>
           <Select value={ta.team_role} onValueChange={(v) => access.updateTeamAssignment(i, "team_role", v)}>
-            <SelectTrigger className="w-28 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label={`Team ${i + 1} role`} className="w-28 h-8 text-xs"><SelectValue /></SelectTrigger>
             <SelectContent>
               {teamRoles.map((r) => (
                 <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>

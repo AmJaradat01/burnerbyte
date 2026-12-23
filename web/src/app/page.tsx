@@ -354,7 +354,7 @@ function AnimatedLocalPart({ alias, fallbackText }: { alias: string; fallbackTex
   return (
     <span
       key={animKey}
-      className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground/50 local-part-enter inline-block"
+      className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground local-part-enter inline-block"
     >
       {reduced ? fallbackText : preview}
     </span>
@@ -530,7 +530,7 @@ function QuickCreateCard() {
           >
             <span className="font-mono text-2xl sm:text-3xl lg:text-4xl font-extrabold truncate tracking-tight">
               <span>{localPart}</span>
-              <span className="text-muted-foreground/50">@</span>
+              <span className="text-muted-foreground">@</span>
               <span className="text-primary">{domainPart}</span>
             </span>
             <span className="shrink-0 flex items-center justify-center h-10 w-10 rounded-xl bg-primary/10 group-hover:bg-primary/15 transition-colors duration-150">
@@ -576,7 +576,7 @@ function QuickCreateCard() {
                 onChange={(e) => setAlias(e.target.value)}
                 placeholder="custom"
                 autoFocus
-                className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold shadow-none placeholder:text-muted-foreground/40 w-28 sm:w-36 focus-visible:ring-0"
+                className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold shadow-none placeholder:text-muted-foreground w-28 sm:w-36 focus-visible:ring-0"
                 aria-label="Custom email alias"
               />
               {!alias && (
@@ -586,10 +586,10 @@ function QuickCreateCard() {
           ) : (
             <AnimatedLocalPart alias={alias} fallbackText="random" />
           )}
-          <span className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground/40">@</span>
+          <span className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground">@</span>
           {(assignments?.data?.length ?? 0) > 1 ? (
             <Select value={assignmentId} onValueChange={chooseAssignment}>
-              <SelectTrigger className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold text-primary shadow-none gap-1 w-auto">
+              <SelectTrigger aria-label="Domain" className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold text-primary shadow-none gap-1 w-auto">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -619,8 +619,8 @@ function QuickCreateCard() {
 
         {/* TTL chip — inline Select dropdown */}
         <Select value={ttlPreset === "custom" ? "custom" : ttlPreset} onValueChange={(v) => { setTtlPreset(v); if (v !== "custom") setTtlError(null); }}>
-          <SelectTrigger className="h-9 w-auto gap-1.5 rounded-lg border bg-muted/40 px-3 text-xs font-medium shadow-none">
-            <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+          <SelectTrigger aria-label="Inbox lifetime" className="h-9 w-auto gap-1.5 rounded-lg border bg-muted/40 px-3 text-xs font-medium shadow-none">
+            <Clock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <SelectValue placeholder="1h" />
           </SelectTrigger>
           <SelectContent>
@@ -665,7 +665,7 @@ function QuickCreateCard() {
 
       {/* Keyboard shortcut hint — reduces perceived effort for power users */}
       {!showAdvanced && ttlPreset !== "custom" && (
-        <p className="text-[10px] text-muted-foreground/60 hidden sm:block">
+        <p className="text-[10px] text-muted-foreground hidden sm:block">
           Press <kbd className="inline-flex items-center justify-center h-4 min-w-[1rem] px-1 rounded border border-border/60 bg-muted/50 font-mono text-[9px] font-medium">N</kbd> to generate instantly
         </p>
       )}
@@ -723,7 +723,7 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 checked={!!selected}
                 onChange={(e) => { e.stopPropagation(); onToggleSelect(); }}
                 onClick={(e) => e.stopPropagation()}
-                className="h-4 w-4 rounded border-input accent-primary shrink-0"
+                className="m-1 h-4 w-4 rounded border-input accent-primary shrink-0"
                 aria-label={`Select ${addr}`}
               />
             )}
@@ -734,8 +734,8 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 "hover:bg-primary/5 active:scale-[0.98]",
                 copied && "bg-success/5",
               )}
-              aria-label={`Copy ${addr}`}
             >
+              <span className="sr-only">Copy </span>
               <div className={cn(
                 "h-8 w-8 rounded-md flex items-center justify-center shrink-0 transition-colors duration-150 relative",
                 copied ? "bg-success/10" : hasUnread ? "bg-primary/10" : "bg-muted",
@@ -753,9 +753,9 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 <p className="font-mono text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">
                   <span>{localPart}</span>
                   <span className="text-muted-foreground">@</span>
-                  <span className="text-primary/80">{domainPart}</span>
+                  <span className="text-primary">{domainPart}</span>
                 </p>
-                <p className="text-[10px] text-muted-foreground/70 mt-0.5">
+                <p className="text-[10px] text-muted-foreground mt-0.5">
                   {copied ? "Copied" : isEmpty && inbox.is_active ? "Waiting for mail" : !isEmpty ? `${inbox.email_count} email${inbox.email_count === 1 ? "" : "s"}` : "Expired"}
                 </p>
               </div>
@@ -855,7 +855,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
           checked={!!selected}
           onChange={(e) => { e.stopPropagation(); onToggleSelect(); }}
           onClick={(e) => e.stopPropagation()}
-          className="h-4 w-4 rounded border-input accent-primary shrink-0"
+          className="m-1 h-4 w-4 rounded border-input accent-primary shrink-0"
           aria-label={`Select ${addr}`}
         />
       )}
@@ -864,8 +864,8 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
       <button
         onClick={copyAddress}
         className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-primary/5 active:scale-[0.99] transition-all duration-150"
-        aria-label={`Copy ${addr}`}
       >
+        <span className="sr-only">Copy </span>
         <span className={cn(
           "h-6 w-6 rounded-md flex items-center justify-center shrink-0 relative",
           copied ? "bg-success/10" : hasUnread ? "bg-primary/10" : "bg-muted",
@@ -879,7 +879,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
         <span className="font-mono text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">
           <span>{localPart}</span>
           <span className="text-muted-foreground">@</span>
-          <span className="text-primary/80">{domainPart}</span>
+          <span className="text-primary">{domainPart}</span>
         </span>
         {hasUnread && (
           <Badge className="shrink-0 text-[10px] px-1.5 py-0 ml-1">{inbox.unread_count}</Badge>

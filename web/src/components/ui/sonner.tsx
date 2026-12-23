@@ -26,6 +26,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
           "--normal-text": "var(--popover-foreground)",
           "--normal-border": "var(--border)",
           "--border-radius": "var(--radius)",
+          // Rich-colour toasts keep Sonner's pale backgrounds but take their
+          // text from the status tokens, which reach 4.5:1 on them (Sonner's
+          // own greens, ambers and reds do not).
+          "--success-text": "var(--success)",
+          "--info-text": "var(--info)",
+          "--warning-text": "var(--warning)",
+          "--error-text": "var(--destructive)",
         } as React.CSSProperties
       }
       {...props}

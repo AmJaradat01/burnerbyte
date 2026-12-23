@@ -186,7 +186,7 @@ export function CommandPalette() {
           {/* Recent actions when no query */}
           {!query && recents.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Recent
               </div>
               {recents.map((label) => {
@@ -216,7 +216,7 @@ export function CommandPalette() {
           )}
           {navFiltered.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Navigation
               </div>
               {navFiltered.map((item) => {
@@ -244,7 +244,7 @@ export function CommandPalette() {
           )}
           {actionFiltered.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Actions
               </div>
               {actionFiltered.map((item) => {

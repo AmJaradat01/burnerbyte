@@ -501,6 +501,7 @@ function PermissionEditor({
                         </p>
                       </div>
                       <Switch
+                        aria-label={perm.label}
                         checked={checked}
                         onCheckedChange={() => onToggle(perm.key)}
                       />

@@ -300,24 +300,24 @@ function DateTimeCard() {
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="space-y-1.5">
-          <Label className="text-label">Timezone</Label>
+          <Label htmlFor="pref-timezone" className="text-label">Timezone</Label>
           <Select value={tz} onValueChange={setTz}>
-            <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+            <SelectTrigger id="pref-timezone"><SelectValue placeholder="Select" /></SelectTrigger>
             <SelectContent>{TIMEZONES.map((t) => <SelectItem key={t} value={t}>{t.replace(/_/g, " ")}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label className="text-label">Date</Label>
+            <Label htmlFor="pref-date-format" className="text-label">Date</Label>
             <Select value={dateFmt} onValueChange={setDateFmt}>
-              <SelectTrigger><SelectValue placeholder="Format" /></SelectTrigger>
+              <SelectTrigger id="pref-date-format"><SelectValue placeholder="Format" /></SelectTrigger>
               <SelectContent><SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem><SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem><SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem></SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label className="text-label">Time</Label>
+            <Label htmlFor="pref-time-format" className="text-label">Time</Label>
             <Select value={timeFmt} onValueChange={setTimeFmt}>
-              <SelectTrigger><SelectValue placeholder="Format" /></SelectTrigger>
+              <SelectTrigger id="pref-time-format"><SelectValue placeholder="Format" /></SelectTrigger>
               <SelectContent><SelectItem value="24h">24-hour</SelectItem><SelectItem value="12h">12-hour</SelectItem></SelectContent>
             </Select>
           </div>

@@ -85,14 +85,14 @@ export function SSOProviderForm({ editor }: { editor: SSOProviderEditor }) {
               <Label className="text-xs">Enabled</Label>
               <p className="text-[11px] text-muted-foreground">Show this provider on login pages</p>
             </div>
-            <Switch checked={editing.enabled ?? true} onCheckedChange={(v) => set("enabled", v)} />
+            <Switch aria-label="Enabled" checked={editing.enabled ?? true} onCheckedChange={(v) => set("enabled", v)} />
           </div>
           <div className="flex items-center justify-between">
             <div>
               <Label className="text-xs">Auto-provision users</Label>
               <p className="text-[11px] text-muted-foreground">Automatically add new SSO users to the organization</p>
             </div>
-            <Switch checked={editing.auto_provision ?? false} onCheckedChange={(v) => set("auto_provision", v)} />
+            <Switch aria-label="Auto-provision users" checked={editing.auto_provision ?? false} onCheckedChange={(v) => set("auto_provision", v)} />
           </div>
           <div className={`grid grid-cols-2 gap-3 ${!editing.auto_provision ? "opacity-60" : ""}`}>
             <div className="space-y-1">

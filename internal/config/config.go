@@ -435,6 +435,13 @@ type SecurityConfig struct {
 	// alone throttles guessing per IP; this ends the session a stolen access
 	// token rides on. 0 disables it.
 	ReauthMaxFailures int `mapstructure:"reauth_max_failures"`
+	// WebhookAllowedCIDRs lets webhooks reach these ranges of internal
+	// address space (private, carrier-grade NAT, unique-local), for a
+	// receiver on the deployment's own network. Empty by default: every
+	// internal address is refused. Loopback, link-local (the cloud metadata
+	// service), multicast and broadcast can never be listed. Each entry is a
+	// CIDR or a single address.
+	WebhookAllowedCIDRs []string `mapstructure:"webhook_allowed_cidrs"`
 }
 
 // WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
@@ -725,6 +732,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.reauth_max_age", "10m")
 	v.SetDefault("security.ws_revalidate_interval", "30s")
 	v.SetDefault("security.reauth_max_failures", 5)
+	v.SetDefault("security.webhook_allowed_cidrs", []string{})
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")

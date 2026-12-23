@@ -31,9 +31,10 @@ var apiKeyRoutes = map[string]map[string]bool{
 	"/inboxes/{inboxId}":        {http.MethodGet: true, http.MethodDelete: true},
 	"/inboxes/{inboxId}/extend": {http.MethodPost: true},
 	"/inboxes/{inboxId}/emails": {http.MethodGet: true},
-	"/inboxes/{inboxId}/emails/mark-all-read":      {http.MethodPost: true},
-	"/emails/{emailId}":                            {http.MethodGet: true, http.MethodPatch: true, http.MethodDelete: true},
-	"/emails/{emailId}/attachments/{attachmentId}": {http.MethodGet: true},
+	"/inboxes/{inboxId}/emails/mark-all-read":              {http.MethodPost: true},
+	"/emails/{emailId}":                                    {http.MethodGet: true, http.MethodPatch: true, http.MethodDelete: true},
+	"/emails/{emailId}/attachments/{attachmentId}":         {http.MethodGet: true},
+	"/emails/{emailId}/attachments/{attachmentId}/content": {http.MethodGet: true},
 	"/files":                {http.MethodGet: true},
 	"/ws/inboxes/{inboxId}": {http.MethodGet: true},
 }

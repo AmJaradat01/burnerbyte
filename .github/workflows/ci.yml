@@ -173,11 +173,73 @@ jobs:
       # quick start — and with the dev overlay.
       - run: docker compose -f docker-compose.yml config --quiet
       - run: docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+      # Each script names its shell (a shebang or a shellcheck directive):
+      # the deploy scripts are POSIX sh, the e2e runner is bash.
       - name: Lint deployment scripts
-        run: shellcheck -x -s sh deploy/*.sh scripts/*.sh
+        run: shellcheck -x deploy/*.sh scripts/*.sh
       # Proves a clean checkout still produces all three images — the failure
       # mode that made the stack unusable before v1.12.0.
       - run: docker compose build
+
+  # The Playwright suite in e2e/ against the whole stack built from this
+  # commit (docker-compose.yml plus e2e/docker-compose.e2e.yml): real API,
+  # smtpd, web build, Postgres, Redis, MinIO, and Mailpit for outgoing mail.
+  # scripts/e2e.sh is the same entry point `make e2e` uses locally.
+  e2e:
+    name: E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: e2e/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: e2e/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+
+      # The browser download is keyed on the exact Playwright version, which
+      # the lockfile pins. The system libraries it needs are installed every
+      # time: they live outside the cache.
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
+      - if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
+
+      - name: Run the suite
+        run: ../scripts/e2e.sh run
+
+      # Only a failure has anything worth keeping: the HTML report, the
+      # screenshots and the retry's trace, and every container's log.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+            e2e/.stack/logs/
+          retention-days: 7
+          if-no-files-found: ignore
+          # e2e/.stack is a dot-directory, which the action skips by default.
+          include-hidden-files: true
 
   # Builds each image and fails on any HIGH or CRITICAL vulnerability that
   # has a fixed version available — in the base image's OS packages or in the

@@ -95,7 +95,7 @@ export function PlatformSettingsCard() {
                 <p className="text-xs text-muted-foreground">When disabled, only invited users can join.</p>
               </div>
             </div>
-            <Switch checked={form.allow_registration} onCheckedChange={(v) => set("allow_registration", v)} />
+            <Switch aria-label="Allow public registration" checked={form.allow_registration} onCheckedChange={(v) => set("allow_registration", v)} />
           </div>
           <div className="flex items-center justify-between rounded-lg border p-3 transition-colors duration-150 hover:bg-muted/50">
             <div className="flex items-center gap-3">
@@ -107,7 +107,7 @@ export function PlatformSettingsCard() {
                 <p className="text-xs text-muted-foreground">New users must verify their email before accessing the platform.</p>
               </div>
             </div>
-            <Switch checked={form.email_verification} onCheckedChange={(v) => set("email_verification", v)} />
+            <Switch aria-label="Require email verification" checked={form.email_verification} onCheckedChange={(v) => set("email_verification", v)} />
           </div>
         </div>
 
@@ -127,10 +127,10 @@ export function PlatformSettingsCard() {
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Uppercase</Label><Switch checked={form.password_require_upper} onCheckedChange={(v) => set("password_require_upper", v)} /></div>
-              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Lowercase</Label><Switch checked={form.password_require_lower} onCheckedChange={(v) => set("password_require_lower", v)} /></div>
-              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Number</Label><Switch checked={form.password_require_number} onCheckedChange={(v) => set("password_require_number", v)} /></div>
-              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Special char</Label><Switch checked={form.password_require_special} onCheckedChange={(v) => set("password_require_special", v)} /></div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Uppercase</Label><Switch aria-label="Require uppercase" checked={form.password_require_upper} onCheckedChange={(v) => set("password_require_upper", v)} /></div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Lowercase</Label><Switch aria-label="Require lowercase" checked={form.password_require_lower} onCheckedChange={(v) => set("password_require_lower", v)} /></div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Number</Label><Switch aria-label="Require number" checked={form.password_require_number} onCheckedChange={(v) => set("password_require_number", v)} /></div>
+              <div className="flex items-center justify-between rounded-md border px-3 py-2 transition-colors duration-150 hover:bg-muted/50"><Label className="text-xs">Special char</Label><Switch aria-label="Require special character" checked={form.password_require_special} onCheckedChange={(v) => set("password_require_special", v)} /></div>
             </div>
           </div>
         </div>

@@ -516,8 +516,8 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Team name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Engineering, Marketing, Support" onKeyDown={(e) => e.key === "Enter" && !isDuplicate && nameValid && create()} />
+            <Label htmlFor="new-team-name">Team name</Label>
+            <Input id="new-team-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Engineering, Marketing, Support" onKeyDown={(e) => e.key === "Enter" && !isDuplicate && nameValid && create()} />
             {name.trim() && !nameValid && (
               <p className="text-xs text-destructive">Name must be at least 2 characters</p>
             )}
@@ -530,8 +530,8 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
           </div>
 
           <div className="space-y-2">
-            <Label>Description <span className="text-muted-foreground font-normal">(optional)</span></Label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What does this team do?" />
+            <Label htmlFor="new-team-description">Description <span className="text-muted-foreground font-normal">(optional)</span></Label>
+            <Input id="new-team-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What does this team do?" />
           </div>
 
           {/* Initial Members */}
@@ -575,6 +575,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                 onChange={(e) => setMemberSearch(e.target.value)}
                 onFocus={() => { if (suggestions.length > 0) setShowSuggestions(true); }}
                 placeholder="Search org members to add..."
+                aria-label="Search org members to add"
                 autoComplete="off"
               />
               {showSuggestions && (
@@ -643,6 +644,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                   value={domainSearch}
                   onChange={(e) => setDomainSearch(e.target.value)}
                   placeholder="Search verified domains to assign..."
+                  aria-label="Search verified domains to assign"
                   autoComplete="off"
                 />
                 {(domainSearch || filteredAvailableDomains.length <= 6) && filteredAvailableDomains.length > 0 && (

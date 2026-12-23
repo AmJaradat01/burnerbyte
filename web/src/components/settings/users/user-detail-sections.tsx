@@ -178,12 +178,12 @@ export function UserProfileForm({ user: u, mode, form, setField, canEditRole, or
           <div className="grid grid-cols-3 gap-3">
             <div className="space-y-2">
               <Label className="text-xs">Timezone</Label>
-              <Input value={form.timezone} onChange={(e) => setField("timezone", e.target.value)} placeholder="Platform default" className="h-8 text-xs" />
+              <Input aria-label="Timezone" value={form.timezone} onChange={(e) => setField("timezone", e.target.value)} placeholder="Platform default" className="h-8 text-xs" />
             </div>
             <div className="space-y-2">
               <Label className="text-xs">Date Format</Label>
               <Select value={form.dateFormat || DEFAULT_PREF} onValueChange={(v) => setField("dateFormat", v === DEFAULT_PREF ? "" : v)}>
-                <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Date Format" className="h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={DEFAULT_PREF}>Platform default</SelectItem>
                   <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
@@ -195,7 +195,7 @@ export function UserProfileForm({ user: u, mode, form, setField, canEditRole, or
             <div className="space-y-2">
               <Label className="text-xs">Time Format</Label>
               <Select value={form.timeFormat || DEFAULT_PREF} onValueChange={(v) => setField("timeFormat", v === DEFAULT_PREF ? "" : v)}>
-                <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectTrigger aria-label="Time Format" className="h-8 text-xs"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value={DEFAULT_PREF}>Platform default</SelectItem>
                   <SelectItem value="24h">24-hour</SelectItem>
@@ -237,16 +237,16 @@ export function UserAdminControls({ form, setField, isYou, sessionsError }: {
   return (
     <>
       <ControlRow icon={Mail} label="Email Verified" hint="Manually verify or unverify this user's email address.">
-        <Switch checked={form.emailVerified} onCheckedChange={(v) => setField("emailVerified", v)} />
+        <Switch aria-label="Email Verified" checked={form.emailVerified} onCheckedChange={(v) => setField("emailVerified", v)} />
       </ControlRow>
       <div className="border-t" />
       <ControlRow icon={Shield} label="System Admin" hint="Grant full platform administration privileges.">
-        <Switch checked={form.isSystemAdmin} onCheckedChange={(v) => setField("isSystemAdmin", v)} disabled={isYou} />
+        <Switch aria-label="System admin" checked={form.isSystemAdmin} onCheckedChange={(v) => setField("isSystemAdmin", v)} disabled={isYou} />
       </ControlRow>
       <div className="border-t" />
       <ControlRow icon={Lock} label="Auth Method Lock" hint="Restrict this user to a specific authentication method.">
         <Select value={form.authMethodLock} onValueChange={(v) => setField("authMethodLock", v)}>
-          <SelectTrigger className="w-36 h-8 text-xs"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label="Auth Method Lock" className="w-36 h-8 text-xs"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="any">Any Method</SelectItem>
             <SelectItem value="sso">SSO Only</SelectItem>

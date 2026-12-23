@@ -38,6 +38,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/installer"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
 	mw "github.com/amjaradat01/burnerbyte/internal/middleware"
+	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -252,8 +253,17 @@ func main() {
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
 	webhookSvc.SetDisableAfter(cfg.Defaults.WebhookDisableAfter)
+	webhookGuard, err := netguard.NewGuard(cfg.Security.WebhookAllowedCIDRs)
+	if err != nil {
+		slog.Error("invalid security.webhook_allowed_cidrs", "error", err)
+		os.Exit(1)
+	}
+	if allowed := webhookGuard.Allowed(); len(allowed) > 0 {
+		slog.Warn("webhooks may deliver to these internal ranges (security.webhook_allowed_cidrs)", "ranges", allowed)
+	}
+	webhookSvc.SetNetGuard(webhookGuard)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter), webhook.WithNetGuard(webhookGuard),
 		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
@@ -603,6 +613,7 @@ func main() {
 			r.Patch("/emails/{emailId}", emailHandler.MarkReadUnread)
 			r.Delete("/emails/{emailId}", emailHandler.DeleteEmail)
 			r.Get("/emails/{emailId}/attachments/{attachmentId}", emailHandler.DownloadAttachment)
+			r.Get("/emails/{emailId}/attachments/{attachmentId}/content", emailHandler.AttachmentContent)
 
 			// Admin
 			r.With(auth.RequireSystemAdmin).Get("/admin/stats", adminHandler.Stats)

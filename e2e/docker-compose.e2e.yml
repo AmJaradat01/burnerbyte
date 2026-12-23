@@ -1,0 +1,59 @@
+# The end-to-end stack: docker-compose.yml as shipped, plus what the browser
+# suite needs around it. Used by scripts/e2e.sh (compose mode); not for
+# deployments.
+#
+#   - Mailpit as the outbound SMTP server, so the suite can read verification
+#     and invitation mail through its HTTP API.
+#   - Postgres published on localhost for the suite's one database helper
+#     (marking a test domain's DNS records verified).
+#   - Rate limits and per-user caps raised (stack.env).
+#   - A test CA that api and smtpd trust, and the one internal address of the
+#     webhook receiver the suite starts, allowed as a webhook target.
+#   - The repository's .env is not read: a developer's local settings must not
+#     change what the suite runs against.
+#   - MinIO built from the release's source (minio.Dockerfile), because its
+#     registry refuses anonymous pulls from CI runners.
+#
+# Every value comes from scripts/e2e.sh.
+
+x-e2e-app: &e2e-app
+  # stack.env replaces the repository's .env.
+  env_file: !override
+    - ${E2E_DIR:?}/stack.env
+  environment:
+    # Only the receiver the suite starts, at this one address.
+    BB_SECURITY_WEBHOOK_ALLOWED_CIDRS: ${E2E_WEBHOOK_HOST:?}/32
+    SSL_CERT_FILE: /e2e-tls/ca.pem
+  volumes:
+    - ${E2E_TLS_DIR:?}:/e2e-tls:ro
+
+services:
+  api:
+    <<: *e2e-app
+
+  smtpd:
+    <<: *e2e-app
+
+  minio:
+    image: bbe2e-minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: ${E2E_DIR:?}
+      dockerfile: minio.Dockerfile
+
+  minio-init:
+    image: bbe2e-minio:RELEASE.2025-09-07T16-13-09Z
+    # Built for the minio service above; nothing to pull.
+    pull_policy: never
+
+  postgres:
+    ports:
+      - "127.0.0.1:${E2E_PG_PORT:?}:5432"
+
+  mailpit:
+    image: axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:${E2E_MAILPIT_PORT:?}:8025"
+    restart: unless-stopped

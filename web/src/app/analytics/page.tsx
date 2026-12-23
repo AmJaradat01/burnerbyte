@@ -306,7 +306,6 @@ function OrgAllTime({ orgId, range }: { orgId: string; range: RangeState }) {
                             onClick={() => setExpandedDomain(isExpanded ? null : d.domain)}
                             className="flex items-center gap-3 w-full text-left hover:bg-muted/40 -mx-2 px-2 py-1.5 rounded-md transition-colors"
                             aria-expanded={isExpanded}
-                            aria-label={`${d.domain}: ${d.count.toLocaleString()} emails, ${pct.toFixed(1)}%`}
                           >
                             {isExpanded ? (
                               <ChevronUp className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
@@ -316,8 +315,8 @@ function OrgAllTime({ orgId, range }: { orgId: string; range: RangeState }) {
                             <div className="flex-1 min-w-0">
                               <span className="text-sm font-mono truncate block">{d.domain}</span>
                             </div>
-                            <span className="text-sm text-muted-foreground tabular-nums shrink-0">{d.count.toLocaleString()}</span>
-                            <span className="text-xs text-muted-foreground/70 tabular-nums shrink-0 w-12 text-right">{pct.toFixed(1)}%</span>
+                            <span className="text-sm text-muted-foreground tabular-nums shrink-0">{d.count.toLocaleString()}<span className="sr-only"> emails,</span></span>
+                            <span className="text-xs text-muted-foreground tabular-nums shrink-0 w-12 text-right">{pct.toFixed(1)}%</span>
                           </button>
                           {isExpanded && <DomainDetailChart orgId={orgId} domain={d.domain} days={days} />}
                         </div>
@@ -331,7 +330,7 @@ function OrgAllTime({ orgId, range }: { orgId: string; range: RangeState }) {
                 <CardContent className="py-16 flex flex-col items-center justify-center text-center">
                   <Globe className="h-8 w-8 text-muted-foreground mb-3" aria-hidden="true" />
                   <p className="text-sm font-medium text-muted-foreground">No domain data</p>
-                  <p className="text-xs text-muted-foreground/70 mt-1">Emails will appear here once your domains receive traffic.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Emails will appear here once your domains receive traffic.</p>
                 </CardContent>
               </Card>
             )
@@ -353,7 +352,7 @@ function OrgAllTime({ orgId, range }: { orgId: string; range: RangeState }) {
                           <span className="text-sm font-mono truncate block">{sd.domain}</span>
                         </div>
                         <span className="text-sm text-muted-foreground tabular-nums shrink-0">{sd.count.toLocaleString()}</span>
-                        <span className="text-xs text-muted-foreground/70 tabular-nums shrink-0 w-12 text-right">{totalPct.toFixed(1)}%</span>
+                        <span className="text-xs text-muted-foreground tabular-nums shrink-0 w-12 text-right">{totalPct.toFixed(1)}%</span>
                       </div>
                     );
                   })}
