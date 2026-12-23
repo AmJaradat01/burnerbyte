@@ -29,6 +29,14 @@ type SpoolMeta struct {
 	Attempts    int       `json:"attempts"`
 	NextAttempt time.Time `json:"next_attempt"`
 	LastError   string    `json:"last_error,omitempty"`
+	// DeliveryKey is a secret random value fixed when the message is
+	// spooled. The processor derives each recipient's stored email ID from
+	// it, so storing a recipient again (after a crash between the store and
+	// the metadata update) finds the first copy instead of adding a second.
+	// It is never shown to the sender, unlike the spool ID in the 250
+	// reply, so the email IDs it yields cannot be predicted. Messages
+	// spooled before it existed have none and are stored without the check.
+	DeliveryKey string `json:"delivery_key,omitempty"`
 }
 
 // pending returns the recipients not yet delivered.
@@ -83,6 +91,12 @@ func newSpoolID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b[:])
+}
+
+func newDeliveryKey() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 func validSpoolID(id string) bool {
@@ -151,6 +165,9 @@ func syncDir(dir string) {
 func (s *Spool) Write(meta SpoolMeta, data []byte) (SpoolMeta, error) {
 	if meta.ID == "" {
 		meta.ID = newSpoolID()
+	}
+	if meta.DeliveryKey == "" {
+		meta.DeliveryKey = newDeliveryKey()
 	}
 	meta.Size = int64(len(data))
 	if err := writeFileSync(s.emlPath(meta.ID), data); err != nil {

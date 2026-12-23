@@ -34,9 +34,15 @@ var (
 // to the durable spool, then parsed and stored by a fixed pool of workers.
 // A message leaves the spool only once every recipient has been stored (or
 // has failed permanently), so a crash, restart or database outage after the
-// 250 reply delays delivery instead of losing it. Delivery is at-least-once:
-// a crash between storing and updating the spool can store a recipient's
-// copy twice.
+// 250 reply delays delivery instead of losing it.
+//
+// Each message has one owner at a time (see inflight), and a job records the
+// recipients it stored before giving the message up, so a retry only
+// delivers the recipients still pending. A crash after a recipient is
+// stored but before the spool records it replays that recipient on the next
+// start; the replay carries the message's DeliveryKey, which makes the
+// store idempotent (Handler.Process keys the email row on it), so the
+// recipient still gets one copy.
 type Server struct {
 	cfg     config.SMTPConfig
 	limits  Limits
@@ -341,6 +347,7 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 			Attachments:  pm.Attachments,
 			ReceivedAt:   meta.ReceivedAt,
 			ConnectingIP: meta.RemoteIP,
+			DeliveryKey:  meta.DeliveryKey,
 		}
 		sanitizeInbound(&base)
 		if base.BodyHTML != "" {

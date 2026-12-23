@@ -39,6 +39,14 @@ type InboundEmail struct {
 	ReceivedAt   time.Time
 	ConnectingIP string
 
+	// DeliveryKey, when set, makes Process idempotent per (key, recipient):
+	// the stored email's ID is derived from both, and a call for a pair
+	// that is already stored stores nothing and succeeds. The spool sets it
+	// so that replaying a message after a crash cannot store a recipient's
+	// copy twice. It must be secret and random (see SpoolMeta.DeliveryKey):
+	// email IDs are derived from it.
+	DeliveryKey string
+
 	// htmlSanitized reports that BodyHTML has already been through
 	// sanitizeBodyHTML. The spool worker sanitises once per message and
 	// sets it, so Process does not repeat the work for every recipient.
@@ -74,6 +82,16 @@ type Handler struct {
 // or expired inbox, inbox over quota). The spool drops such recipients
 // instead of retrying them.
 var ErrPermanent = errors.New("permanent delivery failure")
+
+// deliveryNamespace scopes the email IDs derived from spool delivery keys.
+var deliveryNamespace = uuid.MustParse("5b0c6f3e-2f7d-4b1a-9c3e-8d2a41f0b7c5")
+
+// deliveryEmailID is the ID of the email stored for one recipient of one
+// spooled message: the same for every attempt, different for every
+// recipient and message.
+func deliveryEmailID(key, recipient string) uuid.UUID {
+	return uuid.NewSHA1(deliveryNamespace, []byte(key+"\x00"+recipient))
+}
 
 func permanentf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrPermanent, fmt.Sprintf(format, args...))
@@ -233,8 +251,12 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	}
 
 	// Store email with optimistic HasAttachments flag
+	id := uuid.New()
+	if email.DeliveryKey != "" {
+		id = deliveryEmailID(email.DeliveryKey, toAddr)
+	}
 	e := &domain.Email{
-		ID:             uuid.New(),
+		ID:             id,
 		InboxID:        inbox.ID,
 		MessageID:      nilIfEmpty(email.MessageID),
 		FromAddress:    email.From,
@@ -250,8 +272,24 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		ExpiresAt:      inbox.ExpiresAt,
 	}
 
-	if err := h.emailRepo.Create(ctx, e); err != nil {
-		return fmt.Errorf("store email: %w", err)
+	if email.DeliveryKey == "" {
+		if err := h.emailRepo.Create(ctx, e); err != nil {
+			return fmt.Errorf("store email: %w", err)
+		}
+	} else {
+		created, err := h.emailRepo.CreateIfAbsent(ctx, e)
+		if err != nil {
+			return fmt.Errorf("store email: %w", err)
+		}
+		if !created {
+			// A replay after a crash: this recipient's copy was stored by an
+			// earlier attempt, whose notifications already went out (or were
+			// lost with the crash). Storing or announcing it again would
+			// duplicate it.
+			slog.Info("smtp: recipient already stored, skipping",
+				"email_id", e.ID, "message_id", email.MessageID, "to", toAddr)
+			return nil
+		}
 	}
 
 	// Store attachments

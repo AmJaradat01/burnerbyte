@@ -34,6 +34,25 @@ func (r *EmailRepo) Create(ctx context.Context, e *domain.Email) error {
 	return nil
 }
 
+// CreateIfAbsent inserts e unless an email with its ID already exists, and
+// reports whether it inserted it. Callers that derive the ID from what makes
+// a delivery unique use it to store each delivery once, however often it is
+// attempted.
+func (r *EmailRepo) CreateIfAbsent(ctx context.Context, e *domain.Email) (bool, error) {
+	tag, err := r.db.Exec(ctx,
+		`INSERT INTO emails (id, inbox_id, message_id, from_address, to_address, subject,
+		 body_text, body_html, has_attachments, raw_headers, size_bytes, spam_score, is_read, received_at, expires_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		 ON CONFLICT (id) DO NOTHING`,
+		e.ID, e.InboxID, e.MessageID, e.FromAddress, e.ToAddress, e.Subject,
+		e.BodyText, e.BodyHTML, e.HasAttachments, e.RawHeaders, e.SizeBytes,
+		e.SpamScore, e.IsRead, e.ReceivedAt, e.ExpiresAt)
+	if err != nil {
+		return false, fmt.Errorf("create email: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *EmailRepo) SetHasAttachments(ctx context.Context, id uuid.UUID, has bool) error {
 	_, err := r.db.Exec(ctx, `UPDATE emails SET has_attachments = $1 WHERE id = $2`, has, id)
 	return err

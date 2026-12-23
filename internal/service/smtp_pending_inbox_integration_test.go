@@ -132,3 +132,50 @@ func TestIntegration_SMTPDelivery_DropsMailForRolledBackInbox(t *testing.T) {
 		t.Fatalf("stored %d emails for a missing inbox", n)
 	}
 }
+
+// The spool replays a recipient after a crash between storing it and
+// recording that in the spool. With the message's delivery key the replay
+// finds the stored copy and stores nothing; without one (direct callers),
+// every call stores a new email as before.
+func TestIntegration_SMTPDelivery_DeliveryKeyStoresOnce(t *testing.T) {
+	f := newRaceFixture(t)
+	h := newDeliveryHandler(f)
+	ctx := context.Background()
+	in, err := f.inbox.CreateInbox(ctx, f.team, f.domainID, f.user, domain.CreateInboxInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := func() int {
+		return count(t, f.pool, `SELECT COUNT(*) FROM emails WHERE inbox_id = $1`, in.ID)
+	}
+
+	keyed := inboundTo(in.FullAddress)
+	keyed.DeliveryKey = "0123456789abcdef0123456789abcdef"
+	for i := 0; i < 3; i++ {
+		replay := *keyed
+		if err := h.Process(ctx, &replay); err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	if n := stored(); n != 1 {
+		t.Fatalf("stored %d emails for one keyed delivery, want 1", n)
+	}
+
+	other := inboundTo(in.FullAddress)
+	other.DeliveryKey = "fedcba9876543210fedcba9876543210"
+	if err := h.Process(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if n := stored(); n != 2 {
+		t.Fatalf("a different message must be stored: %d emails, want 2", n)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := h.Process(ctx, inboundTo(in.FullAddress)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := stored(); n != 4 {
+		t.Fatalf("unkeyed deliveries are not deduplicated: %d emails, want 4", n)
+	}
+}

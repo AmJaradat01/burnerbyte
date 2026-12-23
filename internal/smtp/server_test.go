@@ -19,11 +19,21 @@ type fakeProcessor struct {
 	stored    []*InboundEmail
 	transient map[string]int // recipient -> remaining transient failures
 	permanent map[string]bool
+	dedupe    bool // skip a (DeliveryKey, To) pair already stored
 }
 
 func (f *fakeProcessor) Process(_ context.Context, e *InboundEmail) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.dedupe {
+		// Like Handler.Process: a (delivery key, recipient) pair that is
+		// already stored is not stored again.
+		for _, prev := range f.stored {
+			if prev.DeliveryKey == e.DeliveryKey && prev.To == e.To {
+				return nil
+			}
+		}
+	}
 	if f.permanent[e.To] {
 		return fmt.Errorf("%w: no such inbox", ErrPermanent)
 	}
@@ -459,3 +469,56 @@ func TestSpoolListSkipsOwnedMessages(t *testing.T) {
 		t.Fatal("unowned orphaned metadata is still cleaned up")
 	}
 }
+
+// A crash after a recipient is stored but before the spool records it: the
+// next start replays the recipient with the message's delivery key, and an
+// idempotent processor (Handler.Process is one, see
+// TestIntegration_SMTPDelivery_DeliveryKeyStoresOnce) keeps a single copy.
+func TestServerReplayAfterCrashCarriesDeliveryKey(t *testing.T) {
+	dir := t.TempDir()
+	p := &fakeProcessor{dedupe: true}
+
+	s1 := newTestServer(t, dir, p, nil)
+	if _, err := s1.Accept("a@b.test", []string{"x@ok.test", "y@ok.test"}, []byte(simpleMsg), ""); err != nil {
+		t.Fatal(err)
+	}
+	job := <-s1.queue
+	if len(job.meta.DeliveryKey) != 32 {
+		t.Fatalf("spooled message has no delivery key: %+v", job.meta)
+	}
+	// The first process stores x, then dies before updating the spool.
+	if err := p.Process(context.Background(), &InboundEmail{To: "x@ok.test", DeliveryKey: job.meta.DeliveryKey}); err != nil {
+		t.Fatal(err)
+	}
+
+	s2 := newTestServer(t, dir, p, nil)
+	stop := runServer(t, s2)
+	defer stop()
+	waitFor(t, func() bool { return spoolCount(t, dir) == 0 })
+	if p.count("x@ok.test") != 1 || p.count("y@ok.test") != 1 {
+		t.Fatalf("x=%d y=%d, want 1 1", p.count("x@ok.test"), p.count("y@ok.test"))
+	}
+	for _, e := range p.stored {
+		if e.DeliveryKey != job.meta.DeliveryKey {
+			t.Fatalf("replay for %s carried key %q, want the spooled one", e.To, e.DeliveryKey)
+		}
+	}
+}
+
+func TestDeliveryEmailIDIsStablePerKeyAndRecipient(t *testing.T) {
+	a := deliveryEmailID("k1", "x@ok.test")
+	if a != deliveryEmailID("k1", "x@ok.test") {
+		t.Fatal("same key and recipient must give the same ID")
+	}
+	for _, other := range []uuidPair{{"k1", "y@ok.test"}, {"k2", "x@ok.test"}, {"k1x", "@ok.test"}} {
+		if deliveryEmailID(other.key, other.rcpt) == a {
+			t.Fatalf("%+v collides with (k1, x@ok.test)", other)
+		}
+	}
+	k1, k2 := newDeliveryKey(), newDeliveryKey()
+	if len(k1) != 32 || k1 == k2 {
+		t.Fatalf("delivery keys must be 128 random bits: %q %q", k1, k2)
+	}
+}
+
+type uuidPair struct{ key, rcpt string }
