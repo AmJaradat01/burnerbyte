@@ -4,7 +4,9 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
-## 1.29: email search index
+## 1.29
+
+### Email search index
 
 Nothing to do beyond the usual upgrade, but plan for a short pause in mail
 storage. Migration `000062` replaces the English full-text vector on `emails`
@@ -17,6 +19,25 @@ lost. The migration needs the `pg_trgm` and `btree_gin` extensions, which ship
 with PostgreSQL's contrib package (included in the bundled image and in the
 common managed services); with `EXTERNAL_DATABASE_URL`, the database user must
 be allowed to create them, or an administrator creates them first.
+
+### Analytics activity rollups
+
+Nothing to do by hand. Migration 000063 adds `org_activity_buckets` and
+`team_activity_buckets` and fills them from the existing daily and hourly
+rollups as part of the normal `migrate` step, so the new date-range view
+shows history from the first page load.
+
+- The backfill reads each rollup table once; on large installs expect the
+  migration to take about as long as a scan of `daily_email_stats`.
+- Emails keep their hour where `hourly_email_stats` has one. Older figures
+  (inboxes, storage, team activity) only have a day, so they are placed at
+  12:00 UTC of that day: daily, weekly and monthly views are exact, while the
+  24-hour view shows that history at noon.
+- The new rows are pruned after `BB_WORKERS_ANALYTICS_ACTIVITY_RETENTION`
+  (default `17544h`, two years; `0` keeps them forever). A custom range cannot
+  start before that window.
+- Rolling back with `make migrate-down` (one step) drops both tables; the older
+  analytics views do not read them.
 
 ## 1.28: PostgreSQL 19, Redis 8, Node 26
 

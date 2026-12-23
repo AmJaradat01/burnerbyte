@@ -327,6 +327,25 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Action bar:** While rows are selected, a toolbar (`role="toolbar"`) shows the count and the actions; it is sticky and wraps to two lines in narrow places. Destructive actions confirm with the count in the title and on the button ("Delete 5"). While an action runs, the bar shows its progress.
 - **Results:** One toast summarising what happened ("13 inboxes renewed, 2 failed"); when anything was not processed, the toast carries a Details button listing each item and the reason.
 
+### Change Badges
+
+- **Use:** The change of a KPI against the previous period, next to the figure ("+4.6% vs 18,569").
+- **Shape:** Rounded-md, 1px border, 11px semibold tabular figures, a trend arrow before the number.
+- **Tone follows meaning, not direction:** each metric says whether a rise is good. A rise in emails received is success-toned; a rise in storage added is destructive-toned; a metric with no better direction (average email size) stays neutral. The arrow always shows the direction, so tone is never the only signal.
+- **Edge cases:** "New" when the previous period was zero (never "+∞%"), "No change" for zero, and ">999%" past three digits. The full sentence ("Up 4.6% from 18,569 in the previous period") is the accessible label.
+- **Charts:** the previous period is a dashed `muted-foreground` line over the current series, never a second brand colour; tooltips list both values with their dates.
+
+### Loading Skeletons
+
+- **Shape the page, not a spinner.** A route's `loading.tsx` renders the page's own skeleton: the real header (icon, title, description where they are static), then blocks sized like the cards, rows and toolbars that will replace them, at every breakpoint. A skeleton that jumps when data arrives is a bug.
+- **One loader at a time.** The page keeps showing the same skeleton until its first query settles, so the route skeleton hands over without a flash. The top progress bar hides while a skeleton is on screen. Later refetches keep the old data on screen and do not bring the skeleton back.
+- **Accessible:** the wrapper is `aria-busy`, a polite `role="status"` names what is loading ("Loading domains"), and the blocks themselves are `aria-hidden`.
+
+### Not-Found States
+
+- **Unknown address:** the 404 page, served with HTTP 404, gives one way home (dashboard, inboxes or the home page, whichever the visitor can use), a way back when there is history, and the command palette. No breadcrumbs, since they would link to pages that do not exist.
+- **Missing record:** an inbox, email or domain that is gone, never existed or is not shared with the user gets an in-page state that says which of those applies and links to the list it belongs to. Errors that are not about the record (network, server) get a retry instead.
+
 ### Toasts (Sonner)
 
 - **Shape:** Rounded-md, elevated shadow, bottom-right placement.
