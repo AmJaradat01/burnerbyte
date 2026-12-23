@@ -25,9 +25,12 @@ import {
 import { EmailPreview } from "@/components/inbox/email-preview";
 import { InboxEmptyPreview } from "@/components/inbox/inbox-empty-preview";
 import {
-  ArrowLeft, Check, CheckCircle2, Copy, Mail, MailOpen, CheckCheck, Timer, Trash2, Wifi, WifiOff, XCircle, MailCheck, MailMinus,
+  ArrowLeft, Check, CheckCircle2, Copy, Inbox as InboxIcon, Mail, MailOpen, CheckCheck, ShieldOff, Timer, Trash2, Wifi, WifiOff, XCircle, MailCheck, MailMinus,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState } from "@/components/error-state";
+import { NotFoundState } from "@/components/not-found-state";
+import { isForbiddenResource, isMissingResource, retryUnlessMissing } from "@/lib/missing-resource";
 import type { BulkResult, EmailSummary, Email, Inbox, PaginatedResponse } from "@/types";
 import { errorMessage } from "@/lib/errors";
 
@@ -130,6 +133,34 @@ function SocketIndicator({ status }: { status: SocketStatus }) {
   );
 }
 
+/* ── Missing, off-limits or failed inbox ── */
+
+function InboxUnavailable({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  if (isMissingResource(error)) {
+    return (
+      <NotFoundState
+        icon={InboxIcon}
+        headingLevel={1}
+        title="Inbox not found"
+        description="This inbox does not exist. It may have expired and been removed, or been deleted."
+        primary={{ href: "/", label: "Go to your inboxes" }}
+      />
+    );
+  }
+  if (isForbiddenResource(error)) {
+    return (
+      <NotFoundState
+        icon={ShieldOff}
+        headingLevel={1}
+        title="No access to this inbox"
+        description="This inbox belongs to a team you are not a member of. Ask a team lead if you need it."
+        primary={{ href: "/", label: "Go to your inboxes" }}
+      />
+    );
+  }
+  return <ErrorState message="Failed to load this inbox" onRetry={onRetry} />;
+}
+
 /* ── Main page ── */
 
 const EMAILS_PER_PAGE = 30;
@@ -188,9 +219,10 @@ function InboxDetail() {
     setFilters({ ...DEFAULT_EMAIL_FILTERS, sort: filtersRef.current.sort });
   }, [setFilters]);
 
-  const { data: inbox, isError: inboxError } = useQuery({
+  const { data: inbox, error: inboxError, refetch: refetchInbox } = useQuery({
     queryKey: ["inbox", id],
     queryFn: () => api.get<Inbox>(`/inboxes/${id}`),
+    retry: retryUnlessMissing,
   });
 
   useEffect(() => {
@@ -200,17 +232,11 @@ function InboxDetail() {
     }
   }, [inbox, router]);
 
-  useEffect(() => {
-    if (inboxError) {
-      toast.error("This inbox has expired or was deleted");
-      router.replace("/");
-    }
-  }, [inboxError, router]);
-
   const { data: emailsData, isLoading: emailsLoading, isFetching: emailsFetching, isError: emailsError, refetch: refetchEmails } = useQuery({
     queryKey: ["emails", id, filterKey],
     queryFn: () => api.get<PaginatedResponse<EmailSummary>>(`/inboxes/${id}/emails`, emailFilterParams(filters, EMAILS_PER_PAGE)),
     placeholderData: (prev) => prev,
+    retry: retryUnlessMissing,
   });
 
   // The unfiltered total for the header, while a filter narrows the list.
@@ -399,7 +425,7 @@ function InboxDetail() {
     setTimeout(() => setCopied(false), 1500);
   };
 
-  if (inboxError) return null;
+  if (inboxError) return <InboxUnavailable error={inboxError} onRetry={() => refetchInbox()} />;
 
   const address = inbox?.full_address || inbox?.address || "";
   const emails = pageEmails;
