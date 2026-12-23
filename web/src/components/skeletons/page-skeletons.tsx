@@ -55,20 +55,22 @@ export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [
   description?: string;
   actions?: number[];
 }) {
+  // Pages with two header actions stack them under the title on phones.
+  const stacked = actions.length > 1;
   return (
-    <header className="flex items-start justify-between gap-4">
+    <header className={stacked ? "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4" : "flex items-start justify-between gap-4"}>
       <div className="flex items-center gap-3 min-w-0">
         <div className="h-9 w-9 rounded-lg bg-muted flex items-center justify-center shrink-0">
           <Icon className="h-4 w-4 text-muted-foreground" />
         </div>
         <div className="min-w-0">
           <h1 className="text-headline">{title}</h1>
-          {description ? <p className="text-sm text-muted-foreground">{description}</p> : <TextLine className="w-56 max-w-[50vw]" />}
+          {description ? <p className="text-sm text-muted-foreground">{description}</p> : <TextLine className="w-56 max-w-[30vw]" />}
         </div>
       </div>
       {actions.length > 0 && (
-        <div className="flex items-center gap-2 flex-wrap justify-end">
-          {actions.map((w, i) => <Skeleton key={i} className="h-8 shrink-0" style={{ width: w }} />)}
+        <div className={cn("flex min-w-0 items-center gap-2 flex-wrap", stacked ? "sm:justify-end" : "justify-end")}>
+          {actions.map((w, i) => <Skeleton key={i} className="h-8 max-w-full" style={{ width: w }} />)}
         </div>
       )}
     </header>
@@ -77,7 +79,7 @@ export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [
 
 /** A search field and a row of filter chips, as on the list pages. */
 function SearchAndChipsSkeleton({ chips, chipsFirst = false }: { chips: number[]; chipsFirst?: boolean }) {
-  const search = <Skeleton className="h-9 w-full max-w-sm flex-1" />;
+  const search = <Skeleton className="h-9 w-full sm:max-w-sm sm:flex-1" />;
   const chipRow = (
     <div className="flex flex-wrap items-center gap-1">
       {chips.map((w, i) => <Skeleton key={i} className="h-6" style={{ width: w }} />)}
@@ -94,45 +96,87 @@ function SearchAndChipsSkeleton({ chips, chipsFirst = false }: { chips: number[]
 
 export function DomainListSkeleton() {
   return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-7 w-7 rounded-md shrink-0" />
-            <Skeleton className="h-4 w-40" />
-            <Skeleton className="h-5 w-16 rounded-full ml-4" />
-            <div className="hidden sm:flex gap-1.5 ml-4">
-              <Skeleton className="h-5 w-10 rounded-full" />
-              <Skeleton className="h-5 w-10 rounded-full" />
+    <>
+      <div className="hidden sm:block rounded-xl border overflow-hidden">
+        <div className="divide-y">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-4 px-4 py-3">
+              <Skeleton className="h-7 w-7 rounded-md shrink-0" />
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-5 w-16 rounded-full ml-4" />
+              <div className="flex gap-1.5 ml-4">
+                <Skeleton className="h-5 w-10 rounded-full" />
+                <Skeleton className="h-5 w-10 rounded-full" />
+              </div>
+              <Skeleton className="h-4 w-12 ml-auto" />
+              <Skeleton className="h-4 w-16" />
             </div>
-            <Skeleton className="h-4 w-12 ml-auto" />
-            <Skeleton className="hidden sm:block h-4 w-16" />
+          ))}
+        </div>
+      </div>
+      {/* Phones: the stacked rows (name and status, records, actions). */}
+      <div className="sm:hidden rounded-xl border divide-y">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="space-y-2.5 p-4">
+            <div className="flex items-center gap-2">
+              <Skeleton className="h-4 w-4 rounded-sm" />
+              <Skeleton className="h-7 w-7 rounded-md" />
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-5 w-16 rounded-full ml-auto" />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Skeleton className="h-5 w-10 rounded-full" />
+              <Skeleton className="h-5 w-10 rounded-full" />
+              <Skeleton className="h-3.5 w-14" />
+              <Skeleton className="h-3.5 w-14 ml-auto" />
+            </div>
+            <Skeleton className="h-7 w-full" />
           </div>
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
 export function TeamGridSkeleton() {
   return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-8 w-8 rounded-md shrink-0" />
-            <div className="space-y-1 flex-1">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-3 w-20" />
+    <>
+      <div className="hidden sm:block rounded-xl border overflow-hidden">
+        <div className="divide-y">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-4 px-4 py-3">
+              <Skeleton className="h-8 w-8 rounded-md shrink-0" />
+              <div className="space-y-1 flex-1">
+                <Skeleton className="h-4 w-32" />
+                <Skeleton className="h-3 w-20" />
+              </div>
+              <Skeleton className="h-4 w-8" />
+              <Skeleton className="h-4 w-8" />
+              <Skeleton className="h-4 w-8" />
+              <Skeleton className="h-4 w-16" />
             </div>
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-16" />
+          ))}
+        </div>
+      </div>
+      {/* Phones: name and slug, then the counts. */}
+      <div className="sm:hidden rounded-xl border divide-y">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="flex items-start gap-3 p-4">
+            <Skeleton className="h-8 w-8 rounded-md shrink-0" />
+            <div className="flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-3 w-16" />
+              <div className="flex gap-3 pt-1">
+                <Skeleton className="h-3.5 w-16" />
+                <Skeleton className="h-3.5 w-16" />
+                <Skeleton className="h-3.5 w-14" />
+                <Skeleton className="h-3.5 w-12 ml-auto" />
+              </div>
+            </div>
           </div>
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -175,8 +219,8 @@ export function WebhookListSkeleton() {
         {Array.from({ length: 3 }).map((_, i) => (
           <div key={i} className="flex items-center gap-4 px-4 py-3">
             <Skeleton className="h-7 w-7 rounded-md shrink-0" />
-            <Skeleton className="h-4 w-48" />
-            <Skeleton className="h-5 w-16 rounded-full ml-4" />
+            <Skeleton className="h-4 w-48 min-w-0 shrink" />
+            <Skeleton className="hidden sm:block h-5 w-16 rounded-full ml-4" />
             <div className="hidden sm:flex gap-1 ml-4">
               <Skeleton className="h-4 w-14 rounded-full" />
               <Skeleton className="h-4 w-12 rounded-full" />
@@ -228,7 +272,7 @@ export function DomainsPageSkeleton() {
   return (
     <RouteLoading label="Loading domains" className="space-y-6">
       <PageHeaderSkeleton icon={Globe} title="Domains" actions={[118]} />
-      <SearchAndChipsSkeleton chips={[34, 60, 60]} />
+      <SearchAndChipsSkeleton chips={[36, 66, 58, 66, 56]} />
       <DomainListSkeleton />
     </RouteLoading>
   );
@@ -272,7 +316,7 @@ export function AuditPageSkeleton() {
 export function WebhooksPageSkeleton() {
   return (
     <RouteLoading label="Loading webhooks" className="space-y-6">
-      <PageHeaderSkeleton icon={Link2} title="Webhooks" actions={[160, 132]} />
+      <PageHeaderSkeleton icon={Link2} title="Webhooks" actions={[200, 150]} />
       <div className="flex h-[46px] items-center gap-2 rounded-xl border px-4">
         <Skeleton className="h-4 w-4" />
         <Skeleton className="h-4 w-40" />
@@ -285,7 +329,7 @@ export function WebhooksPageSkeleton() {
 export function ApiKeysPageSkeleton() {
   return (
     <RouteLoading label="Loading API keys" className="space-y-6">
-      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[160, 120]} />
+      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} />
       <ApiKeyListSkeleton />
     </RouteLoading>
   );
@@ -300,20 +344,15 @@ export function AdminOrgsPageSkeleton() {
   );
 }
 
-function SettingsCardSkeleton({ rows }: { rows: number }) {
+function SettingsCardHeaderSkeleton() {
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2">
-          <Skeleton className="h-7 w-7 rounded-md" />
-          <Skeleton className="h-4 w-40" />
-        </div>
-        <Skeleton className="h-3.5 w-64 max-w-full" />
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {Array.from({ length: rows }).map((_, i) => <Skeleton key={i} className="h-[58px] w-full rounded-lg" />)}
-      </CardContent>
-    </Card>
+    <CardHeader>
+      <div className="flex items-center gap-2">
+        <Skeleton className="h-7 w-7 rounded-md" />
+        <Skeleton className="h-4 w-40" />
+      </div>
+      <div className="flex h-5 items-center"><Skeleton className="h-3.5 w-64 max-w-full" /></div>
+    </CardHeader>
   );
 }
 
@@ -322,10 +361,35 @@ export function SettingsPageSkeleton() {
     <RouteLoading label="Loading settings" className="space-y-6">
       <PageHeaderSkeleton icon={Settings} title="Settings" description="Manage your organization, members, and system configuration." />
       <div className="flex flex-col gap-2">
-        <Skeleton className="h-9 w-full max-w-[460px] rounded-lg" />
-        <div className="mt-2 grid gap-6 md:grid-cols-2">
-          <SettingsCardSkeleton rows={4} />
-          <SettingsCardSkeleton rows={5} />
+        <Skeleton className="h-9 w-full max-w-[422px] rounded-lg" />
+        <div className="grid gap-6 md:grid-cols-2">
+          {/* Organization: logo and name, then three fields. */}
+          <Card>
+            <SettingsCardHeaderSkeleton />
+            <CardContent className="space-y-4">
+              <div className="flex items-center gap-4 pb-2">
+                <Skeleton className="h-14 w-14 rounded-lg" />
+                <div className="space-y-1.5">
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-3 w-16" />
+                  <Skeleton className="h-3 w-28" />
+                </div>
+              </div>
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="space-y-2">
+                  <div className="flex h-3.5 items-center"><Skeleton className="h-3 w-16" /></div>
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+          {/* Policies: one row per policy. */}
+          <Card>
+            <SettingsCardHeaderSkeleton />
+            <CardContent className="space-y-3">
+              {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[58px] w-full rounded-lg" />)}
+            </CardContent>
+          </Card>
         </div>
       </div>
     </RouteLoading>
@@ -339,7 +403,7 @@ function StatTileSkeleton() {
         <Skeleton className="h-3 w-24" />
         <Skeleton className="h-8 w-8 rounded-lg" />
       </div>
-      <Skeleton className="h-7 w-28" />
+      <div className="flex h-8 items-center"><Skeleton className="h-7 w-28" /></div>
       <div className="mt-1.5 h-4 flex items-center"><Skeleton className="h-3 w-24" /></div>
     </div>
   );
@@ -390,7 +454,7 @@ export function DashboardPageSkeleton() {
     <RouteLoading label="Loading the dashboard" className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <div className="flex h-8 items-center"><Skeleton className="h-6 w-64 max-w-full" /></div>
+          <div className="flex h-[35px] items-center"><Skeleton className="h-7 w-[400px] max-w-full" /></div>
           <div className="mt-1 flex h-5 items-center"><Skeleton className="h-3.5 w-40" /></div>
         </div>
         <div className="flex items-center gap-2">
@@ -457,19 +521,22 @@ export function InboxHomeSkeleton() {
   return (
     <RouteLoading label="Loading your inboxes" className="space-y-6">
       <div>
-        <div className="flex h-8 items-center"><Skeleton className="h-6 w-64 max-w-full" /></div>
+        <div className="flex h-[35px] items-center"><Skeleton className="h-7 w-[400px] max-w-full" /></div>
         <div className="mt-1.5 flex h-5 items-center"><Skeleton className="h-3.5 w-72 max-w-full" /></div>
       </div>
-      <div className="flex flex-col items-center gap-4 py-4">
-        <Skeleton className="h-[52px] w-[min(100%,420px)] rounded-2xl" />
-        <div className="flex gap-2">
-          <Skeleton className="h-10 w-40" />
-          <Skeleton className="h-10 w-28" />
+      {/* Quick create: the address, the create row and the shortcut hint. */}
+      <div className="flex flex-col items-center gap-5 py-4">
+        <Skeleton className="h-16 w-[572px] max-w-full rounded-2xl" />
+        <div className="flex flex-wrap justify-center gap-2">
+          <Skeleton className="h-11 w-[202px]" />
+          <Skeleton className="h-11 w-[130px]" />
+          <Skeleton className="h-11 w-[104px]" />
         </div>
+        <Skeleton className="h-4 w-36" />
       </div>
       <div>
         <div className="flex items-center justify-between gap-3 mb-4">
-          <Skeleton className="h-5 w-32" />
+          <Skeleton className="h-6 w-36" />
           <Skeleton className="h-9 w-44 sm:w-56" />
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -511,7 +578,7 @@ export function InboxDetailSkeleton() {
           <div className="flex items-center gap-3 min-w-0">
             <Skeleton className="h-8 w-8 shrink-0" />
             <div className="flex items-center gap-2">
-              <Skeleton className="h-8 w-8 rounded-lg" />
+              <Skeleton className="h-9 w-9 rounded-lg" />
               <div className="space-y-1.5">
                 <Skeleton className="h-5 w-48" />
                 <Skeleton className="h-4 w-32" />
