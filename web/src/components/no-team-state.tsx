@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { EmptyState } from "@/components/empty-state";
 import { Users } from "lucide-react";
 
@@ -11,7 +11,7 @@ import { Users } from "lucide-react";
  * the page (e.g. "Webhooks", "API keys").
  */
 export function NoTeamState({ resource }: { resource: string }) {
-  const router = useRouter();
+  const router = useGuardedRouter();
   return (
     <EmptyState
       icon={Users}

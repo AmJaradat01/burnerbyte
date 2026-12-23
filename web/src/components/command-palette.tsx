@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef, type ElementType } from "react";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/auth-store";
@@ -80,7 +80,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recents, setRecents] = useState<string[]>(readRecents);
-  const router = useRouter();
+  const router = useGuardedRouter();
   const manageHrefs = useManageNav();
   const logout = useAuthStore((s) => s.logout);
   const listRef = useRef<HTMLDivElement>(null);
@@ -152,6 +152,9 @@ export function CommandPalette() {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
     } else if (e.key === "Enter" && groupedFiltered.length > 0) {
+      // The Enter is used up here: it must not go on to press a button that
+      // takes focus meanwhile (the unsaved-changes prompt).
+      e.preventDefault();
       executeItem(groupedFiltered[selectedIndex]);
     }
   };

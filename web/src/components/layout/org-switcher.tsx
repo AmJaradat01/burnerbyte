@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { guardNavigation } from "@/lib/navigation-guard";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { useOrgStore } from "@/stores/org-store";
@@ -38,10 +39,14 @@ export function OrgSwitcher({ compact = false }: { compact?: boolean }) {
 
   const switchTo = (org: Organization) => {
     if (org.id === currentOrg.id) return;
-    setCurrentOrg(org);
-    // Org-scoped data of the previous org must not leak into the new view.
-    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "roles" && q.queryKey[0] !== "sso-status" });
-    router.push("/");
+    // Switching replaces everything on the page, so unsaved edits are asked
+    // about before the switch, not after.
+    guardNavigation(() => {
+      setCurrentOrg(org);
+      // Org-scoped data of the previous org must not leak into the new view.
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "roles" && q.queryKey[0] !== "sso-status" });
+      router.push("/");
+    });
   };
 
   const card = (
