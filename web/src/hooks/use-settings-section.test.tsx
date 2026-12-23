@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { useState } from "react";
 
 const nav = vi.hoisted(() => ({
@@ -107,12 +107,13 @@ describe("useSettingsSection", () => {
     expect(screen.getByText("make clean")).toBeInTheDocument();
   });
 
-  it("switches after the user discards", () => {
+  it("switches after the user discards", async () => {
     renderHarness();
     fireEvent.click(screen.getByText("make dirty"));
     fireEvent.click(screen.getByText("go sso"));
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-    expect(nav.push).toHaveBeenCalledWith("/settings?section=sso", { scroll: false });
+    // The switch waits for the Back-button hold to be released.
+    await waitFor(() => expect(nav.push).toHaveBeenCalledWith("/settings?section=sso", { scroll: false }));
     expect(screen.getByTestId("active")).toHaveTextContent("sso");
   });
 
@@ -133,14 +134,14 @@ describe("useSettingsSection", () => {
     expect(screen.getByTestId("active")).toHaveTextContent("sso");
   });
 
-  it("applies a held back/forward step once the user discards", () => {
+  it("applies a held back/forward step once the user discards", async () => {
     setUrl("section=sso");
     const { rerenderSame } = renderHarness();
     fireEvent.click(screen.getByText("make dirty"));
     setUrl("section=general");
     rerenderSame();
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-    expect(screen.getByTestId("active")).toHaveTextContent("general");
+    await waitFor(() => expect(screen.getByTestId("active")).toHaveTextContent("general"));
     expect(nav.replace).not.toHaveBeenCalled();
   });
 
