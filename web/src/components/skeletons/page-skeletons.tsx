@@ -48,12 +48,14 @@ function TextLine({ className }: { className: string }) {
 
 /** The header the list pages share: icon tile, title, a description line
  *  and the action buttons on the right (widths in pixels). */
-export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [] }: {
+export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [], phoneDescriptionLines = 1 }: {
   icon: LucideIcon;
   title: string;
   /** Static description text; a bar when the page computes it. */
   description?: string;
   actions?: number[];
+  /** Lines the computed description takes on a phone, where a long summary wraps. */
+  phoneDescriptionLines?: number;
 }) {
   // Pages with two header actions stack them under the title on phones.
   const stacked = actions.length > 1;
@@ -65,12 +67,20 @@ export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [
         </div>
         <div className="min-w-0">
           <h1 className="text-headline">{title}</h1>
-          {description ? <p className="text-sm text-muted-foreground">{description}</p> : <TextLine className="w-56 max-w-[30vw]" />}
+          {description ? <p className="text-sm text-muted-foreground">{description}</p> : (
+            <>
+              <TextLine className="w-56 max-w-[30vw]" />
+              {Array.from({ length: phoneDescriptionLines - 1 }).map((_, i) => (
+                <div key={i} className="sm:hidden"><TextLine className="w-32" /></div>
+              ))}
+            </>
+          )}
         </div>
       </div>
       {actions.length > 0 && (
         <div className={cn("flex min-w-0 items-center gap-2 flex-wrap", stacked ? "sm:justify-end" : "justify-end")}>
-          {actions.map((w, i) => <Skeleton key={i} className="h-8 max-w-full" style={{ width: w }} />)}
+          {/* Stacked pages carry a team select and a full-size button, 40px tall. */}
+          {actions.map((w, i) => <Skeleton key={i} className={cn(stacked ? "h-10" : "h-8", "max-w-full")} style={{ width: w }} />)}
         </div>
       )}
     </header>
@@ -337,7 +347,12 @@ export function WebhooksPageSkeleton() {
 export function ApiKeysPageSkeleton() {
   return (
     <RouteLoading label="Loading API keys" className="space-y-6">
-      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} />
+      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} phoneDescriptionLines={2} />
+      {/* The select-all bar a key manager sees above the list. */}
+      <div className="flex h-[38px] items-center gap-2 rounded-lg border px-3">
+        <Skeleton className="h-4 w-4" />
+        <Skeleton className="h-3.5 w-36" />
+      </div>
       <ApiKeyListSkeleton />
     </RouteLoading>
   );
@@ -375,7 +390,7 @@ function SettingsNavSkeleton({ groups }: { groups: number[] }) {
     <>
       <div className="lg:hidden space-y-1.5">
         <div className="flex h-4 items-center"><Skeleton className="h-3 w-12" /></div>
-        <Skeleton className="h-10 w-full rounded-md" />
+        <Skeleton className="h-9 w-full rounded-md" />
       </div>
       <div className="hidden lg:block space-y-5">
         {groups.map((count, g) => (

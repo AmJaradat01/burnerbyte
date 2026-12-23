@@ -44,3 +44,31 @@ describe("settings placeholder", () => {
     expect(labels(container)).toBe(0);
   });
 });
+
+describe("team-scoped list placeholders", () => {
+  // The header stacks its team select and full-size button on phones, so the
+  // action bars must be as tall as the button for the list not to move.
+  it.each([
+    ["ApiKeysPageSkeleton", skeletons.ApiKeysPageSkeleton],
+    ["WebhooksPageSkeleton", skeletons.WebhooksPageSkeleton],
+  ])("%s reserves full-height header actions", (_, C) => {
+    const { container } = render(<C />);
+    const actions = container.querySelectorAll("header > div:last-child > *");
+    expect(actions).toHaveLength(2);
+    actions.forEach((a) => expect(a).toHaveClass("h-10"));
+  });
+
+  it("API keys reserves the select-all bar and a wrapped summary line on phones", () => {
+    const { container } = render(<skeletons.ApiKeysPageSkeleton />);
+    expect(container.querySelectorAll("header .sm\\:hidden")).toHaveLength(1);
+    expect(container.querySelector(".h-\\[38px\\].rounded-lg.border")).not.toBeNull();
+  });
+
+  it("single-action headers keep their compact bars", () => {
+    const { container } = render(<skeletons.DomainsPageSkeleton />);
+    const actions = container.querySelectorAll("header > div:last-child > *");
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toHaveClass("h-8");
+    expect(container.querySelectorAll("header .sm\\:hidden")).toHaveLength(0);
+  });
+});

@@ -37,7 +37,7 @@ export function SettingsNav({
       <div className="lg:hidden space-y-1.5">
         <Label htmlFor="settings-section-select" className="text-xs text-muted-foreground">Section</Label>
         <Select value={active} onValueChange={(v) => onSelect(v as SettingsSectionKey)}>
-          <SelectTrigger id="settings-section-select" className="w-full h-10">
+          <SelectTrigger id="settings-section-select" className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
