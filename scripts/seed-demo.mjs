@@ -10,7 +10,7 @@
 // stack cannot produce are written to the database directly with psql:
 //
 //   * DNS verification of the demo domains (they do not exist in DNS),
-//   * 30 days of analytics history and webhook delivery history (they need
+//   * 13 months of analytics history and webhook delivery history (they need
 //     time, or a reachable webhook receiver, to accumulate),
 //   * webhooks whose demo host does not resolve on this machine (the API
 //     resolves the hostname on create; the row is then inserted directly),
@@ -409,50 +409,105 @@ async function main() {
   await api("POST", "/inboxes", { domain_assignment_id: qaAssignment.id, alias: "regression-1842", ttl: "1h" }, { token: diego });
 
   log("analytics history");
-  // 30 days of history plus a typical day for today, on top of what the mail
-  // above added: weekday-heavy volume with a gentle upward trend.
+  // Thirteen months of history on top of what the mail above added, so every
+  // range of the analytics page (up to 12 months, compared with the period
+  // before) has data: weekday-heavy volume growing over the year, quieter in
+  // August and over the year-end holidays, around 200,000 emails and 5,000
+  // inboxes in all. Each day is spread over 15-minute buckets with a working
+  // hours profile (UTC) and split across the teams; the daily, hourly and
+  // per-domain tables and the all-time counters are derived from the same
+  // buckets, so every chart agrees. Nothing is written after "now".
+  const DAY = 86400000;
+  const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+  const first = new Date(Date.UTC(today.getUTCFullYear() - 1, today.getUTCMonth() - 1, today.getUTCDate()));
+  const span = Math.round((today - first) / DAY);
   const days = [];
-  for (let g = 30; g >= 0; g--) {
-    const d = new Date(Date.now() - g * 86400000);
+  for (let g = span; g >= 0; g--) {
+    const d = new Date(today.getTime() - g * DAY);
+    const progress = (span - g) / span;
     const weekend = d.getUTCDay() === 0 || d.getUTCDay() === 6;
-    const emails = (weekend ? 40 : 56) + (30 - g) * 3 + ((g * 17) % 23) + (g === 0 ? 25 : 0);
-    const inboxesCreated = (weekend ? 10 : 14) + Math.round((30 - g) / 3) + ((g * 7) % 9);
-    days.push({ date: d.toISOString().slice(0, 10), emails, inboxes: inboxesCreated, bytes: emails * 18500 });
+    const month = d.getUTCMonth();
+    const season = month === 7 ? 0.8 : month === 11 && d.getUTCDate() >= 22 ? 0.6 : month === 0 && d.getUTCDate() <= 2 ? 0.65 : 1;
+    const noise = 1 + (((g * 17) % 23) - 11) / 100;
+    const emails = Math.round((weekend ? 320 : 560) * (0.55 + 0.85 * progress) * season * noise);
+    const inboxes = Math.round(emails / 38) + ((g * 7) % 5);
+    const size = 15800 + ((month * 733) % 4000);
+    days.push(`(${q(d.toISOString().slice(0, 10))}::date, ${emails}, ${inboxes}, ${size})`);
   }
-  const add = (cols) => cols.map((c) => `${c} = t.${c} + excluded.${c}`).join(", ");
-  const rows = (fn) => days.flatMap(fn).join(",\n");
-  sql(`INSERT INTO daily_email_stats AS t (org_id, date, emails_received, inboxes_created, storage_bytes) VALUES
-       ${rows((d) => [`(${q(org.id)}, ${q(d.date)}, ${d.emails}, ${d.inboxes}, ${d.bytes})`])}
-       ON CONFLICT (org_id, date) DO UPDATE SET ${add(["emails_received", "inboxes_created", "storage_bytes"])}`);
-  const domainShare = [[DOMAINS.main, 0.68], [DOMAINS.qa, 0.32]];
-  sql(`INSERT INTO daily_domain_email_stats AS t (org_id, date, domain_name, emails_received) VALUES
-       ${rows((d) => domainShare.map(([n, f]) => `(${q(org.id)}, ${q(d.date)}, ${q(n)}, ${Math.round(d.emails * f)})`))}
-       ON CONFLICT (org_id, date, domain_name) DO UPDATE SET ${add(["emails_received"])}`);
-  const senders = [["shop.example", 0.34], ["accounts.example", 0.22], ["workspace.example", 0.15], ["billing.example", 0.12], ["notifications.example", 0.1], ["newsletter.example", 0.07]];
-  sql(`INSERT INTO daily_sender_domain_stats AS t (org_id, date, sender_domain, emails_received) VALUES
-       ${rows((d) => senders.map(([n, f]) => `(${q(org.id)}, ${q(d.date)}, ${q(n)}, ${Math.max(1, Math.round(d.emails * f))})`))}
-       ON CONFLICT (org_id, date, sender_domain) DO UPDATE SET ${add(["emails_received"])}`);
   const teamShare = [[teams.Platform, 0.38], [teams.QA, 0.31], [teams.Growth, 0.19], [teams.Support, 0.12]];
-  sql(`INSERT INTO daily_team_email_stats AS t (team_id, date, emails_received, inboxes_created, storage_bytes) VALUES
-       ${rows((d) => teamShare.map(([id, f]) => `(${q(id)}, ${q(d.date)}, ${Math.round(d.emails * f)}, ${Math.max(1, Math.round(d.inboxes * f))}, ${Math.round(d.bytes * f)})`))}
-       ON CONFLICT (team_id, date) DO UPDATE SET ${add(["emails_received", "inboxes_created", "storage_bytes"])}`);
-  // Hour of day over the last week: busy in working hours, quiet at night.
-  const hourly = [];
-  for (const d of days.slice(-8)) {
-    for (let h = 0; h < 24; h++) {
-      const n = h >= 8 && h <= 18 ? 2 + ((h * 5 + d.emails) % 6) + ([10, 11, 14].includes(h) ? 4 : 0) : h >= 6 && h <= 21 ? (h + d.emails) % 3 : 0;
-      if (n > 0) hourly.push(`(${q(org.id)}, ${q(d.date)}, ${h}, ${n})`);
-    }
-  }
-  sql(`INSERT INTO hourly_email_stats AS t (org_id, date, hour, emails_received) VALUES ${hourly.join(",\n")}
-       ON CONFLICT (org_id, date, hour) DO UPDATE SET ${add(["emails_received"])}`);
-  const total = (k, f = 1) => days.reduce((a, d) => a + Math.round(d[k] * f), 0);
-  sql(`INSERT INTO org_analytics_counters AS t (org_id, total_emails_received, total_inboxes_created, total_storage_bytes)
-       VALUES (${q(org.id)}, ${total("emails")}, ${total("inboxes")}, ${total("bytes")})
-       ON CONFLICT (org_id) DO UPDATE SET ${add(["total_emails_received", "total_inboxes_created", "total_storage_bytes"])}`);
-  sql(`INSERT INTO team_analytics_counters AS t (team_id, total_emails_received, total_inboxes_created, total_storage_bytes) VALUES
-       ${teamShare.map(([id, f]) => `(${q(id)}, ${total("emails", f)}, ${total("inboxes", f)}, ${total("bytes", f)})`).join(",\n")}
-       ON CONFLICT (team_id) DO UPDATE SET ${add(["total_emails_received", "total_inboxes_created", "total_storage_bytes"])}`);
+  let cum = 0;
+  const teamCuts = teamShare.map(([id, f]) => { const lo = cum; cum += f; return `(${q(id)}::uuid, ${lo}, ${Math.min(cum, 1)})`; }).join(", ");
+  const domainShare = [[DOMAINS.main, 0.68], [DOMAINS.qa, 0.32]];
+  const senders = [["shop.example", 0.34], ["accounts.example", 0.22], ["workspace.example", 0.15], ["billing.example", 0.12], ["notifications.example", 0.1], ["newsletter.example", 0.07]];
+  const shares = (list) => list.map(([n, f]) => `(${q(n)}, ${f})`).join(", ");
+  sql(`
+    CREATE TEMP TABLE seed_q AS
+    WITH days(date, emails, inboxes, size) AS (VALUES ${days.join(",\n")}),
+    w AS (
+      SELECT qi, CASE WHEN qi / 4 BETWEEN 7 AND 16 THEN 10 WHEN qi / 4 BETWEEN 5 AND 20 THEN 4 ELSE 1 END
+                 + CASE WHEN qi / 4 IN (9, 10, 13) THEN 4 ELSE 0 END AS w
+      FROM generate_series(0, 95) qi
+    ),
+    wc AS (SELECT qi, SUM(w) OVER (ORDER BY qi) AS hi, SUM(w) OVER (ORDER BY qi) - w AS lo, SUM(w) OVER () AS tot FROM w)
+    SELECT (d.date + wc.qi * INTERVAL '15 minutes') AT TIME ZONE 'UTC' AS bucket,
+           (floor(d.emails * wc.hi::numeric / wc.tot) - floor(d.emails * wc.lo::numeric / wc.tot))::int AS e,
+           (floor(d.inboxes * wc.hi::numeric / wc.tot) - floor(d.inboxes * wc.lo::numeric / wc.tot))::int AS i,
+           d.size
+    FROM days d CROSS JOIN wc;
+    DELETE FROM seed_q WHERE (e = 0 AND i = 0) OR bucket > now();
+
+    -- Each bucket's emails and inboxes are dealt to the teams by their
+    -- share, starting from a different point per bucket so small counts do
+    -- not all land on one team; the parts always add up to the bucket.
+    CREATE TEMP TABLE seed_team AS
+    SELECT t.id AS team_id, b.bucket,
+           (floor(b.e * t.hi + b.r) - floor(b.e * t.lo + b.r))::int AS e,
+           (floor(b.i * t.hi + b.r) - floor(b.i * t.lo + b.r))::int AS i,
+           b.size
+    FROM (SELECT *, (EXTRACT(EPOCH FROM bucket)::bigint / 900 * 0.6180339887) % 1 AS r FROM seed_q) b
+    CROSS JOIN (VALUES ${teamCuts}) AS t(id, lo, hi);
+    DELETE FROM seed_team WHERE e = 0 AND i = 0;
+
+    INSERT INTO org_activity_buckets AS t (org_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+    SELECT ${q(org.id)}, bucket, e, i, e::bigint * size FROM seed_q
+    ON CONFLICT (org_id, bucket_start) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received,
+      inboxes_created = t.inboxes_created + excluded.inboxes_created, storage_bytes = t.storage_bytes + excluded.storage_bytes;
+    INSERT INTO team_activity_buckets AS t (team_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+    SELECT team_id, bucket, e, i, e::bigint * size FROM seed_team
+    ON CONFLICT (team_id, bucket_start) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received,
+      inboxes_created = t.inboxes_created + excluded.inboxes_created, storage_bytes = t.storage_bytes + excluded.storage_bytes;
+
+    INSERT INTO daily_email_stats AS t (org_id, date, emails_received, inboxes_created, storage_bytes)
+    SELECT ${q(org.id)}, (bucket AT TIME ZONE 'UTC')::date, SUM(e), SUM(i), SUM(e::bigint * size) FROM seed_q GROUP BY 2
+    ON CONFLICT (org_id, date) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received,
+      inboxes_created = t.inboxes_created + excluded.inboxes_created, storage_bytes = t.storage_bytes + excluded.storage_bytes;
+    INSERT INTO hourly_email_stats AS t (org_id, date, hour, emails_received)
+    SELECT ${q(org.id)}, (bucket AT TIME ZONE 'UTC')::date, EXTRACT(HOUR FROM bucket AT TIME ZONE 'UTC')::int, SUM(e)
+    FROM seed_q GROUP BY 2, 3 HAVING SUM(e) > 0
+    ON CONFLICT (org_id, date, hour) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received;
+    INSERT INTO daily_team_email_stats AS t (team_id, date, emails_received, inboxes_created, storage_bytes)
+    SELECT team_id, (bucket AT TIME ZONE 'UTC')::date, SUM(e), SUM(i), SUM(e::bigint * size) FROM seed_team GROUP BY 1, 2
+    ON CONFLICT (team_id, date) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received,
+      inboxes_created = t.inboxes_created + excluded.inboxes_created, storage_bytes = t.storage_bytes + excluded.storage_bytes;
+    INSERT INTO daily_domain_email_stats AS t (org_id, date, domain_name, emails_received)
+    SELECT ${q(org.id)}, d.date, s.name, round(d.e * s.f)::int
+    FROM (SELECT (bucket AT TIME ZONE 'UTC')::date AS date, SUM(e) AS e FROM seed_q GROUP BY 1) d
+    CROSS JOIN (VALUES ${shares(domainShare)}) AS s(name, f)
+    ON CONFLICT (org_id, date, domain_name) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received;
+    INSERT INTO daily_sender_domain_stats AS t (org_id, date, sender_domain, emails_received)
+    SELECT ${q(org.id)}, d.date, s.name, greatest(1, round(d.e * s.f))::int
+    FROM (SELECT (bucket AT TIME ZONE 'UTC')::date AS date, SUM(e) AS e FROM seed_q GROUP BY 1) d
+    CROSS JOIN (VALUES ${shares(senders)}) AS s(name, f)
+    ON CONFLICT (org_id, date, sender_domain) DO UPDATE SET emails_received = t.emails_received + excluded.emails_received;
+
+    INSERT INTO org_analytics_counters AS t (org_id, total_emails_received, total_inboxes_created, total_storage_bytes)
+    SELECT ${q(org.id)}, SUM(e), SUM(i), SUM(e::bigint * size) FROM seed_q
+    ON CONFLICT (org_id) DO UPDATE SET total_emails_received = t.total_emails_received + excluded.total_emails_received,
+      total_inboxes_created = t.total_inboxes_created + excluded.total_inboxes_created, total_storage_bytes = t.total_storage_bytes + excluded.total_storage_bytes;
+    INSERT INTO team_analytics_counters AS t (team_id, total_emails_received, total_inboxes_created, total_storage_bytes)
+    SELECT team_id, SUM(e), SUM(i), SUM(e::bigint * size) FROM seed_team GROUP BY 1
+    ON CONFLICT (team_id) DO UPDATE SET total_emails_received = t.total_emails_received + excluded.total_emails_received,
+      total_inboxes_created = t.total_inboxes_created + excluded.total_inboxes_created, total_storage_bytes = t.total_storage_bytes + excluded.total_storage_bytes;`);
 
   log(`done. Sign in as ${OWNER.email} with the seed password.`);
 }
