@@ -58,6 +58,17 @@ describe("OrgDangerZone", () => {
     expect(nav.push).toHaveBeenCalledWith("/");
   });
 
+  it("explains a delete that lost to concurrent changes", async () => {
+    useAuthStore.setState({ user: pwLinked } as never);
+    mocked.del.mockRejectedValue(new ApiError("the data being changed kept changing while the operation ran; try again", 409, { code: "concurrent_changes" }));
+    renderWithClient(<OrgDangerZone org={org} onDeleted={vi.fn()} />);
+    openDialog();
+    fireEvent.change(screen.getByLabelText(/enter your password/i), { target: { value: "hunter2" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /delete organization/i }).at(-1)!);
+    expect(await screen.findByText("Someone else changed this at the same time; try again.")).toBeInTheDocument();
+    expect(nav.push).not.toHaveBeenCalled();
+  });
+
   it("offers a passwordless account a re-authentication that returns to settings", async () => {
     useAuthStore.setState({ user: ssoOnly } as never);
     mocked.del.mockRejectedValue(new ApiError("sign in again", 403, { code: "reauth_required", max_age_seconds: 600 }));

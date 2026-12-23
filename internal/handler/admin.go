@@ -118,6 +118,7 @@ func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	if err := h.authSvc.DeleteUser(r.Context(), userID); err != nil {
 		var blockedErr *service.AccountDeletionBlockedError
 		switch {
+		case writeConcurrentChanges(w, err):
 		case errors.As(err, &blockedErr):
 			writeDeletionBlocked(w, blockedErr)
 		case errors.Is(err, postgres.ErrNotFound):

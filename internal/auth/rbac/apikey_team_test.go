@@ -9,6 +9,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
 // An API key is bound to the team it was issued for. Its creator here is an
@@ -91,11 +92,21 @@ func TestRequireTeamPermissionCtx_APIKeyScopesAndCreatorRole(t *testing.T) {
 
 func TestTeamInOrg(t *testing.T) {
 	orgID := uuid.New()
+	ctx := context.Background()
 	checker := NewChecker(&mockOrgMembershipRepo{}, &mockTeamMembershipRepo{teamOrgID: orgID}, nil)
-	if !checker.TeamInOrg(context.Background(), orgID, uuid.New()) {
-		t.Fatal("team in its org reported outside")
+	if in, err := checker.TeamInOrg(ctx, orgID, uuid.New()); !in || err != nil {
+		t.Fatalf("team in its org: %v, %v", in, err)
 	}
-	if checker.TeamInOrg(context.Background(), uuid.New(), uuid.New()) {
-		t.Fatal("team reported inside another org")
+	if in, err := checker.TeamInOrg(ctx, uuid.New(), uuid.New()); in || err != nil {
+		t.Fatalf("team in another org: %v, %v", in, err)
+	}
+	gone := NewChecker(&mockOrgMembershipRepo{}, &mockTeamMembershipRepo{teamOrgErr: postgres.ErrNotFound}, nil)
+	if in, err := gone.TeamInOrg(ctx, orgID, uuid.New()); in || err != nil {
+		t.Fatalf("missing team: %v, %v", in, err)
+	}
+	// A failed lookup is not "outside the org".
+	broken := NewChecker(&mockOrgMembershipRepo{}, &mockTeamMembershipRepo{teamOrgErr: errors.New("db down")}, nil)
+	if in, err := broken.TeamInOrg(ctx, orgID, uuid.New()); in || !errors.Is(err, ErrCheckFailed) {
+		t.Fatalf("failed lookup: %v, %v; want ErrCheckFailed", in, err)
 	}
 }

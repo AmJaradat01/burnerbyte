@@ -1,11 +1,9 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -66,6 +64,21 @@ type conflictError struct{ msg string }
 func (e *conflictError) Error() string        { return e.msg }
 func (e *conflictError) Is(target error) bool { return target == postgres.ErrConflict }
 
+// ErrConcurrentChanges matches the error an operation gives up with after
+// restarting a few times because concurrent requests kept changing the rows
+// it was about to delete (an org, team or domain delete or transfer whose
+// users kept changing, an account whose roles kept changing). Nothing was
+// changed; trying again normally succeeds. Handlers answer 409 with code
+// "concurrent_changes".
+var ErrConcurrentChanges = errors.New("concurrent changes")
+
+type concurrentChangesError struct{ msg string }
+
+func (e *concurrentChangesError) Error() string        { return e.msg }
+func (e *concurrentChangesError) Is(target error) bool { return target == ErrConcurrentChanges }
+
+func concurrentChanges(msg string) error { return &concurrentChangesError{msg: msg} }
+
 // Sentinel errors shared by services and matched by handlers.
 var (
 	// ErrNotOrgMember is returned when a user being added to a team (or
@@ -93,16 +106,10 @@ var (
 	ErrInviterGone error = &conflictError{msg: "the inviting account was deleted; the invite was not created"}
 )
 
-// lockUserAccess takes postgres.LockUserAccess for each user, in id order so
-// two callers locking overlapping sets cannot deadlock.
+// lockUserAccess takes postgres.LockUserAccess for each user (their
+// buckets, in ascending order, so two callers locking overlapping sets
+// cannot deadlock).
 func lockUserAccess(ctx context.Context, tx pgx.Tx, userIDs ...uuid.UUID) error {
-	ids := slices.Clone(userIDs)
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	ids = slices.Compact(ids)
-	for _, id := range ids {
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockUserAccess, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := postgres.LockUsersAccess(ctx, tx, userIDs...)
+	return err
 }

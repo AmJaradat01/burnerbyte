@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Archive, ArchiveRestore, ArrowRightLeft, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { isValidTTL } from "@/lib/assignments";
 import { teamSettingsPatch, type TeamSettingsForm } from "@/lib/team-settings";
 import { useOrgStore } from "@/stores/org-store";
@@ -223,7 +224,7 @@ function DeleteTeamDialog({ orgId, team, canPreview, onDone }: { orgId: string; 
   const del = useMutation({
     mutationFn: () => api.del(`/orgs/${orgId}/teams/${team.id}`),
     onSuccess: () => { setOpen(false); onDone(); toast.success("Team deleted"); },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to delete team"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to delete team")),
   });
 
   return (
@@ -276,7 +277,7 @@ function TransferTeamDialog({ orgId, team, onDone }: { orgId: string; team: Team
       });
       onDone();
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to transfer team"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to transfer team")),
   });
 
   return (

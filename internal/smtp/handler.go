@@ -38,6 +38,11 @@ type InboundEmail struct {
 	Attachments  []InboundAttachment
 	ReceivedAt   time.Time
 	ConnectingIP string
+
+	// htmlSanitized reports that BodyHTML has already been through
+	// sanitizeBodyHTML. The spool worker sanitises once per message and
+	// sets it, so Process does not repeat the work for every recipient.
+	htmlSanitized bool
 }
 
 type InboundAttachment struct {
@@ -212,10 +217,11 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	// Basic spam scoring
 	spamScore := calcSpamScore(ctx, email, h.spf)
 
-	// Sanitize HTML body to prevent stored XSS
+	// Sanitize HTML body to prevent stored XSS (unless the caller already
+	// did, once for the whole message).
 	sanitizedHTML := email.BodyHTML
-	if sanitizedHTML != "" {
-		sanitizedHTML = htmlSanitizer.Sanitize(sanitizedHTML)
+	if sanitizedHTML != "" && !email.htmlSanitized {
+		sanitizedHTML = sanitizeBodyHTML(ctx, sanitizedHTML, defaultSanitizeTimeout)
 	}
 
 	// Determine if attachments are expected (optimistic flag)

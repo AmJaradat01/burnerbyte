@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -126,4 +127,34 @@ func inboxActive(t *testing.T, pool *pgxpool.Pool, inboxID uuid.UUID) bool {
 func newAssignmentSvcDB(pool *pgxpool.Pool, redis RedisInboxDeleter) *DomainAssignmentService {
 	return NewDomainAssignmentService(pool, postgres.NewDomainAssignmentRepo(pool), postgres.NewDomainRepo(pool),
 		postgres.NewOrgRepo(pool), postgres.NewTeamRepo(pool), postgres.NewInboxRepo(pool), redis, testDefaults())
+}
+
+// seedUserInBucket inserts a user whose id falls in the given
+// LockUserAccess bucket.
+func seedUserInBucket(t *testing.T, pool *pgxpool.Pool, bucket int32) uuid.UUID {
+	t.Helper()
+	for {
+		id := uuid.New()
+		if postgres.UserAccessBucket(id) != bucket {
+			continue
+		}
+		mustExec(t, pool, `INSERT INTO users (id, email, display_name, email_verified) VALUES ($1,$2,$3,false)`,
+			id, "b-"+id.String()[:12]+"@corp.com", "User "+id.String()[:8])
+		return id
+	}
+}
+
+// seedUserOutsideBuckets inserts a user whose LockUserAccess bucket is not
+// one of taken.
+func seedUserOutsideBuckets(t *testing.T, pool *pgxpool.Pool, taken []int32) uuid.UUID {
+	t.Helper()
+	for {
+		id := uuid.New()
+		if slices.Contains(taken, postgres.UserAccessBucket(id)) {
+			continue
+		}
+		mustExec(t, pool, `INSERT INTO users (id, email, display_name, email_verified) VALUES ($1,$2,$3,false)`,
+			id, "b-"+id.String()[:12]+"@corp.com", "User "+id.String()[:8])
+		return id
+	}
 }

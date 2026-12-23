@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { useRoles } from "@/hooks/use-roles";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useOrgStore } from "@/stores/org-store";
@@ -75,7 +76,7 @@ export function TeamMembersTab({
     mutationFn: ({ uid, role }: { uid: string; role: string }) =>
       api.patch(`/orgs/${orgId}/teams/${team.id}/members/${uid}`, { role }),
     onSuccess: () => { invalidate(); toast.success("Role updated"); },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to update role"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to update role")),
   });
 
   const removeMember = useMutation({
@@ -85,7 +86,7 @@ export function TeamMembersTab({
       invalidate();
       toast.success("Member removed");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to remove member"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to remove member")),
   });
 
   const bulkRemove = useMutation({
@@ -110,7 +111,7 @@ export function TeamMembersTab({
         toast.success(summarizeBulkResult(res, "removed"));
       }
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to remove members"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to remove members")),
   });
 
   const members = data?.data ?? [];

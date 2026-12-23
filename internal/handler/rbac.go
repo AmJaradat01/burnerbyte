@@ -208,6 +208,22 @@ func isInternalError(err error) bool {
 		errors.Is(err, rbac.ErrCheckFailed)
 }
 
+// writeConcurrentChanges answers service.ErrConcurrentChanges with 409 and
+// code "concurrent_changes" (nothing was changed; the client may retry) and
+// reports whether err was that error. 409 rather than 503: the server is
+// healthy, the conflict is with other requests changing the same data, and
+// there is no meaningful Retry-After to give.
+func writeConcurrentChanges(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, service.ErrConcurrentChanges) {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, map[string]string{
+		"error": err.Error(),
+		"code":  "concurrent_changes",
+	})
+	return true
+}
+
 // writeInternalError logs err and writes a generic 500.
 func writeInternalError(w http.ResponseWriter, err error) {
 	slog.Error("internal error", "error", err)
@@ -224,6 +240,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	var lockedErr *service.LockedError
 	var blockedErr *service.AccountDeletionBlockedError
 	switch {
+	case writeConcurrentChanges(w, err):
+		return
 	case errors.As(err, &lockedErr):
 		writeLocked(w, lockedErr)
 		return

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, isSessionRevokedReauth } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { useAuthStore } from "@/stores/auth-store";
 import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { SSOReauthButtons } from "@/components/sso-reauth";
@@ -79,7 +80,7 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
         setReauthenticated(false);
         setError("For your security, sign in with your identity provider again, then delete the organization.");
       } else {
-        setError(err instanceof Error ? err.message : "Failed to delete organization");
+        setError(errorMessage(err, "Failed to delete organization"));
       }
     } finally {
       setDeleting(false);

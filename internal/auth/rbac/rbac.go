@@ -334,22 +334,20 @@ func (c *Checker) OrgRolePermissions(role string) []string {
 	return c.cache.RolePermissions(ScopeOrg, role)
 }
 
-// OrgRank returns the rank of the user's org role (0 when not a member).
-func (c *Checker) OrgRank(ctx context.Context, userID, orgID uuid.UUID) int {
-	if c.cache == nil {
-		return 0
+// OrgPermission reports whether the caller's org role holds permissionKey
+// (system admins always do). A lookup that failed is not an answer: it
+// returns false with an error matching ErrCheckFailed, which handlers answer
+// with 500. Every other refusal is false with no error.
+func (c *Checker) OrgPermission(r *http.Request, orgID uuid.UUID, permissionKey string) (bool, error) {
+	err := c.RequireOrgPermission(r, orgID, permissionKey)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrCheckFailed):
+		return false, err
+	default:
+		return false, nil
 	}
-	role, err := c.GetOrgRole(ctx, userID, orgID)
-	if err != nil {
-		return 0
-	}
-	return c.cache.GetRank(ScopeOrg, role)
-}
-
-// HasOrgPermission reports whether the user's org role holds permissionKey.
-// System admins always do.
-func (c *Checker) HasOrgPermission(r *http.Request, orgID uuid.UUID, permissionKey string) bool {
-	return c.RequireOrgPermission(r, orgID, permissionKey) == nil
 }
 
 // ── Permission-based methods ──
@@ -465,9 +463,18 @@ func (c *Checker) RequireTeamPermissionCtx(ctx context.Context, orgID, teamID uu
 // TeamInOrg reports whether teamID belongs to orgID. Routes that authorize
 // without RequireTeamPermission (a creator revoking their own API key) use it
 // to bind the URL's {teamId} to its {orgId}.
-func (c *Checker) TeamInOrg(ctx context.Context, orgID, teamID uuid.UUID) bool {
+//
+// A missing team is false; a lookup that failed returns an error matching
+// ErrCheckFailed.
+func (c *Checker) TeamInOrg(ctx context.Context, orgID, teamID uuid.UUID) (bool, error) {
 	teamOrgID, err := c.team.GetTeamOrgID(ctx, teamID)
-	return err == nil && teamOrgID == orgID
+	if err != nil {
+		if isNotFound(err) {
+			return false, nil
+		}
+		return false, checkFailed(err)
+	}
+	return teamOrgID == orgID, nil
 }
 
 // RequireRankAbove checks that the acting user's org role rank is strictly higher than the target user's.

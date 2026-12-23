@@ -140,6 +140,21 @@ export type RefreshOutcome = "refreshed" | "signed-out" | "unavailable";
  *  server could not be reached to do it. */
 export const SESSION_UNAVAILABLE = "session_unavailable";
 
+/** Error code of the 409 an org, team or domain delete or transfer (or an
+ *  account deletion or deactivation) answers when other requests kept
+ *  changing the same data and it gave up. Nothing was changed. */
+export const CONCURRENT_CHANGES = "concurrent_changes";
+
+/** What to tell the user for a CONCURRENT_CHANGES answer. */
+export const CONCURRENT_CHANGES_MESSAGE = "Someone else changed this at the same time; try again.";
+
+/** True for the 409 that means "other requests changed this meanwhile". */
+export function isConcurrentChanges(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  const data = err.data as { code?: unknown } | undefined;
+  return data?.code === CONCURRENT_CHANGES;
+}
+
 let refreshPromise: Promise<RefreshOutcome> | null = null;
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -230,7 +245,13 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new ApiError(body.error || res.statusText, res.status, body);
+    // Every caller shows err.message, so the clear wording for a delete or
+    // transfer that lost to concurrent changes is set here, once. Other
+    // 409s (last owner, last lead) keep the server's own message.
+    const message = res.status === 409 && body?.code === CONCURRENT_CHANGES
+      ? CONCURRENT_CHANGES_MESSAGE
+      : body.error || res.statusText;
+    throw new ApiError(message, res.status, body);
   }
 
   // Handle 204 No Content and empty responses

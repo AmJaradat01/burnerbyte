@@ -1,16 +1,27 @@
 package smtp
 
 import (
+	"context"
 	"html"
 	"strings"
 	"testing"
 )
 
+// sanitize runs the production path (style bounds, then the policy).
+func sanitize(t *testing.T, in string) string {
+	t.Helper()
+	out, err := sanitizeHTML(context.Background(), in)
+	if err != nil {
+		t.Fatalf("sanitizeHTML: %v", err)
+	}
+	return out
+}
+
 // styleOf sanitises a <p> carrying the given inline style and returns what
 // is left of the style attribute, entity-decoded ("" when it was removed).
 func styleOf(t *testing.T, style string) string {
 	t.Helper()
-	out := htmlSanitizer.Sanitize(`<p style="` + style + `">x</p>`)
+	out := sanitize(t, `<p style="`+style+`">x</p>`)
 	i := strings.Index(out, `style="`)
 	if i < 0 {
 		return ""
@@ -124,7 +135,7 @@ func TestHTMLPolicy_StillStripsActiveContent(t *testing.T) {
 	in := `<style>body{background:url(https://t.example/p.gif)}</style>` +
 		`<script>alert(1)</script><a href="javascript:alert(1)" onclick="x()">a</a>` +
 		`<img src="https://t.example/p.gif" onerror="x()"><table><tr><td style="padding: 4px">c</td></tr></table>`
-	out := htmlSanitizer.Sanitize(in)
+	out := sanitize(t, in)
 	for _, bad := range []string{"<style", "background:url", "<script", "alert(1)", "javascript:", "onclick", "onerror"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("sanitised output kept %q: %s", bad, out)

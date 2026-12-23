@@ -7,7 +7,10 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 )
 
-// htmlSanitizer cleans inbound HTML bodies before they are stored.
+// htmlSanitizer cleans inbound HTML bodies before they are stored. Call it
+// through sanitizeHTML or sanitizeBodyHTML, which bound the inline CSS it
+// parses and honour a deadline; never call its Sanitize method on untrusted
+// input directly.
 var htmlSanitizer = newHTMLPolicy()
 
 // newHTMLPolicy is bluemonday's UGC policy plus a small, explicit set of

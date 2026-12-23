@@ -187,7 +187,12 @@ func (s *DomainAssignmentService) ListByUser(ctx context.Context, userID uuid.UU
 	for _, row := range rows {
 		ok, seen := allowed[row.TeamID]
 		if !seen {
-			ok = requireTeamPermission(ctx, s.perms, userID, row.OrgID, row.TeamID, permInboxesCreate) == nil
+			// A check that could not complete fails the request rather
+			// than silently leaving the team out.
+			var err error
+			if ok, err = teamPermitted(ctx, s.perms, userID, row.OrgID, row.TeamID, permInboxesCreate); err != nil {
+				return nil, err
+			}
 			allowed[row.TeamID] = ok
 		}
 		if !ok {

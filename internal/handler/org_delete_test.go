@@ -46,13 +46,19 @@ func (s *stubIdentity) ConfirmIdentity(_ context.Context, _, sessionID uuid.UUID
 	return nil
 }
 
-type stubOrgDeleter struct{ deleted []uuid.UUID }
+type stubOrgDeleter struct {
+	deleted []uuid.UUID
+	err     error
+}
 
 func (s *stubOrgDeleter) GetOrg(_ context.Context, id uuid.UUID) (*domain.Organization, error) {
 	return &domain.Organization{ID: id, Name: "Acme"}, nil
 }
 
 func (s *stubOrgDeleter) DeleteOrg(_ context.Context, id uuid.UUID) error {
+	if s.err != nil {
+		return s.err
+	}
 	s.deleted = append(s.deleted, id)
 	return nil
 }

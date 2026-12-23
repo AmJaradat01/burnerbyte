@@ -109,7 +109,14 @@ func TestDeleteTeam_RelistsUsersUnderLockIntegration(t *testing.T) {
 	ctx := context.Background()
 
 	fx := seedInboxFixture(t, pool)
-	joiner := newUser(t, pool)
+	// The joiner's access bucket must not already be held by the delete's
+	// first pass, or the joiner is covered and no restart is needed (see
+	// TestDeleteTeam_JoinerInHeldBucketIntegration).
+	scopeUsers, err := postgres.ScopeUserIDs(ctx, pool, postgres.RowScope{TeamIDs: []uuid.UUID{fx.team}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := seedUserOutsideBuckets(t, pool, postgres.UserAccessBucketsOf(scopeUsers))
 	seedOrgMember(t, pool, fx.org, joiner, rbac.OrgMember)
 
 	// The join is in a transaction that holds the user-access lock of an
@@ -120,7 +127,7 @@ func TestDeleteTeam_RelistsUsersUnderLockIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockUserAccess, fx.user); err != nil {
+	if _, err := postgres.LockUsersAccess(ctx, tx, fx.user); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO team_memberships (id, user_id, team_id, role) VALUES ($1, $2, $3, 'member')`, uuid.New(), joiner, fx.team); err != nil {
@@ -146,6 +153,56 @@ func TestDeleteTeam_RelistsUsersUnderLockIntegration(t *testing.T) {
 	}
 	if stale != 1 {
 		t.Fatalf("stale attempts = %d, want 1 (the joiner was not locked on the first pass)", stale)
+	}
+	if n := count(t, pool, `SELECT COUNT(*) FROM team_memberships WHERE team_id = $1`, fx.team); n != 0 {
+		t.Fatalf("%d memberships left", n)
+	}
+}
+
+// A joiner whose access bucket the delete already holds is covered by it:
+// the delete does not start over, and still removes the joiner's rows.
+func TestDeleteTeam_JoinerInHeldBucketIntegration(t *testing.T) {
+	pool := svcTestPool(t)
+	f := newDeletionFixture(t, pool)
+	teamSvc := NewTeamService(pool, postgres.NewTeamRepo(pool), postgres.NewOrgRepo(pool), postgres.NewUserRepo(pool), nil, testCfg())
+	teamSvc.SetInboxDeps(postgres.NewInboxRepo(pool), f.keys)
+	ctx := context.Background()
+
+	fx := seedInboxFixture(t, pool)
+	joiner := seedUserInBucket(t, pool, postgres.UserAccessBucket(fx.user))
+	seedOrgMember(t, pool, fx.org, joiner, rbac.OrgMember)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := postgres.LockUsersAccess(ctx, tx, fx.user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO team_memberships (id, user_id, team_id, role) VALUES ($1, $2, $3, 'member')`, uuid.New(), joiner, fx.team); err != nil {
+		t.Fatal(err)
+	}
+
+	var stale int
+	scopeAttemptHook = func(err error) {
+		if errors.Is(err, errScopeUsersStale) {
+			stale++
+		}
+	}
+	t.Cleanup(func() { scopeAttemptHook = nil })
+
+	done := make(chan error, 1)
+	go func() { done <- teamSvc.DeleteTeam(ctx, fx.org, fx.team) }()
+	waitForLockWaiter(t, pool, done)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("delete team: %v", err)
+	}
+	if stale != 0 {
+		t.Fatalf("stale attempts = %d, want 0 (the joiner's bucket was already held)", stale)
 	}
 	if n := count(t, pool, `SELECT COUNT(*) FROM team_memberships WHERE team_id = $1`, fx.team); n != 0 {
 		t.Fatalf("%d memberships left", n)

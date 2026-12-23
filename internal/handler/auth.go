@@ -213,9 +213,19 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	user, tokens, err := h.svc.Login(ctx, input.LoginInput, clientip.From(r), r.UserAgent())
 	if err != nil {
+		// user.locked is recorded once per lock, by the wrong password that
+		// set it (which still answers 401); attempts refused while it lasts
+		// are recorded as failed logins with reason account_locked.
+		var trippedErr *service.LockTrippedError
+		if errors.As(err, &trippedErr) {
+			scope := "ip"
+			if trippedErr.AccountWide {
+				scope = "account"
+			}
+			auditRecordEnhanced(r, uuid.Nil, "user.locked", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "lockout_duration": trippedErr.RetryAfter.String(), "scope": scope})
+		}
 		var lockedErr *service.LockedError
 		if errors.As(err, &lockedErr) {
-			auditRecordEnhanced(r, uuid.Nil, "user.locked", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "lockout_duration": lockedErr.RetryAfter.String()})
 			auditRecordEnhanced(r, uuid.Nil, "user.login_failed", "user", uuid.Nil, input.Email, map[string]any{"email": input.Email, "ip_address": clientip.From(r), "reason": "account_locked"})
 			writeLocked(w, lockedErr)
 			return
@@ -1312,20 +1322,32 @@ func auditReauthLocked(r *http.Request, uc *auth.UserContext, action string, err
 	})
 }
 
-// reauthSessionRevoked handles service.ErrReauthSessionRevoked: too many
-// wrong passwords in a row on this session while confirming action, so the
-// service signed the session out. It records user.reauth_session_revoked and
-// answers 401 with code "session_revoked_reauth", which tells the client to
-// sign out rather than try to refresh. It reports whether err was that
-// error.
+// reauthSessionRevoked handles the re-verification answers that end the
+// session, all with 401 and code "session_revoked_reauth", which tells the
+// client to sign out rather than try to refresh:
+//
+//   - service.ErrReauthSessionRevoked: this request was the
+//     security.reauth_max_failures-th wrong password in a row on the session
+//     and signed it out. It records user.reauth_session_revoked, once per
+//     revocation.
+//   - service.ErrReauthAttemptsExhausted: the session has used up its
+//     attempts; the password was not checked. Not audited again.
+//   - service.ErrReauthSessionSignedOut: the password was right, but the
+//     session was signed out while it was being checked; nothing was done.
+//
+// action names what the caller was confirming. It reports whether err was
+// one of these.
 func reauthSessionRevoked(w http.ResponseWriter, r *http.Request, uc *auth.UserContext, action string, err error) bool {
-	if !errors.Is(err, service.ErrReauthSessionRevoked) {
+	switch {
+	case errors.Is(err, service.ErrReauthSessionRevoked):
+		auditRecordEnhanced(r, uuid.Nil, "user.reauth_session_revoked", "user", uc.UserID, uc.Email, map[string]any{
+			"email": uc.Email, "ip_address": clientip.From(r), "action": action,
+			"session_id": uc.SessionID.String(),
+		})
+	case errors.Is(err, service.ErrReauthAttemptsExhausted), errors.Is(err, service.ErrReauthSessionSignedOut):
+	default:
 		return false
 	}
-	auditRecordEnhanced(r, uuid.Nil, "user.reauth_session_revoked", "user", uc.UserID, uc.Email, map[string]any{
-		"email": uc.Email, "ip_address": clientip.From(r), "action": action,
-		"session_id": uc.SessionID.String(),
-	})
 	writeJSON(w, http.StatusUnauthorized, map[string]string{
 		"error": err.Error(),
 		"code":  "session_revoked_reauth",
