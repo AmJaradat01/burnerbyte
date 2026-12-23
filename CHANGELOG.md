@@ -18,7 +18,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **15-minute activity rollups per organization and team** (`org_activity_buckets`, `team_activity_buckets`, migration `000063`), kept up to date as emails arrive, inboxes are created and storage changes, and backfilled from the existing rollups. They are pruned after `BB_WORKERS_ANALYTICS_ACTIVITY_RETENTION` (default `17544h`, two years; `0` keeps them forever). Reading them, the 12-month view of an org with 180,000 emails takes about 20 ms, against about 190 ms for the same figures from the emails table.
 - **A real 404 page.** Unknown addresses are served with HTTP 404 to signed-in and signed-out visitors alike, with a way home (the dashboard, your inboxes or the home page, depending on who is looking), a way back, and the command palette.
 - **Not-found states for missing records.** An inbox, email or domain that does not exist, was deleted or belongs to someone else gets an in-page state saying which, with a link to its list, in place of a toast and a redirect; other errors offer a retry.
-- **Loading skeletons on every main page** (dashboard, home, inbox list, an inbox, an email, domains, teams, analytics, audit log, webhooks, API keys, settings, admin), laid out like the page they stand in for on desktop and phone, and announced to screen readers.
+- **Loading skeletons on every main page** (dashboard, inbox list, an inbox, an email, domains, teams, analytics, audit log, webhooks, API keys, settings, admin), laid out like the page they stand in for on desktop and phone, and announced to screen readers.
 - The demo seed writes 13 months of analytics history.
 
 ### Changed
