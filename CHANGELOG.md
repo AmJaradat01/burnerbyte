@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.28.1 (December 2026) — Safer PostgreSQL upgrades, bounded mail sanitising, atomic sign-in limits and large-org deletes
 
 ### Security
 - **Web dependencies with known advisories are pinned to patched versions.** `es-toolkit`, which `recharts` pulls in, moves from 1.44.0 to 1.54.0 (GHSA-mc5p-3gj7-h877, in `compat/template`, which the charts do not use) and `postcss-selector-parser`, which the `shadcn` CLI pulls in, from 7.1.6 to 7.2.1 (GHSA-67xj-gfww-g738), through `pnpm.overrides` within the ranges both packages declare. `pnpm audit` is clean again, dev dependencies included.
