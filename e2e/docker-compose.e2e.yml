@@ -11,6 +11,8 @@
 #     webhook receiver the suite starts, allowed as a webhook target.
 #   - The repository's .env is not read: a developer's local settings must not
 #     change what the suite runs against.
+#   - MinIO built from the release's source (minio.Dockerfile), because its
+#     registry refuses anonymous pulls from CI runners.
 #
 # Every value comes from scripts/e2e.sh.
 
@@ -31,6 +33,17 @@ services:
 
   smtpd:
     <<: *e2e-app
+
+  minio:
+    image: bbe2e-minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: ${E2E_DIR:?}
+      dockerfile: minio.Dockerfile
+
+  minio-init:
+    image: bbe2e-minio:RELEASE.2025-09-07T16-13-09Z
+    # Built for the minio service above; nothing to pull.
+    pull_policy: never
 
   postgres:
     ports:
