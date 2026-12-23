@@ -304,6 +304,13 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Section dividers:** `border-t` at 50% opacity, never full-width rules.
 - **Collapsed state:** Items center, label hidden, tooltip on hover.
 
+### Section Navigation (Settings)
+
+- **Layout:** Large screens (`lg`, 1024px and up) get a 220px sticky section list to the left of the content; each item is an icon, a label and a one-line description, grouped under small uppercase group labels ("Organization", "Platform") only when both groups are present. Below `lg` the list becomes a full-width "Section" select.
+- **Active state:** `bg-muted` fill and foreground text with `aria-current="page"`; no amber (that stays with the sidebar) and no left-edge bar.
+- **URL is the state:** the active section is `?section=<key>`, pushed as a history entry, so a reload keeps it, links can point at it and back/forward step through sections. Items are real links (open in a new tab works). Sections the viewer may not use are not rendered at all, and a URL naming one falls back to the first allowed section.
+- **Unsaved changes:** a form with edits registers itself as dirty. Leaving it (another section, back/forward, an in-app link, reload or close) asks "Discard unsaved changes?" with "Keep editing" as the safe default and "Discard changes" as the destructive action. Reload and close use the browser's own prompt.
+
 ### Command Palette
 
 - **Trigger:** Cmd+K / Ctrl+K, also available via the help shortcut sheet.

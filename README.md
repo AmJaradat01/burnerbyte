@@ -350,7 +350,7 @@ lifetime number of failed deliveries and is never reset.
 | `/teams` | Teams and domain assignments |
 | `/webhooks`, `/api-keys` | Integrations |
 | `/audit`, `/analytics` | Audit log and analytics (`?range=7d`, or `?range=custom&from=…&to=…`) |
-| `/settings` | Organization settings, members, roles, SSO, system config |
+| `/settings` | Organization settings, members, roles, SSO, system config; one section at a time, linkable as `/settings?section=general\|users\|roles\|sso\|system` |
 | `/profile`, `/profile/sessions`, `/profile/delete` | Account management |
 | `/admin` | Platform administration |
 

@@ -48,12 +48,14 @@ function TextLine({ className }: { className: string }) {
 
 /** The header the list pages share: icon tile, title, a description line
  *  and the action buttons on the right (widths in pixels). */
-export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [] }: {
+export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [], phoneDescriptionLines = 1 }: {
   icon: LucideIcon;
   title: string;
   /** Static description text; a bar when the page computes it. */
   description?: string;
   actions?: number[];
+  /** Lines the computed description takes on a phone, where a long summary wraps. */
+  phoneDescriptionLines?: number;
 }) {
   // Pages with two header actions stack them under the title on phones.
   const stacked = actions.length > 1;
@@ -65,12 +67,20 @@ export function PageHeaderSkeleton({ icon: Icon, title, description, actions = [
         </div>
         <div className="min-w-0">
           <h1 className="text-headline">{title}</h1>
-          {description ? <p className="text-sm text-muted-foreground">{description}</p> : <TextLine className="w-56 max-w-[30vw]" />}
+          {description ? <p className="text-sm text-muted-foreground">{description}</p> : (
+            <>
+              <TextLine className="w-56 max-w-[30vw]" />
+              {Array.from({ length: phoneDescriptionLines - 1 }).map((_, i) => (
+                <div key={i} className="sm:hidden"><TextLine className="w-32" /></div>
+              ))}
+            </>
+          )}
         </div>
       </div>
       {actions.length > 0 && (
         <div className={cn("flex min-w-0 items-center gap-2 flex-wrap", stacked ? "sm:justify-end" : "justify-end")}>
-          {actions.map((w, i) => <Skeleton key={i} className="h-8 max-w-full" style={{ width: w }} />)}
+          {/* Stacked pages carry a team select and a full-size button, 40px tall. */}
+          {actions.map((w, i) => <Skeleton key={i} className={cn(stacked ? "h-10" : "h-8", "max-w-full")} style={{ width: w }} />)}
         </div>
       )}
     </header>
@@ -337,7 +347,12 @@ export function WebhooksPageSkeleton() {
 export function ApiKeysPageSkeleton() {
   return (
     <RouteLoading label="Loading API keys" className="space-y-6">
-      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} />
+      <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} phoneDescriptionLines={2} />
+      {/* The select-all bar a key manager sees above the list. */}
+      <div className="flex h-[38px] items-center gap-2 rounded-lg border px-3">
+        <Skeleton className="h-4 w-4" />
+        <Skeleton className="h-3.5 w-36" />
+      </div>
       <ApiKeyListSkeleton />
     </RouteLoading>
   );
@@ -364,43 +379,97 @@ function SettingsCardHeaderSkeleton() {
   );
 }
 
-export function SettingsPageSkeleton() {
+/**
+ * The settings section list (see SettingsNav): a "Section" label and select
+ * below lg; from lg up, per group a label line (only when there are two
+ * groups) and one row per section, icon plus label and description lines.
+ */
+function SettingsNavSkeleton({ groups }: { groups: number[] }) {
+  const showGroupLabels = groups.length > 1;
+  return (
+    <>
+      <div className="lg:hidden space-y-1.5">
+        <div className="flex h-4 items-center"><Skeleton className="h-3 w-12" /></div>
+        <Skeleton className="h-9 w-full rounded-md" />
+      </div>
+      <div className="hidden lg:block space-y-5">
+        {groups.map((count, g) => (
+          <div key={g} className="space-y-1">
+            {showGroupLabels && (
+              <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider">
+                <Skeleton className="inline-block h-2.5 w-20 align-middle" />
+              </p>
+            )}
+            <div className="space-y-0.5">
+              {Array.from({ length: count }).map((_, i) => (
+                <div key={i} className="flex items-start gap-2.5 px-3 py-2">
+                  <Skeleton className="mt-0.5 h-4 w-4 shrink-0 rounded" />
+                  <div className="min-w-0 flex-1">
+                    <TextLine className="w-16" />
+                    <div className="flex h-4 items-center"><Skeleton className="h-3 w-32 max-w-full" /></div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+/**
+ * Settings: the section list beside (from lg) or above the General section's
+ * cards. navGroups is the number of sections per group the viewer will see
+ * (organization, then platform); the default is a system admin with an
+ * organization.
+ */
+export function SettingsPageSkeleton({ navGroups = [2, 3] }: { navGroups?: number[] }) {
   return (
     <RouteLoading label="Loading settings" className="space-y-6">
       <PageHeaderSkeleton icon={Settings} title="Settings" description="Manage your organization, members, and system configuration." />
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-9 w-full max-w-[422px] rounded-lg" />
-        <div className="grid gap-6 md:grid-cols-2">
-          {/* Organization: logo and name, then three fields. */}
-          <Card>
-            <SettingsCardHeaderSkeleton />
-            <CardContent className="space-y-4">
-              <div className="flex items-center gap-4 pb-2">
-                <Skeleton className="h-14 w-14 rounded-lg" />
-                <div className="space-y-1.5">
-                  <Skeleton className="h-4 w-24" />
-                  <Skeleton className="h-3 w-16" />
-                  <Skeleton className="h-3 w-28" />
-                </div>
-              </div>
-              {Array.from({ length: 3 }).map((_, i) => (
-                <div key={i} className="space-y-2">
-                  <div className="flex h-3.5 items-center"><Skeleton className="h-3 w-16" /></div>
-                  <Skeleton className="h-9 w-full" />
-                </div>
-              ))}
-            </CardContent>
-          </Card>
-          {/* Policies: one row per policy. */}
-          <Card>
-            <SettingsCardHeaderSkeleton />
-            <CardContent className="space-y-3">
-              {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[58px] w-full rounded-lg" />)}
-            </CardContent>
-          </Card>
-        </div>
-      </div>
+      <SettingsBodySkeleton navGroups={navGroups} />
     </RouteLoading>
+  );
+}
+
+/** Everything below the settings header; the page shows it while the section is resolved. */
+export function SettingsBodySkeleton({ navGroups = [2, 3] }: { navGroups?: number[] }) {
+  return (
+    <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)] lg:items-start">
+      <div>
+        <SettingsNavSkeleton groups={navGroups.filter((n) => n > 0)} />
+      </div>
+      <div className="min-w-0 grid gap-6 md:grid-cols-2">
+        {/* Organization: logo and name, then three fields. */}
+        <Card>
+          <SettingsCardHeaderSkeleton />
+          <CardContent className="space-y-4">
+            <div className="flex items-center gap-4 pb-2">
+              <Skeleton className="h-14 w-14 rounded-lg" />
+              <div className="space-y-1.5">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-3 w-16" />
+                <Skeleton className="h-3 w-28" />
+              </div>
+            </div>
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="space-y-2">
+                <div className="flex h-3.5 items-center"><Skeleton className="h-3 w-16" /></div>
+                <Skeleton className="h-9 w-full" />
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+        {/* Policies: one row per policy. */}
+        <Card>
+          <SettingsCardHeaderSkeleton />
+          <CardContent className="space-y-3">
+            {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[58px] w-full rounded-lg" />)}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
   );
 }
 
