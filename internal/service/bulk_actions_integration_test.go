@@ -16,6 +16,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // bulkFixture is a user who belongs to two teams of one org: in team A they
@@ -525,6 +526,7 @@ func TestIntegration_BulkMarkInboxesRead(t *testing.T) {
 // Bulk assign and unassign go through the single paths for each domain.
 func TestIntegration_BulkDomainAssignment(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	f := newBulkFixture(t, pool)
 	ctx := context.Background()
 	unverified, _ := seedDomain(t, pool, f.org, false)

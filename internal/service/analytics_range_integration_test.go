@@ -8,12 +8,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // The range view end to end against PostgreSQL: previous-period alignment,
 // the to-date comparison of a running period, and team scope.
 func TestIntegration_ActivityRangeComparesAlignedPeriods(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	orgID := seedOrg2(t, pool)
 	teamID := uuid.New()

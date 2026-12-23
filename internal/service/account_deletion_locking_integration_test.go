@@ -12,6 +12,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // DB-backed tests for the lock order of account deletion against the other
@@ -151,6 +152,9 @@ func TestAccountDeletion_RereadsRolesUnderLockIntegration(t *testing.T) {
 // The same for the system-admin flag.
 func TestAccountDeletion_RereadsAdminFlagUnderLockIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	// isolateSystemAdmins demotes every system admin in the database, and the
+	// last-admin rule counts them all: no other test may hold or make one.
+	sweeplock.Exclusive(t, pool)
 	isolateSystemAdmins(t, pool)
 	f := newDeletionFixture(t, pool)
 	ctx := context.Background()

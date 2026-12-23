@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // seedInboxWithAttachments creates org/user/team/domain/assignment/inbox, one
@@ -66,6 +68,7 @@ func queuedKeys(t *testing.T, pool *pgxpool.Pool, keys []string) map[string]bool
 // Every cascade path that removes attachment rows must queue their objects.
 func TestIntegration_AttachmentDeleteTriggerCoversCascades(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 
 	paths := []struct {
@@ -115,6 +118,7 @@ func TestIntegration_AttachmentDeleteTriggerCoversCascades(t *testing.T) {
 
 func TestIntegration_StorageDeletionQueueLifecycle(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	repo := NewStorageDeletionRepo(pool)
 

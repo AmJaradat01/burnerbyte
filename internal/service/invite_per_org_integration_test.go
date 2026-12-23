@@ -13,6 +13,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // seedInviteAuth creates a pending invite with the given allowed_auth JSON
@@ -65,6 +66,7 @@ func TestIntegration_BulkInvite_KeepsPendingInviteWhenAnotherOrgIsNewer(t *testi
 // other rows are created alongside (each in its own savepoint).
 func TestIntegration_BulkInvite_ExpiredInviteIsReplaced(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	bypassDNS(t)
 	svc := newInviteSvcDB(t, pool)
 	org := seedOrg2(t, pool)

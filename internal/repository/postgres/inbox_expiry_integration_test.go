@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // expiryFixture is one org with a team, a domain assigned to it and a user,
@@ -89,6 +91,7 @@ func drainExpired(t *testing.T, repo *InboxRepo, limit int) []uuid.UUID {
 // domain, and live inboxes stay.
 func TestIntegration_DeleteExpiredBatch_BatchesAndReportsDeletedRows(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 
@@ -142,6 +145,7 @@ func TestIntegration_DeleteExpiredBatch_BatchesAndReportsDeletedRows(t *testing.
 // inbox is live and is never deleted.
 func TestIntegration_DeleteExpiredBatch_SkipsInboxBeingExtended(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 	ctx := context.Background()
@@ -192,6 +196,7 @@ func TestIntegration_DeleteExpiredBatch_SkipsInboxBeingExtended(t *testing.T) {
 // row is reported twice, none is missed.
 func TestIntegration_DeleteExpiredBatch_ConcurrentWorkers(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 
@@ -236,6 +241,7 @@ func TestIntegration_DeleteExpiredBatch_ConcurrentWorkers(t *testing.T) {
 // ErrNotFound and keeps its state, so the cleanup worker still removes it.
 func TestIntegration_ExtendTTL_OnlyLiveInboxes(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 	ctx := context.Background()
@@ -269,6 +275,7 @@ func TestIntegration_ExtendTTL_OnlyLiveInboxes(t *testing.T) {
 // about to wait for this one.
 func TestIntegration_DeleteExpiredBatch_SkipsInboxWithLockedNotification(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 	ctx := context.Background()
@@ -323,6 +330,7 @@ func TestIntegration_DeleteExpiredBatch_SkipsInboxWithLockedNotification(t *test
 // wait for them, and remove them on a later run.
 func TestIntegration_BackgroundDeletes_SkipLockedRows(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	user := uuid.New()
 	if _, err := pool.Exec(ctx, `INSERT INTO users (id, email, display_name, email_verified) VALUES ($1,$2,'U',true)`,
@@ -379,6 +387,7 @@ func TestIntegration_BackgroundDeletes_SkipLockedRows(t *testing.T) {
 // left. Before, one busy row among the first `limit` ended the whole run.
 func TestIntegration_DeleteExpiredBatch_BusyRowDoesNotShortenBatch(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	repo := NewInboxRepo(pool)
 	f := seedExpiryFixture(t, pool)
 	ctx := context.Background()

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // Every combination of the inbox list's status, domain, team, unread and
@@ -21,6 +22,9 @@ import (
 // them visits each inbox once.
 func TestIntegration_InboxFilter_AllCombinations(t *testing.T) {
 	pool := testPool(t)
+	// Four of the inboxes are past their expiry; no global cleanup may
+	// delete them before they are checked.
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewInboxRepo(pool)
 	orgID := seedOrg(t, pool)
@@ -57,10 +61,6 @@ func TestIntegration_InboxFilter_AllCombinations(t *testing.T) {
 	now := time.Now()
 	uniq := userID.String()[:6]
 	var inboxes []model
-	// Inboxes past their expiry are inserted live and expired under a held
-	// lock once inserted (expireInboxesHeld), so the expired-inbox cleanup
-	// other packages run against the same database cannot delete them.
-	pastExpiry := map[uuid.UUID]time.Time{}
 	kinds := []struct {
 		active bool
 		ttl    time.Duration
@@ -82,14 +82,9 @@ func TestIntegration_InboxFilter_AllCombinations(t *testing.T) {
 			if k%3 == 0 {
 				m.addr = fmt.Sprintf("%s-zz%d-%d", uniq, p, k)
 			}
-			insertExpiry := m.expires
-			if !m.expires.After(now) {
-				pastExpiry[m.id] = m.expires
-				insertExpiry = now.Add(time.Hour)
-			}
 			exec(`INSERT INTO inboxes (id, domain_assignment_id, domain_id, created_by, address, full_address, is_active, expires_at, created_at)
 			      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-				m.id, places[p].assignment, places[p].domain, userID, m.addr, m.addr+"@f.example", m.active, insertExpiry, m.created)
+				m.id, places[p].assignment, places[p].domain, userID, m.addr, m.addr+"@f.example", m.active, m.expires, m.created)
 			// Mail: none for k%4==0, read only for k%4==1, unread for the rest.
 			if k%4 != 0 {
 				last := now.Add(-time.Duration((k*7+p*3)%11+1) * time.Minute)
@@ -103,10 +98,6 @@ func TestIntegration_InboxFilter_AllCombinations(t *testing.T) {
 			inboxes = append(inboxes, m)
 		}
 	}
-	if len(pastExpiry) != 4 {
-		t.Fatalf("seeded %d inboxes past expiry, want 4", len(pastExpiry))
-	}
-	expireInboxesHeld(t, pool, pastExpiry)
 	// Another user's inbox on the same domain never shows up.
 	exec(`INSERT INTO inboxes (id, domain_assignment_id, domain_id, created_by, address, full_address, is_active, expires_at)
 	      VALUES ($1,$2,$3,$4,$5,$6,TRUE,$7)`, uuid.New(), places[0].assignment, places[0].domain, otherUser,

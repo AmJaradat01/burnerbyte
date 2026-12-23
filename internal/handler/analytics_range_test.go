@@ -19,6 +19,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 type rangeRoles struct{}
@@ -187,6 +188,7 @@ func TestTeamRange_Permissions(t *testing.T) {
 
 func TestIntegration_RangeHandlers(t *testing.T) {
 	pool := handlerTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	orgID, teamID := uuid.New(), uuid.New()
 	if _, err := pool.Exec(ctx, `INSERT INTO organizations (id, name, slug, settings) VALUES ($1, 'Range', $2, '{}'::jsonb)`, orgID, "range-"+orgID.String()[:8]); err != nil {

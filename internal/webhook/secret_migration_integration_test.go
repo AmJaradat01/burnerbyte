@@ -20,6 +20,7 @@ import (
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // Rolling 000059 back and forward again must leave every webhook able to
@@ -33,6 +34,7 @@ import (
 // rolled back, so the shared test database is left as it was.
 func TestIntegration_WebhookSecretMigrationRoundTrip(t *testing.T) {
 	pool := migrationTestPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	enc, err := appcrypto.NewEncryptor("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
 	if err != nil {

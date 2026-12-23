@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // Writes to the 15-minute activity rollups (org_activity_buckets and
@@ -52,6 +54,7 @@ func addEmails(t *testing.T, repo *CounterRepo, orgID, teamID uuid.UUID, size in
 
 func TestIntegration_ActivityBucketWrites(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	counters := NewCounterRepo(pool)
 	orgID := seedOrg(t, pool)
