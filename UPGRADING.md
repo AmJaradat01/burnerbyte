@@ -4,6 +4,20 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.29: email search index
+
+Nothing to do beyond the usual upgrade, but plan for a short pause in mail
+storage. Migration `000062` replaces the English full-text vector on `emails`
+with a trigram index: it adds a generated column, which rewrites the table, and
+builds the index, both under an exclusive lock on `emails`. Measured on
+PostgreSQL 16: about 4 seconds for the rewrite and 20 seconds for the index per
+50,000 stored emails. While it runs, smtpd waits to store mail (and retries
+from its spool if it waits too long) and inbox pages wait to load; nothing is
+lost. The migration needs the `pg_trgm` and `btree_gin` extensions, which ship
+with PostgreSQL's contrib package (included in the bundled image and in the
+common managed services); with `EXTERNAL_DATABASE_URL`, the database user must
+be allowed to create them, or an administrator creates them first.
+
 ## 1.28: PostgreSQL 19, Redis 8, Node 26
 
 | Component | 1.27 | 1.28 | Supported |
