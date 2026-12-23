@@ -400,7 +400,7 @@ listed.
 
 ## Database
 
-63 migrations produce 39 tables, 91 indexes and 10 triggers. Migrations are
+63 migrations produce 39 tables, 92 indexes and 9 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
