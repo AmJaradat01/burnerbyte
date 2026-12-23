@@ -13,6 +13,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { AlertTriangle } from "lucide-react";
+import { HistorySentinel } from "@/lib/history-sentinel";
+import { setNavigationGuard } from "@/lib/navigation-guard";
 
 interface UnsavedChangesContextValue {
   /** Marks one form (by id) dirty or clean. */
@@ -72,12 +74,17 @@ export function isLeavingLink(anchor: HTMLAnchorElement, event: MouseEvent, curr
 }
 
 /**
- * Tracks unsaved form changes for a page and protects them:
- *  - `confirmDiscard` asks before an in-page switch (used by the section nav
- *    and by browser back/forward between sections);
+ * Tracks unsaved form changes for a page and protects them. While nothing is
+ * dirty it does nothing; once a form is dirty:
+ *  - `confirmDiscard` asks before an in-page switch (the section nav);
  *  - in-app links that leave the page are held until the user confirms;
+ *  - navigation started in code anywhere in the app (command palette,
+ *    notifications, organization switcher; see useGuardedRouter) asks first;
+ *  - the browser's Back and Forward buttons ask first (see HistorySentinel);
  *  - reloading, closing the tab or following an external link triggers the
  *    browser's own "leave site?" prompt.
+ * Saving (the form reports itself clean again) or discarding turns all of it
+ * off and leaves browser history as it was.
  */
 export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
@@ -91,15 +98,47 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     setPendingState(p);
   }, []);
 
+  const sentinel = useRef<HistorySentinel | null>(null);
+
   const setDirty = useCallback((id: string, dirty: boolean) => {
+    const before = dirtyIds.current.size;
     if (dirty) dirtyIds.current.add(id);
     else dirtyIds.current.delete(id);
+    const after = dirtyIds.current.size;
+    if (before === 0 && after > 0) void sentinel.current?.arm();
+    else if (before > 0 && after === 0) void sentinel.current?.disarm();
   }, []);
   const hasUnsavedChanges = useCallback(() => dirtyIds.current.size > 0, []);
   const confirmDiscard = useCallback((proceed: () => void, onStay?: () => void) => {
     if (dirtyIds.current.size === 0) proceed();
     else setPending({ proceed, onStay });
   }, [setPending]);
+
+  // Drops the edits and the Back-button hold, then leaves.
+  const discardAndProceed = useCallback((proceed: () => void) => {
+    dirtyIds.current.clear();
+    const release = sentinel.current?.disarm() ?? Promise.resolve();
+    void release.then(proceed);
+  }, []);
+
+  useEffect(() => {
+    const s = new HistorySentinel(window, ({ proceed, stay }) => {
+      if (dirtyIds.current.size === 0) proceed();
+      else setPending({ proceed, onStay: stay });
+    });
+    sentinel.current = s;
+    s.start();
+    if (dirtyIds.current.size > 0) void s.arm();
+    const unregister = setNavigationGuard((proceed, { discard }) => {
+      if (discard) discardAndProceed(proceed);
+      else confirmDiscard(proceed);
+    });
+    return () => {
+      unregister();
+      s.stop();
+      sentinel.current = null;
+    };
+  }, [confirmDiscard, discardAndProceed, setPending]);
 
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -145,8 +184,8 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     setPending(null);
     // The forms being left unmount with the navigation; until then they would
     // still count as dirty and re-prompt.
-    dirtyIds.current.clear();
-    p?.proceed();
+    if (p) discardAndProceed(p.proceed);
+    else dirtyIds.current.clear();
   };
 
   return (

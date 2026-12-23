@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { ArrowLeft, Command, SearchX, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -52,7 +52,7 @@ export interface NotFoundStateProps {
  * previous page and, when signed in, the command palette.
  */
 export function NotFoundState({ title, description, icon: Icon = SearchX, code, primary, secondary, headingLevel = 2, className }: NotFoundStateProps) {
-  const router = useRouter();
+  const router = useGuardedRouter();
   const home = useHomeTarget();
   const signedIn = useAuthStore((s) => !!s.user);
   const canGoBack = useCanGoBack();

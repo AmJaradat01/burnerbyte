@@ -10,7 +10,7 @@ import { Bell, Check, ChevronDown, ChevronRight, Clock, Inbox, Mail, Trash2, X }
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFaviconBadge } from "@/hooks/use-favicon-badge";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { createReconnectingSocket } from "@/lib/reconnecting-socket";
 import { errorMessage } from "@/lib/errors";
 import { notificationHref } from "@/lib/notifications";
@@ -126,7 +126,7 @@ function isGroup(item: Notification | GroupedNotification): item is GroupedNotif
 export function NotificationCenter() {
   const user = useAuthStore((s) => s.user);
   const userId = user?.id;
-  const router = useRouter();
+  const router = useGuardedRouter();
   const routerRef = useRef(router);
   useEffect(() => {
     routerRef.current = router;
