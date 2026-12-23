@@ -148,6 +148,18 @@ func WithWorkers(n int) Option {
 	}
 }
 
+// WithNetGuard sets the address policy deliveries are dialled under, so
+// that security.webhook_allowed_cidrs reaches the dialer. Without it every
+// internal address is refused. It only takes effect on a dispatcher built by
+// NewDispatcher.
+func WithNetGuard(g *netguard.Guard) Option {
+	return func(d *Dispatcher) {
+		if t, ok := d.client.Transport.(*http.Transport); ok && g != nil {
+			t.DialContext = g.DialContext(dialTimeout)
+		}
+	}
+}
+
 // WithQueueSize caps how many deliveries may wait for a worker. Beyond it new
 // deliveries are dropped and logged. 0 or less uses DefaultQueueSize.
 func WithQueueSize(n int) Option {
@@ -163,6 +175,9 @@ func withTaskGroup(g *bgtask.Group) Option {
 	return func(d *Dispatcher) { d.tasks = g }
 }
 
+// dialTimeout bounds connecting to a webhook endpoint.
+const dialTimeout = 10 * time.Second
+
 // NewDispatcher builds a dispatcher. timeout bounds each attempt; maxRetries
 // is the number of retries after the first attempt.
 func NewDispatcher(webhookRepo *postgres.WebhookRepo, timeout time.Duration, maxRetries int, opts ...Option) *Dispatcher {
@@ -173,7 +188,7 @@ func NewDispatcher(webhookRepo *postgres.WebhookRepo, timeout time.Duration, max
 	// Resolves, rejects internal space and then dials the validated literal,
 	// so a rebound DNS record cannot redirect the connection.
 	transport := &http.Transport{
-		DialContext:           netguard.DialContext(10 * time.Second),
+		DialContext:           netguard.DialContext(dialTimeout),
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: timeout,
 		MaxIdleConnsPerHost:   2,

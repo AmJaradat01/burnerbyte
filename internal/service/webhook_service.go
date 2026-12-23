@@ -20,6 +20,10 @@ import (
 type WebhookService struct {
 	webhookRepo  *postgres.WebhookRepo
 	disableAfter int
+	// guard judges where a webhook URL may point: internal address space is
+	// refused unless security.webhook_allowed_cidrs opens a range of it. The
+	// dispatcher applies the same Guard when it dials.
+	guard *netguard.Guard
 }
 
 func NewWebhookService(webhookRepo *postgres.WebhookRepo) *WebhookService {
@@ -34,6 +38,12 @@ func (s *WebhookService) SetDisableAfter(n int) {
 		n = 0
 	}
 	s.disableAfter = n
+}
+
+// SetNetGuard sets the address policy webhook URLs are checked against (nil
+// blocks all internal space). It must match the dispatcher's.
+func (s *WebhookService) SetNetGuard(g *netguard.Guard) {
+	s.guard = g
 }
 
 // MaxSecretOverlap caps a rotation's overlap window.
@@ -70,7 +80,7 @@ var validEvents = map[string]bool{
 }
 
 func (s *WebhookService) Create(ctx context.Context, teamID, userID uuid.UUID, input domain.CreateWebhookInput) (*domain.Webhook, error) {
-	if err := validateWebhookURL(input.URL); err != nil {
+	if err := validateWebhookURL(input.URL, s.guard); err != nil {
 		return nil, err
 	}
 	if err := validateWebhookEvents(input.Events); err != nil {
@@ -129,7 +139,7 @@ func (s *WebhookService) Update(ctx context.Context, teamID, id uuid.UUID, input
 		return nil, notFound("webhook not found")
 	}
 	if input.URL != nil {
-		if err := validateWebhookURL(*input.URL); err != nil {
+		if err := validateWebhookURL(*input.URL, s.guard); err != nil {
 			return nil, err
 		}
 		w.URL = *input.URL
@@ -280,8 +290,9 @@ func validateWebhookEvents(events []string) error {
 }
 
 // validateWebhookURL checks that a webhook URL is syntactically valid and
-// does not point to private/internal IP ranges (SSRF prevention).
-func validateWebhookURL(rawURL string) error {
+// does not point to private/internal IP ranges (SSRF prevention), other than
+// those the guard lets through.
+func validateWebhookURL(rawURL string, guard *netguard.Guard) error {
 	u, err := url.ParseRequestURI(rawURL)
 	if err != nil {
 		return fmt.Errorf("invalid URL")
@@ -317,7 +328,7 @@ func validateWebhookURL(rawURL string) error {
 	// against a record that changes between now and delivery.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := netguard.ResolveSafe(ctx, host); err != nil {
+	if _, err := guard.ResolveSafe(ctx, host); err != nil {
 		var blocked *netguard.ErrBlocked
 		if errors.As(err, &blocked) {
 			return fmt.Errorf("webhook URL resolves to a private/internal IP address")

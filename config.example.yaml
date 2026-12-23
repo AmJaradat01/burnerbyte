@@ -278,6 +278,12 @@ security:
   # lockout.duration) when confirming a password change, account deletion or
   # organization deletion. 0 disables it.
   reauth_max_failures: 5
+  # Internal address ranges webhooks may deliver to, for a receiver on the
+  # deployment's own network (e.g. ["10.20.0.0/16"]). Empty refuses every
+  # private, carrier-grade NAT and unique-local address. Loopback, link-local
+  # (including the cloud metadata service), multicast and broadcast can never
+  # be listed. Env: BB_SECURITY_WEBHOOK_ALLOWED_CIDRS="10.20.0.0/16,fd00:1::/64".
+  webhook_allowed_cidrs: []
 
 workers:
   dns_recheck_interval: 1h
