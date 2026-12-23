@@ -206,7 +206,7 @@ func (s *AuthService) deleteUserAccountTx(ctx context.Context, userID uuid.UUID)
 			lockedTeams[id] = true
 		}
 
-		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockUserAccess, userID); err != nil {
+		if err := lockUserAccess(ctx, tx, userID); err != nil {
 			return err
 		}
 		if err := postgres.AdvisoryXactLock(ctx, tx, postgres.LockInboxQuotaUser, userID); err != nil {

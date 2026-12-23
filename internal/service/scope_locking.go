@@ -16,16 +16,28 @@ import (
 // member removal (see postgres.LockUserAccess):
 //
 //  1. their guard locks (org owners, team leads, per-org limits);
-//  2. LockUserAccess for every user with rows in the scope, in id order;
+//  2. LockUserAccess for every user with rows in the scope: the buckets of
+//     those users, in ascending order (postgres.LockUsersAccess), so at most
+//     postgres.UserAccessBuckets locks however large the scope;
 //  3. the inbox-quota locks, if they take any;
 //  4. the scope's rows (postgres.LockScopeRows: org, teams, domains,
 //     assignments, inboxes).
 //
 // The users are listed before anything is locked, so lockScope lists them
 // again once the rows are held. A user who gained rows in between (joined a
-// team, created an inbox) is not covered by step 2, and taking their lock
-// now would break the order: the attempt fails with errScopeUsersStale and
-// withScopeRetry starts the transaction over with the larger set.
+// team, created an inbox) and whose bucket is not held is not covered by
+// step 2, and taking their lock now would break the order: the attempt
+// fails with errScopeUsersStale and withScopeRetry starts the transaction
+// over with the larger set.
+//
+// The audit-log actors of an org are in the set on purpose. Deleting an
+// org does not delete its audit rows: a BEFORE DELETE trigger rewrites
+// their metadata and the foreign key sets their org_id to NULL. Deleting an
+// account sets actor_id to NULL on the same rows. Without the actor's lock
+// the two would update one set of rows in different orders and could
+// deadlock. Since locks are per bucket, the actors add no locks past the
+// bucket ceiling; they only add buckets for a small org with a long
+// history. Team and domain scopes have no audit rows of their own.
 
 // Writers that are not on this order stay out of its way in one of two
 // ways. The expired-invite cleanup of InviteMember and BulkInviteMembers
@@ -48,6 +60,10 @@ const scopeLockAttempts = 5
 // withScopeRetry makes.
 var scopeAttemptHook func(err error)
 
+// scopeLockedHook, when set (tests only), runs inside the transaction once
+// lockScope holds all its locks.
+var scopeLockedHook func(ctx context.Context, tx pgx.Tx)
+
 // lockScope runs steps 2 to 4 above inside tx. quota, if not nil, takes the
 // operation's inbox-quota locks between the user and the row locks. Returns
 // postgres.ErrNotFound if a named org, team, domain or assignment is gone.
@@ -56,7 +72,8 @@ func lockScope(ctx context.Context, tx pgx.Tx, scope postgres.RowScope, quota fu
 	if err != nil {
 		return err
 	}
-	if err := lockUserAccess(ctx, tx, users...); err != nil {
+	held, err := postgres.LockUsersAccess(ctx, tx, users...)
+	if err != nil {
 		return err
 	}
 	if quota != nil {
@@ -71,10 +88,14 @@ func lockScope(ctx context.Context, tx pgx.Tx, scope postgres.RowScope, quota fu
 	if err != nil {
 		return err
 	}
+	// A user who joined in between is covered if their bucket is held.
 	for _, u := range now {
-		if !slices.Contains(users, u) {
+		if _, ok := slices.BinarySearch(held, postgres.UserAccessBucket(u)); !ok {
 			return errScopeUsersStale
 		}
+	}
+	if scopeLockedHook != nil {
+		scopeLockedHook(ctx, tx)
 	}
 	return nil
 }
