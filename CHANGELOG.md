@@ -20,6 +20,8 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **Not-found states for missing records.** An inbox, email or domain that does not exist, was deleted or belongs to someone else gets an in-page state saying which, with a link to its list, in place of a toast and a redirect; other errors offer a retry.
 - **Loading skeletons on every main page** (dashboard, inbox list, an inbox, an email, domains, teams, analytics, audit log, webhooks, API keys, settings, admin), laid out like the page they stand in for on desktop and phone, and announced to screen readers.
 - The demo seed writes 13 months of analytics history.
+- **Settings sections have their own URLs.** The settings page shows one section at a time, chosen from a section list on the left on large screens and a "Section" select on smaller ones, and the choice is kept in the URL as `?section=general|users|roles|sso|system`. A reload keeps the section, links can point straight at one (`/settings#sso` works too), and the browser's back and forward buttons step through the sections visited. Sections are shown or hidden by the same permissions as before; a link to a section the viewer may not use opens the first one they may. The settings loading placeholder shows the same section list (or select), with as many rows as the viewer will get, so nothing moves when the page arrives.
+- **Unsaved changes are no longer lost by navigating away.** When a settings form has edits (organization settings, platform settings, SMTP, object storage, an SSO provider or its domain mapping, a role being created or edited, a user's details, an invitation or a bulk invitation), switching section, going back or forward, following a link elsewhere in the app, reloading or closing the tab first asks whether to discard them. "Keep editing" leaves everything as it was, including the URL.
 
 ### Changed
 - **The web app is light-only, with no theme layer.** `next-themes` is removed: it only ever forced the light theme. Two dark styles had still followed the operating system's colour scheme, the switch thumb and the offline page, so on a dark OS they rendered differently from the rest of the app; they are now always light. Nothing changes on a light OS.
@@ -30,10 +32,12 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **The analytics page is organized around the selected range**; the all-time figures (top senders, domains, storage) stay below it.
 - **One loader at a time.** The route skeleton carries on until the page's first data arrives, and the top progress bar stays hidden while a skeleton is on screen.
 - Breadcrumbs are hidden on the 404 page.
+- **The settings, API keys and webhooks pages are split into components.** Each settings section is its own component under `web/src/components/settings/`; the API keys and webhooks pages are built from components under `components/api-keys/` and `components/webhooks/`, with their requests and cache updates in `hooks/use-api-keys.ts` and `hooks/use-webhooks.ts`. Logic the pages repeated is shared: team selection and paging (`useTeamScopedPage`), optimistic removal from a list page, one-time secret display with copy, permission grouping for scope pickers and the SSO "Test Email" preview. Apart from the settings navigation, what the pages show and send is unchanged; new tests cover the hooks, the section URL state and the unsaved-changes guard.
 
 ### Fixed
 - **Mail with a very large text body is stored.** Building the full-text vector from the whole body could exceed PostgreSQL's 1 MB `tsvector` limit, which failed the insert, and smtpd retried a message that could never be stored. The search document is now bounded.
 - **Marking an email read no longer re-parses its body.** The search vector was rebuilt by a trigger on every update of the row; the generated column is only recomputed when the sender, subject or body changes.
+- **SSO provider cards fit on a phone.** The provider name, badges and the Test, Test Email, Edit and Delete buttons shared one row and ran past the card on narrow screens; the buttons now wrap below the name. The settings tab strip, which wrapped its last tab onto a second line on phones, is replaced there by the section select.
 
 ## v1.28.1 (December 2026) — Safer PostgreSQL upgrades, bounded mail sanitising, atomic sign-in limits and large-org deletes
 
