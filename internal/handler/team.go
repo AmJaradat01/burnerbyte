@@ -233,7 +233,9 @@ func (h *TeamHandler) DeleteTeam(w http.ResponseWriter, r *http.Request) {
 		teamName = beforeTeam.Name
 	}
 	if err := h.svc.DeleteTeam(r.Context(), orgID, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete team")
+		if !writeConcurrentChanges(w, err) {
+			writeError(w, http.StatusInternalServerError, "failed to delete team")
+		}
 		return
 	}
 	auditRecordEnhanced(r, orgID, "team.deleted", "team", id, teamName, map[string]any{"team_id": id.String(), "name": teamName})

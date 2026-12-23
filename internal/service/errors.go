@@ -64,6 +64,21 @@ type conflictError struct{ msg string }
 func (e *conflictError) Error() string        { return e.msg }
 func (e *conflictError) Is(target error) bool { return target == postgres.ErrConflict }
 
+// ErrConcurrentChanges matches the error an operation gives up with after
+// restarting a few times because concurrent requests kept changing the rows
+// it was about to delete (an org, team or domain delete or transfer whose
+// users kept changing, an account whose roles kept changing). Nothing was
+// changed; trying again normally succeeds. Handlers answer 409 with code
+// "concurrent_changes".
+var ErrConcurrentChanges = errors.New("concurrent changes")
+
+type concurrentChangesError struct{ msg string }
+
+func (e *concurrentChangesError) Error() string        { return e.msg }
+func (e *concurrentChangesError) Is(target error) bool { return target == ErrConcurrentChanges }
+
+func concurrentChanges(msg string) error { return &concurrentChangesError{msg: msg} }
+
 // Sentinel errors shared by services and matched by handlers.
 var (
 	// ErrNotOrgMember is returned when a user being added to a team (or

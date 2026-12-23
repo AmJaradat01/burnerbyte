@@ -229,3 +229,16 @@ func TestUserAccessBuckets(t *testing.T) {
 		}
 	}
 }
+
+// Giving up after scopeLockAttempts stale attempts is reported as
+// ErrConcurrentChanges, which handlers answer 409.
+func TestWithScopeRetry_GivesUpWithConcurrentChanges(t *testing.T) {
+	attempts := 0
+	err := withScopeRetry(func() error { attempts++; return errScopeUsersStale })
+	if !errors.Is(err, ErrConcurrentChanges) {
+		t.Fatalf("err = %v, want ErrConcurrentChanges", err)
+	}
+	if attempts != scopeLockAttempts {
+		t.Fatalf("%d attempts, want %d", attempts, scopeLockAttempts)
+	}
+}

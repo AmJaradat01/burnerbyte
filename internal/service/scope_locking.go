@@ -112,7 +112,7 @@ func withScopeRetry(attempt func() error) error {
 			return err
 		}
 		if i == scopeLockAttempts {
-			return errors.New("the data being deleted kept changing; try again")
+			return concurrentChanges("the data being changed kept changing while the operation ran; try again")
 		}
 	}
 }
