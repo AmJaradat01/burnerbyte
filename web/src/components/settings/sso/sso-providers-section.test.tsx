@@ -3,7 +3,7 @@ import { screen } from "@testing-library/react";
 import { renderWithClient } from "@/test/query";
 
 // Mock the API module but keep everything except `api` real, so importing the
-// settings page module (which uses other api helpers transitively) is safe.
+// SSO section module (which uses other api helpers transitively) is safe.
 vi.mock("@/lib/api", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/api")>();
   return {
@@ -13,7 +13,7 @@ vi.mock("@/lib/api", async (importActual) => {
 });
 
 import { api } from "@/lib/api";
-import { SSOProvidersTab } from "./page";
+import { SSOProvidersSection } from "./sso-providers-section";
 
 function provider(over: Record<string, unknown> = {}) {
   return {
@@ -32,7 +32,7 @@ function provider(over: Record<string, unknown> = {}) {
   };
 }
 
-describe("SSOProvidersTab", () => {
+describe("SSOProvidersSection", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("renders the provider list with header summary stats and card info (Bugs 1.9, 1.4)", async () => {
@@ -42,7 +42,7 @@ describe("SSOProvidersTab", () => {
       if (path.includes("domain-mappings")) return [] as never;
       return [provider()] as never;
     });
-    const { container } = renderWithClient(<SSOProvidersTab />);
+    const { container } = renderWithClient(<SSOProvidersSection />);
 
     // Wait for the query to resolve and the provider card to render.
     expect(await screen.findByText("Okta")).toBeInTheDocument();
@@ -63,7 +63,7 @@ describe("SSOProvidersTab", () => {
 
   it("renders the empty state when no providers are configured", async () => {
     vi.mocked(api.get).mockResolvedValue([]);
-    renderWithClient(<SSOProvidersTab />);
+    renderWithClient(<SSOProvidersSection />);
     expect(await screen.findByText("No SSO providers configured")).toBeInTheDocument();
   });
 });

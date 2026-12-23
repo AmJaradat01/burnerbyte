@@ -3,6 +3,7 @@
 import { useState, useMemo } from "react";
 import { groupPermissions } from "@/lib/permission-groups";
 import { useSetSelection } from "@/hooks/use-set-selection";
+import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import {
   useRoles,
   type RoleInfo,
@@ -540,6 +541,7 @@ function CreateRoleDialog({
   const [rank, setRank] = useState(1);
   const { selected: selectedPerms, setSelected: setSelectedPerms, toggle: togglePerm, selectAll, deselectAll } = useSetSelection();
   const [saving, setSaving] = useState(false);
+  useUnsavedChanges(open && (value !== "" || label !== "" || description !== "" || rank !== 1 || scope !== "org" || selectedPerms.size > 0));
 
   const permissions = useMemo(
     () => grantablePermissions(scope, orgPermissions, teamPermissions),
@@ -710,6 +712,7 @@ function EditRoleDialog({
     description !== role.description ||
     JSON.stringify([...selectedPerms].sort()) !==
       JSON.stringify([...(role.permissions ?? [])].sort());
+  useUnsavedChanges(open && dirty);
 
   const save = async () => {
     setSaving(true);

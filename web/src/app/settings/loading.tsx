@@ -1,5 +1,5 @@
-import { SettingsPageSkeleton } from "@/components/skeletons/page-skeletons";
+import { SettingsLoading } from "@/components/settings/settings-loading";
 
 export default function Loading() {
-  return <SettingsPageSkeleton />;
+  return <SettingsLoading />;
 }

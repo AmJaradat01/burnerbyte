@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { bulkInviteReasonLabel } from "@/lib/invite-results";
@@ -387,6 +388,7 @@ function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole, canDe
   const profileBody = mode === "platform-admin" ? buildAdminUserPatch(initial, form) : mode === "self" ? buildProfilePatch(initial, form) : {};
   const sessionsError = mode === "platform-admin" ? maxSessionsError(form.maxSessions) : null;
   const dirty = Object.keys(profileBody).length > 0 || roleDirty;
+  useUnsavedChanges(open && (dirty || migratePassword !== ""));
 
   const copyId = () => {
     navigator.clipboard.writeText(u.id);
@@ -925,6 +927,8 @@ function InviteDialog({ orgId }: { orgId: string }) {
     setTeamAssignments(updated);
   };
 
+  useUnsavedChanges(open && (email !== "" || role !== "member" || !authAny || authPassword || Object.values(authSSO).some(Boolean) || teamAssignments.length > 0));
+
   const resetForm = () => {
     setEmail("");
     setRole("member");
@@ -1154,6 +1158,8 @@ function BulkInviteDialog({ orgId }: { orgId: string }) {
     updated[index] = { ...updated[index], [field]: value };
     setTeamAssignments(updated);
   };
+
+  useUnsavedChanges(open && !result && (emailsText.trim() !== "" || role !== "member" || !authAny || authPassword || Object.values(authSSO).some(Boolean) || teamAssignments.length > 0));
 
   const resetForm = () => {
     setEmailsText("");

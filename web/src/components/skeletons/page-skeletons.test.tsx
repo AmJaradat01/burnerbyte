@@ -25,3 +25,22 @@ describe("page placeholders", () => {
     ]);
   });
 });
+
+describe("settings placeholder", () => {
+  // One row per section in the large-screen list, plus group label lines only
+  // when there are two groups, as in SettingsNav.
+  const rows = (container: HTMLElement) => container.querySelectorAll(".hidden.lg\\:block .items-start").length;
+  const labels = (container: HTMLElement) => container.querySelectorAll(".hidden.lg\\:block p").length;
+
+  it("defaults to a system admin's list: two groups of 2 and 3", () => {
+    const { container } = render(<skeletons.SettingsPageSkeleton />);
+    expect(rows(container)).toBe(5);
+    expect(labels(container)).toBe(2);
+  });
+
+  it("follows the viewer's sections", () => {
+    const { container } = render(<skeletons.SettingsPageSkeleton navGroups={[2]} />);
+    expect(rows(container)).toBe(2);
+    expect(labels(container)).toBe(0);
+  });
+});
