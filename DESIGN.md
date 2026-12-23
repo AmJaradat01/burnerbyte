@@ -168,7 +168,7 @@ BurnerByte is honest infrastructure laid out the way an experienced operator wou
 
 The aesthetic rejects four neighbouring patterns. Marketing-led SaaS dashboards lean on promotional chrome and competing colors; BurnerByte is infrastructure, not a funnel. Screenshot-driven dev tools use dark mode as a fashion statement and gradients as decoration; BurnerByte chooses light and reserves color for meaning. Undifferentiated enterprise consoles deliver everything at one weight; BurnerByte ranks information visibly. Ad-supported disposable inbox services surround the mailbox with ad units and offer no access control; BurnerByte should be something a security team can defend in a procurement review.
 
-The system is light only: the app is locked to the light theme via the theme provider (`forcedTheme="light"`), and a dark theme is intentionally not shipped at this time. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
+The system is light-only by design: there is no theme provider and no dark styles, and a dark theme is intentionally not shipped. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
 
 **Key Characteristics:**
 - Restrained color strategy: tinted neutrals plus one accent at ≤10% surface coverage
@@ -180,7 +180,7 @@ The system is light only: the app is locked to the light theme via the theme pro
 
 ## 2. Colors
 
-A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges. The app currently ships only the light token set below; a dark theme is not implemented (the theme provider forces light).
+A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges. The app ships only the light token set below; there are no dark tokens or dark styles.
 
 ### Primary
 - **Indigo Accent** (`oklch(0.52 0.215 264)`). Primary actions, focus rings, active selection indicators, links. The single dominant accent, deep and confident. Used on ≤10% of any given screen; its rarity is the point.
