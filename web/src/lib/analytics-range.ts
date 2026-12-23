@@ -182,7 +182,9 @@ export function monthGrid(iso: string): (string | null)[][] {
   const days = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
   const cells: (string | null)[] = Array.from({ length: lead }, () => null);
   for (let d = 1; d <= days; d++) cells.push(fromUTC(new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), d))));
-  while (cells.length % 7) cells.push(null);
+  // Always six weeks, so months side by side line up and the picker keeps
+  // its height when paging.
+  while (cells.length < 42) cells.push(null);
   const weeks: (string | null)[][] = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
   return weeks;
@@ -215,6 +217,15 @@ export function formatBytes(bytes: number): string {
   return `${i === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
+/** Short byte values for chart axes: "362 MB", "6.9 MB", "684 KB". */
+export function formatBytesShort(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const v = bytes / Math.pow(1024, i);
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
 export const METRIC_LABELS: Record<MetricKey, string> = {
   emails_received: "Emails received",
   inboxes_created: "Inboxes created",
@@ -238,14 +249,15 @@ export interface DeltaDisplay {
 }
 
 /** Percentage text with a sign: one decimal under 100%, whole numbers up to
- *  999%, then ">999%". Never "Infinity" or "NaN". */
+ *  999%, then ">999%" (the direction icon beside it carries the sign).
+ *  Never "Infinity" or "NaN". */
 export function formatPct(pct: number): string {
   if (!Number.isFinite(pct)) return "";
   const abs = Math.abs(pct);
   const sign = pct > 0 ? "+" : pct < 0 ? "-" : "";
   if (abs === 0) return "0%";
   if (abs < 0.1) return `${sign}<0.1%`;
-  if (abs > 999) return `${sign}>999%`;
+  if (abs > 999) return ">999%";
   return `${sign}${abs < 100 ? abs.toFixed(1) : Math.round(abs).toString()}%`;
 }
 
@@ -276,7 +288,7 @@ export function formatDelta(m: ActivityMetric): DeltaDisplay {
     text: pct,
     direction,
     tone: toneFor(direction, m.higher_is_better),
-    description: `${direction === "up" ? "Up" : "Down"} ${pct.replace(/^[+-]/, "")} from ${prev} in the previous period`,
+    description: `${direction === "up" ? "Up" : "Down"} ${pct.startsWith(">") ? `more than ${pct.slice(1)}` : pct.replace(/^[+-]/, "")} from ${prev} in the previous period`,
   };
 }
 

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
 import {
-  DEFAULT_RANGE, addDays, addMonths, bucketAxisLabel, bucketLabel, comparisonRows, dateInZone, daysBetween,
+  DEFAULT_RANGE, addDays, formatBytesShort, addMonths, bucketAxisLabel, bucketLabel, comparisonRows, dateInZone, daysBetween,
   earliestSelectableDay, exportFilename, formatDelta, formatPct, isIsoDate, monthGrid, parseRangeParams,
   periodLabel, rangeApiParams, rangeDays, rangeSearch, sameRange, validateCustomRange,
   type ActivityMetric, type ActivityRange, type RangeState,
@@ -24,7 +24,8 @@ describe("formatPct", () => {
     [100, "+100%"],
     [250.4, "+250%"],
     [999, "+999%"],
-    [1000.5, "+>999%"],
+    [1000.5, ">999%"],
+    [-1000.5, ">999%"],
     [-100, "-100%"],
   ])("%s -> %s", (v, want) => {
     expect(formatPct(v)).toBe(want);
@@ -35,7 +36,7 @@ describe("formatPct", () => {
     expect(formatPct(NaN)).toBe("");
     fc.assert(fc.property(fc.double({ noNaN: true, min: -1e9, max: 1e9 }), (v) => {
       const s = formatPct(v);
-      return !/Infinity|NaN/.test(s) && s.endsWith("%");
+      return !/Infinity|NaN/.test(s) && s.endsWith("%") && s.length <= 7;
     }));
   });
 });
@@ -61,6 +62,12 @@ describe("formatDelta", () => {
     expect(down.tone).toBe("good");
   });
 
+  it("describes very large changes in words", () => {
+    const d = formatDelta(metric({ current: 173846, previous: 8384, delta: 165462, delta_pct: 1973.5, change: "up" }));
+    expect(d.text).toBe(">999%");
+    expect(d.description).toBe("Up more than 999% from 8,384 in the previous period");
+  });
+
   it("is neutral for metrics without a better direction", () => {
     expect(formatDelta(metric({ key: "avg_email_bytes", current: 2, previous: 1, delta: 1, delta_pct: 100, change: "up", higher_is_better: null })).tone).toBe("neutral");
   });
@@ -84,7 +91,7 @@ describe("formatDelta", () => {
       if (change === "new") return d.text === "New";
       if (change === "flat") return d.text === "No change" && d.tone === "neutral";
       const goodWhenUp = d.direction === "up" ? hib : !hib;
-      return d.direction === change && d.tone === (goodWhenUp ? "good" : "bad") && d.text.startsWith(change === "up" ? "+" : "-");
+      return d.direction === change && d.tone === (goodWhenUp ? "good" : "bad") && (d.text === ">999%" || d.text.startsWith(change === "up" ? "+" : "-"));
     }));
   });
 });
@@ -170,9 +177,11 @@ describe("calendar dates", () => {
     expect(grid.flat().filter(Boolean)).toHaveLength(31);
     expect(grid.every((w) => w.length === 7)).toBe(true);
     const feb = monthGrid("2021-02-01");
-    // February 2021 starts on a Monday and fills exactly four weeks.
-    expect(feb).toHaveLength(4);
+    // February 2021 starts on a Monday and fills exactly four weeks; every
+    // month is laid out in six.
+    expect(feb).toHaveLength(6);
     expect(feb[0][0]).toBe("2021-02-01");
+    expect(feb[4].every((d) => d === null)).toBe(true);
   });
 
   it("reads the calendar date of an instant in a zone", () => {
@@ -195,6 +204,12 @@ describe("calendar dates", () => {
     expect(validateCustomRange("2025-05-31", "2025-06-30", limits)).toMatch(/no longer kept/);
     expect(validateCustomRange("2025-06-01", "2026-06-02", { today: "2026-06-15", earliest: null })).toMatch(/at most 366 days/);
     expect(validateCustomRange("2025-06-01", "2026-06-01", { today: "2026-06-15", earliest: null })).toBeNull();
+  });
+});
+
+describe("formatBytesShort", () => {
+  it.each([[0, "0"], [512, "512 B"], [700000, "684 KB"], [7235174, "6.9 MB"], [380000000, "362 MB"], [3.2e9, "3.0 GB"]])("%s -> %s", (v, want) => {
+    expect(formatBytesShort(v)).toBe(want);
   });
 });
 

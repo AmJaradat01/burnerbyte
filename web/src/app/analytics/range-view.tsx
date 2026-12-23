@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
-  METRIC_LABELS, comparisonRows, formatDelta, formatMetricValue, formatPct, hourLabel,
+  METRIC_LABELS, comparisonRows, formatBytesShort, formatDelta, formatMetricValue, formatPct, hourLabel,
   type ActivityMetric, type ActivityRange, type ComparisonRow, type DeltaDisplay, type MetricKey,
 } from "@/lib/analytics-range";
 
@@ -136,8 +136,8 @@ export function ComparisonChart({ data, metric }: { data: ActivityRange; metric:
                   tickLine={false}
                   axisLine={false}
                   allowDecimals={false}
-                  width={isBytes ? 64 : 44}
-                  tickFormatter={(v: number) => (isBytes ? formatMetricValue(metric, v) : v.toLocaleString("en-US"))}
+                  width={isBytes ? 56 : 48}
+                  tickFormatter={(v: number) => (isBytes ? formatBytesShort(v) : v.toLocaleString("en-US"))}
                 />
                 <Tooltip cursor={{ fill: "var(--muted)", opacity: 0.5 }} content={<ComparisonTooltip metric={metric} />} />
                 <Bar dataKey="current" fill={s.color} radius={[3, 3, 0, 0]} maxBarSize={36} isAnimationActive={false} />
@@ -169,7 +169,7 @@ export function PeakHoursChart({ data }: { data: ActivityRange }) {
               <BarChart data={data.peak_hours} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                 <XAxis dataKey="hour" tickFormatter={hourLabel} tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} minTickGap={12} />
-                <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} allowDecimals={false} width={44} />
+                <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} tickLine={false} axisLine={false} allowDecimals={false} width={48} tickFormatter={(v: number) => v.toLocaleString("en-US")} />
                 <Tooltip
                   cursor={{ fill: "var(--muted)", opacity: 0.5 }}
                   content={({ active, payload }) => active && payload?.length ? (
@@ -189,30 +189,37 @@ export function PeakHoursChart({ data }: { data: ActivityRange }) {
   );
 }
 
-/** Placeholder for the range section while it loads: KPI tiles and the four
- *  chart cards at their final size. */
+/** Placeholder for the range section while it loads: the period line, the
+ *  KPI tiles and the four chart cards, built like the real ones so they
+ *  take the same space. */
 export function RangeSectionSkeleton() {
   return (
-    <div className="space-y-6" aria-hidden="true">
-      <Skeleton className="h-4 w-80 max-w-full" />
+    <div className="space-y-4" aria-hidden="true">
+      {/* The period line: one line on wide screens, two on phones. */}
+      <div className="flex h-10 flex-col justify-around sm:h-5 sm:justify-center">
+        <Skeleton className="h-3.5 w-40 sm:w-80" />
+        <Skeleton className="h-3.5 w-72 max-w-full sm:hidden" />
+      </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
           <div key={i} className="rounded-xl border bg-card p-4">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="mt-3 h-7 w-28" />
-            <Skeleton className="mt-2 h-5 w-24" />
+            <div className="flex h-4 items-center"><Skeleton className="h-3 w-24" /></div>
+            <div className="mt-1.5 flex h-8 items-center"><Skeleton className="h-7 w-28 max-w-full" /></div>
+            <div className="mt-1.5 flex min-h-5 items-center"><Skeleton className="h-5 w-24" /></div>
           </div>
         ))}
       </div>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="rounded-xl border bg-card p-4">
-            <div className="flex items-center justify-between">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-3 w-28" />
-            </div>
-            <Skeleton className="mt-4 h-[232px] w-full" />
-          </div>
+          <Card key={i} className="gap-0 py-0">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 px-4 pt-4 pb-2">
+              <Skeleton className="h-3.5 w-32" />
+              <Skeleton className="h-4 w-36" />
+            </CardHeader>
+            <CardContent className="px-2 pb-3">
+              <Skeleton className="h-[240px] w-full" />
+            </CardContent>
+          </Card>
         ))}
       </div>
     </div>

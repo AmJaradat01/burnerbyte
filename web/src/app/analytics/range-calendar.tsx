@@ -1,6 +1,7 @@
 "use client";
 
 import type { KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { cn } from "@/lib/utils";
 import { addDays, addMonths, monthGrid } from "@/lib/analytics-range";
 
@@ -52,14 +53,13 @@ export function RangeCalendar({ month, from, to, preview, focused, min, max, max
     let next = day;
     if (next > max) next = max;
     if (min && next < min) next = min;
-    onFocus(next);
-    if (from && !to) onPreview(next);
-    // The focused day may be in another month; the parent re-renders the
-    // grid for it, and the button takes focus after that render.
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLButtonElement>(`[data-calendar-day="${next}"]`);
-      el?.focus();
+    // Render the move (the day may be in another month) before the next
+    // key arrives, then put focus on the new day's button.
+    flushSync(() => {
+      onFocus(next);
+      if (from && !to) onPreview(next);
     });
+    document.querySelector<HTMLButtonElement>(`[data-calendar-day="${next}"]`)?.focus();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, day: string) => {

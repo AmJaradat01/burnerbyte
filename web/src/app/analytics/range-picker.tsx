@@ -44,7 +44,7 @@ export function RangePicker({ value, onChange, today, earliest }: RangePickerPro
               title={p.long}
               onClick={() => onChange({ preset: p.value })}
               className={cn(
-                "h-7 min-w-10 rounded-[5px] px-2.5 text-xs font-medium tabular-nums transition-colors outline-none",
+                "h-7 min-w-9 rounded-[5px] px-2 text-xs sm:min-w-10 sm:px-2.5 font-medium tabular-nums transition-colors outline-none",
                 "focus-visible:ring-[3px] focus-visible:ring-ring/50",
                 active ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
@@ -168,7 +168,7 @@ function CustomRangeForm({ initial, today, earliest, onCancel, onApply }: {
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </Button>
       </div>
-      <div className="flex gap-4">
+      <div className="flex items-start gap-4">
         <div className="hidden sm:block">
           <RangeCalendar month={prevMonth} {...calendarProps} />
         </div>

@@ -229,9 +229,9 @@ function ExportRangeButton({ path, params, orgSlug, data, disabled }: {
     }
   };
   return (
-    <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={run} disabled={disabled || busy}>
+    <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2 text-xs sm:px-3" onClick={run} disabled={disabled || busy} aria-label={busy ? "Exporting CSV" : "Export CSV"}>
       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
-      {busy ? "Exporting…" : "Export CSV"}
+      <span className="hidden sm:inline">{busy ? "Exporting…" : "Export CSV"}</span>
     </Button>
   );
 }

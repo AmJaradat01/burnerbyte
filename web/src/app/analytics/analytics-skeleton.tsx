@@ -38,11 +38,11 @@ export function AnalyticsPageSkeleton() {
       <AnalyticsHeader />
       <div className="space-y-4">
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between" aria-hidden="true">
-          <Skeleton className="h-8 w-full sm:w-56" />
+          <Skeleton className="h-9 w-full sm:w-56" />
           <div className="flex flex-wrap items-center gap-2">
-            <Skeleton className="h-8 w-[214px]" />
+            <Skeleton className="h-[34px] w-[188px] sm:w-[220px]" />
             <Skeleton className="h-8 w-[86px]" />
-            <Skeleton className="h-8 w-[100px]" />
+            <Skeleton className="h-8 w-8 sm:w-[100px]" />
           </div>
         </div>
         <RangeSectionSkeleton />
