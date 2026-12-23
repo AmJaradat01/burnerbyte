@@ -5,10 +5,7 @@ import "./globals.css";
 import { Providers } from "@/components/providers";
 import { AppShell } from "@/components/layout/app-shell";
 import { ServiceWorkerRegister } from "@/components/sw-register";
-import { NextIntlClientProvider } from "next-intl";
-import { getLocale, getMessages } from "next-intl/server";
 import { headers } from "next/headers";
-import { rtlLocales, type Locale } from "@/i18n/request";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://burnerbyte.com";
 const SITE_DESCRIPTION =
@@ -66,16 +63,13 @@ const jsonLd = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const locale = await getLocale() as Locale;
-  const messages = await getMessages();
-  const dir = rtlLocales.includes(locale) ? "rtl" : "ltr";
   // Per-request CSP nonce from src/proxy.ts. Reading request headers makes
   // every page dynamically rendered, which nonces require: a prerendered
   // page could not carry a nonce that changes per request.
   const nonce = (await headers()).get("x-nonce") ?? undefined;
 
   return (
-    <html lang={locale} dir={dir}>
+    <html lang="en" dir="ltr">
       <body className={`${GeistSans.variable} ${GeistMono.variable} antialiased`} suppressHydrationWarning>
         <script
           type="application/ld+json"
@@ -83,12 +77,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           // "<" is escaped so the JSON can never close the script element.
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
         />
-        <NextIntlClientProvider messages={messages}>
-          <Providers nonce={nonce}>
-            <AppShell>{children}</AppShell>
-            <ServiceWorkerRegister />
-          </Providers>
-        </NextIntlClientProvider>
+        <Providers>
+          <AppShell>{children}</AppShell>
+          <ServiceWorkerRegister />
+        </Providers>
       </body>
     </html>
   );

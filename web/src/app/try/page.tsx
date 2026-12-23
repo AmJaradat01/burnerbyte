@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { tryGetStatus } from "@/lib/api";
@@ -9,7 +8,6 @@ import { TryInbox } from "@/components/landing/try-inbox";
 import { Logo } from "@/components/logo";
 
 export default function TryPage() {
-  const t = useTranslations("landing");
   const { data: enabled, isLoading } = useQuery({
     queryKey: ["demo-status"],
     queryFn: tryGetStatus,
@@ -41,20 +39,20 @@ export default function TryPage() {
               Try it now
             </h1>
             <p className="anim-rise mb-8 text-center text-sm text-muted-foreground" style={{ animationDelay: "70ms" }}>
-              {t("demo.emptyHint")}
+              Send an email to this address and it appears here, instantly.
             </p>
             <div className="anim-rise w-full" style={{ animationDelay: "140ms" }}>
               <TryInbox
                 labels={{
-                  inboxLabel: t("demo.inbox"),
-                  expiresIn: t("demo.expiresIn"),
-                  expired: t("demo.expired"),
-                  caption: t("demo.caption"),
-                  liveCaption: t("demo.liveCaption"),
-                  emptyHint: t("demo.emptyHint"),
-                  copy: t("demo.copy"),
-                  copied: t("demo.copied"),
-                  newInbox: t("demo.newInbox"),
+                  inboxLabel: "Inbox",
+                  expiresIn: "expires in",
+                  expired: "Inbox expired",
+                  caption: "A real inbox, start to finish: create, receive, expire.",
+                  liveCaption: "Real inbox: send an email to the address above to watch it arrive.",
+                  emptyHint: "Send an email to this address and it appears here, instantly.",
+                  copy: "Copy address",
+                  copied: "Copied",
+                  newInbox: "New inbox",
                 }}
               />
             </div>

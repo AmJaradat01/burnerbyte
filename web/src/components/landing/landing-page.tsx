@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
 import { ArrowRight, Github, Inbox, Users, Zap, Webhook, KeyRound, Server } from "lucide-react";
 import { api, tryGetStatus } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -46,7 +45,6 @@ function SectionKicker({ children }: { children: string }) {
 }
 
 export function LandingPage() {
-  const t = useTranslations("landing");
   const year = new Date().getFullYear();
 
   const { data: sso } = useQuery({
@@ -64,18 +62,18 @@ export function LandingPage() {
   const demoEnabled = demoStatus === true;
 
   const steps = [
-    { num: "01", label: t("how.createLabel"), title: t("how.createTitle"), desc: t("how.createDesc") },
-    { num: "02", label: t("how.receiveLabel"), title: t("how.receiveTitle"), desc: t("how.receiveDesc") },
-    { num: "03", label: t("how.expireLabel"), title: t("how.expireTitle"), desc: t("how.expireDesc") },
+    { num: "01", label: "Create", title: "Generate an address", desc: "Pick a domain, set a lifetime, generate. The inbox is live the instant you create it." },
+    { num: "02", label: "Receive", title: "Mail arrives live", desc: "Messages stream in over a WebSocket the moment they land. Nothing to refresh, nothing to poll." },
+    { num: "03", label: "Expire", title: "It burns down", desc: "At zero, the inbox and every message in it is gone. No cleanup, no residue, no trace." },
   ];
 
   const capabilities = [
-    { Icon: Inbox, label: t("capabilities.inboxesLabel"), title: t("capabilities.inboxesTitle"), desc: t("capabilities.inboxesDesc") },
-    { Icon: Users, label: t("capabilities.teamsLabel"), title: t("capabilities.teamsTitle"), desc: t("capabilities.teamsDesc") },
-    { Icon: Zap, label: t("capabilities.realtimeLabel"), title: t("capabilities.realtimeTitle"), desc: t("capabilities.realtimeDesc") },
-    { Icon: Webhook, label: t("capabilities.webhooksLabel"), title: t("capabilities.webhooksTitle"), desc: t("capabilities.webhooksDesc") },
-    { Icon: KeyRound, label: t("capabilities.apiLabel"), title: t("capabilities.apiTitle"), desc: t("capabilities.apiDesc") },
-    { Icon: Server, label: t("capabilities.hostingLabel"), title: t("capabilities.hostingTitle"), desc: t("capabilities.hostingDesc") },
+    { Icon: Inbox, label: "Inboxes", title: "Configurable TTL", desc: "Disposable addresses that auto-expire on the lifetime you choose, from ten minutes to a full day." },
+    { Icon: Users, label: "Teams", title: "Six-level RBAC", desc: "Organize domains and inboxes across teams with granular, auditable access control." },
+    { Icon: Zap, label: "Real-time", title: "WebSocket delivery", desc: "See email the moment it arrives, with live updates across every open session." },
+    { Icon: Webhook, label: "Webhooks", title: "Signed and retried", desc: "HMAC-SHA256 signed delivery with automatic retries and full delivery logs." },
+    { Icon: KeyRound, label: "API", title: "Scoped keys", desc: "Programmatic inbox and email management with narrowly scoped API keys." },
+    { Icon: Server, label: "Hosting", title: "Yours end to end", desc: "Deploy on your own infrastructure with Docker. No vendor, no lock-in, no third party." },
   ];
 
   return (
@@ -93,7 +91,7 @@ export function LandingPage() {
               rel="noreferrer"
               className="rounded-md px-3 py-2 text-muted-foreground transition-colors duration-150 hover:text-foreground"
             >
-              {t("nav.docs")}
+              Docs
             </a>
             <a
               href={REPO_URL}
@@ -102,17 +100,17 @@ export function LandingPage() {
               className="hidden items-center gap-1.5 rounded-md px-3 py-2 text-muted-foreground transition-colors duration-150 hover:text-foreground sm:inline-flex"
             >
               <Github className="h-4 w-4" />
-              {t("nav.repo")}
+              GitHub
             </a>
             <Link href="/login" className="rounded-md px-3 py-2 font-medium transition-colors duration-150 hover:bg-muted">
-              {t("nav.signIn")}
+              Sign in
             </Link>
             {allowRegistration && (
               <Link
                 href="/register"
                 className="ml-1 inline-flex items-center rounded-md bg-primary px-3.5 py-2 font-medium text-primary-foreground transition-colors duration-150 hover:bg-primary/90"
               >
-                {t("nav.getStarted")}
+                Get started
               </Link>
             )}
           </nav>
@@ -125,8 +123,8 @@ export function LandingPage() {
         {/* ── Datasheet masthead ── */}
         <div className="border-b border-border">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-2.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground sm:px-8">
-            <span className="truncate">{t("meta.infra")}</span>
-            <span className="shrink-0 text-foreground/70">{t("meta.license")}</span>
+            <span className="truncate">Self-hosted mail infrastructure</span>
+            <span className="shrink-0 text-foreground/70">Apache-2.0</span>
           </div>
         </div>
 
@@ -135,21 +133,21 @@ export function LandingPage() {
           <div className="grid items-center gap-12 py-20 sm:py-24 lg:grid-cols-12 lg:gap-14 lg:py-28">
             <div className="lg:col-span-7">
               <h1 className="anim-rise text-display">
-                <span className="block">{t("hero.headlineA")}</span>
-                <span className="block text-primary">{t("hero.headlineB")}</span>
+                <span className="block">Disposable email,</span>
+                <span className="block text-primary">on infrastructure you own.</span>
               </h1>
               <p
                 className="anim-rise mt-7 max-w-lg text-pretty text-[1.05rem] leading-relaxed text-muted-foreground"
                 style={{ animationDelay: "70ms" }}
               >
-                {t("hero.subtitle")}
+                Self-hosted temporary inboxes for technical teams. Spin one up in seconds, watch mail arrive in real time, and let it expire on a timer you set. Your data never leaves your servers.
               </p>
               <div className="anim-rise mt-10 flex flex-wrap items-center gap-3" style={{ animationDelay: "140ms" }}>
                 <Link
                   href={allowRegistration ? "/register" : "/login"}
                   className="group inline-flex h-12 items-center gap-2 rounded-lg bg-primary px-7 text-sm font-semibold text-primary-foreground shadow-sm transition-all duration-150 hover:bg-primary/85 hover:shadow-md active:translate-y-px"
                 >
-                  {allowRegistration ? t("hero.getStarted") : t("cta.signIn")}
+                  {allowRegistration ? "Get started" : "Sign in"}
                   <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </Link>
                 {demoEnabled ? (
@@ -157,7 +155,7 @@ export function LandingPage() {
                     href="/try"
                     className="inline-flex h-12 items-center rounded-lg border border-border bg-background px-7 text-sm font-medium transition-all duration-150 hover:bg-muted hover:border-border/80 active:translate-y-px"
                   >
-                    {t("hero.tryIt")}
+                    Try it live
                   </Link>
                 ) : (
                   <a
@@ -166,7 +164,7 @@ export function LandingPage() {
                     rel="noreferrer"
                     className="inline-flex h-12 items-center rounded-lg border border-border bg-background px-7 text-sm font-medium transition-all duration-150 hover:bg-muted hover:border-border/80 active:translate-y-px"
                   >
-                    {t("hero.docs")}
+                    Read the docs
                   </a>
                 )}
               </div>
@@ -174,10 +172,10 @@ export function LandingPage() {
                 className="anim-rise mt-9 flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground"
                 style={{ animationDelay: "210ms" }}
               >
-                {t("hero.spec").split("·").map((item, i) => (
+                {["RBAC with custom roles", "Real-time WebSocket", "HMAC webhooks", "Docker", "Apache-2.0"].map((item, i) => (
                   <li key={item} className="flex items-center gap-4">
                     {i > 0 && <span className="h-3.5 w-px bg-border" aria-hidden="true" />}
-                    <span>{item.trim()}</span>
+                    <span>{item}</span>
                   </li>
                 ))}
               </ul>
@@ -195,9 +193,9 @@ export function LandingPage() {
                 />
                 <LiveInboxDemo
                   labels={{
-                    inboxLabel: t("demo.inbox"),
-                    expiresIn: t("demo.expiresIn"),
-                    expired: t("demo.expired"),
+                    inboxLabel: "Inbox",
+                    expiresIn: "expires in",
+                    expired: "Inbox expired",
                   }}
                 />
               </div>
@@ -209,9 +207,9 @@ export function LandingPage() {
       {/* ── 01 Lifecycle ── */}
       <section className="border-t border-border">
         <div className="mx-auto max-w-6xl px-6 py-16 sm:px-8 sm:py-20">
-          <SectionKicker>{t("how.kicker")}</SectionKicker>
+          <SectionKicker>Lifecycle</SectionKicker>
           <h2 className="mt-4 max-w-2xl text-balance text-3xl font-semibold tracking-tight sm:text-4xl">
-            {t("how.title")}
+            Three seconds to a working inbox.
           </h2>
           <div className="reveal mt-12 grid gap-6 sm:grid-cols-3">
             {steps.map((step, i) => (
@@ -239,12 +237,12 @@ export function LandingPage() {
       {/* ── 02 Capabilities ── */}
       <section className="border-t border-border bg-muted/20">
         <div className="mx-auto max-w-6xl px-6 py-16 sm:px-8 sm:py-20">
-          <SectionKicker>{t("capabilities.kicker")}</SectionKicker>
+          <SectionKicker>Capabilities</SectionKicker>
           <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <h2 className="max-w-xl text-balance text-3xl font-semibold tracking-tight sm:text-4xl">
-              {t("capabilities.title")}
+              Built like infrastructure, not a toy.
             </h2>
-            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">{t("capabilities.subtitle")}</p>
+            <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">Everything a security-conscious team needs to run disposable mail in production.</p>
           </div>
 
           {/* Primary capabilities - larger, visual grid */}
@@ -294,27 +292,27 @@ export function LandingPage() {
             <div>
               <div className="flex items-center gap-3">
                 <span className={cn("h-px w-8 shrink-0", dark.rule)} />
-                <span className={cn("font-mono text-xs uppercase tracking-[0.18em]", dark.dim)}>{t("trust.kicker")}</span>
+                <span className={cn("font-mono text-xs uppercase tracking-[0.18em]", dark.dim)}>Ownership</span>
               </div>
               <h2 className="mt-4 text-balance text-3xl font-semibold tracking-tight sm:text-4xl lg:text-[2.75rem] lg:leading-[1.08]">
-                {t("trust.title")}
+                Your servers. Your data. No exceptions.
               </h2>
-              <p className={cn("mt-5 max-w-lg text-pretty leading-relaxed", dark.body)}>{t("trust.body")}</p>
-              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>{t("trust.facts")}</p>
+              <p className={cn("mt-5 max-w-lg text-pretty leading-relaxed", dark.body)}>BurnerByte runs entirely on infrastructure you control. No inbox contents, no addresses, and no metadata ever reach a third party. Every administrative action is written to an audit trail your security team can defend.</p>
+              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>Apache-2.0 · Self-hosted · No telemetry · Your domains</p>
               <a
                 href={docsUrl("self-hosting/production")}
                 target="_blank"
                 rel="noreferrer"
                 className={cn("group mt-8 inline-flex items-center gap-2 text-sm font-medium transition-colors duration-150", dark.accent, dark.accentHover)}
               >
-                {t("trust.cta")}
+                Read the self-hosting guide
                 <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
               </a>
             </div>
 
             <div className={cn("overflow-hidden rounded-xl border", dark.border, dark.panel)}>
               <div className={cn("border-b px-4 py-2.5", dark.border)}>
-                <span className={cn("font-mono text-[11px]", dark.dim)}>{t("trust.deployCaption")}</span>
+                <span className={cn("font-mono text-[11px]", dark.dim)}>burnerbyte / deploy</span>
               </div>
               <pre className={cn("overflow-x-auto px-4 py-4 font-mono text-[13px] leading-relaxed", dark.code)}>
                 <code>
@@ -341,14 +339,14 @@ export function LandingPage() {
         <div aria-hidden className="cta-veil pointer-events-none absolute inset-0 -z-10" />
         <div className="reveal-up mx-auto max-w-6xl px-6 py-24 sm:px-8 sm:py-32">
           <div className="mx-auto max-w-lg text-center">
-            <h2 className="text-headline">{t("cta.title")}</h2>
-            <p className="mx-auto mt-4 max-w-md text-muted-foreground">{t("cta.subtitle")}</p>
+            <h2 className="text-headline">Run your first inbox today.</h2>
+            <p className="mx-auto mt-4 max-w-md text-muted-foreground">Deploy with Docker, point a domain, invite your team.</p>
             <div className="mt-10 flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
               <Link
                 href={allowRegistration ? "/register" : "/login"}
                 className="group inline-flex h-12 items-center gap-2 rounded-lg bg-primary px-7 text-sm font-semibold text-primary-foreground shadow-sm transition-all duration-150 hover:bg-primary/85 hover:shadow-md active:translate-y-px"
               >
-                {allowRegistration ? t("cta.getStarted") : t("cta.signIn")}
+                {allowRegistration ? "Get started" : "Sign in"}
                 <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" />
               </Link>
               <a
@@ -357,7 +355,7 @@ export function LandingPage() {
                 rel="noreferrer"
                 className="inline-flex h-12 items-center rounded-lg border border-border bg-background px-7 text-sm font-medium transition-all duration-150 hover:bg-muted hover:border-border/80 active:translate-y-px"
               >
-                {t("trust.cta")}
+                Read the self-hosting guide
               </a>
             </div>
           </div>
@@ -370,37 +368,37 @@ export function LandingPage() {
           <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-[1.6fr_1fr_1fr_1fr]">
             <div>
               <Logo />
-              <p className="mt-3 max-w-xs text-sm text-muted-foreground">{t("footer.tagline")}</p>
+              <p className="mt-3 max-w-xs text-sm text-muted-foreground">Self-hosted temporary email for technical teams.</p>
             </div>
-            <FooterCol label={t("footer.productLabel")}>
-              <FooterLink href="/login">{t("nav.signIn")}</FooterLink>
-              {allowRegistration && <FooterLink href="/register">{t("nav.getStarted")}</FooterLink>}
+            <FooterCol label="Product">
+              <FooterLink href="/login">Sign in</FooterLink>
+              {allowRegistration && <FooterLink href="/register">Get started</FooterLink>}
             </FooterCol>
-            <FooterCol label={t("footer.resourcesLabel")}>
+            <FooterCol label="Resources">
               <FooterLink href={docsUrl()} external>
-                {t("footer.docs")}
+                Documentation
               </FooterLink>
               <FooterLink href={docsUrl("api")} external>
-                {t("footer.api")}
+                API reference
               </FooterLink>
               <FooterLink href={docsUrl("self-hosting/production")} external>
-                {t("footer.selfHosting")}
+                Self-hosting
               </FooterLink>
             </FooterCol>
-            <FooterCol label={t("footer.projectLabel")}>
+            <FooterCol label="Project">
               <FooterLink href={REPO_URL} external>
-                {t("footer.repo")}
+                GitHub
               </FooterLink>
               <FooterLink href={APACHE_URL} external>
-                {t("footer.license")}
+                License
               </FooterLink>
             </FooterCol>
           </div>
           <div className="mt-10 flex flex-col gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <p>
-              {"©"} {year} BurnerByte. {t("footer.rights")}
+              {"©"} {year} BurnerByte. Open source temporary email platform.
             </p>
-            <p className="font-mono">{t("footer.licenseLine")}</p>
+            <p className="font-mono">Apache 2.0 licensed.</p>
           </div>
         </div>
       </footer>

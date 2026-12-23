@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useTranslations } from "next-intl";
 import { Logo } from "@/components/logo";
 import { LiveInboxDemo } from "@/components/landing/live-inbox-demo";
 
@@ -24,9 +23,6 @@ const panel = {
 };
 
 export function AuthShell({ children }: { children: React.ReactNode }) {
-  const t = useTranslations("auth");
-  const td = useTranslations("landing");
-
   return (
     <div className="lg:grid lg:min-h-screen lg:grid-cols-2">
       <aside className={`relative hidden flex-col p-10 lg:flex ${panel.bg} ${panel.text} overflow-hidden`}>
@@ -53,24 +49,24 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
             Burner<span className={panel.accent}>Byte</span>
           </span>
           <span className={`mt-1.5 font-mono text-[11px] uppercase tracking-[0.14em] ${panel.dim}`}>
-            {t("brandMasthead")}
+            Self-hosted mail infrastructure
           </span>
         </Link>
 
         <div className="relative flex flex-1 flex-col justify-center py-10">
           <div className="w-full max-w-sm space-y-10">
             <p className="text-balance text-[2rem] font-extrabold leading-[1.1] tracking-tight">
-              {t("brandHeadline")}
+              Disposable inboxes for teams who keep their own data.
             </p>
 
             <LiveInboxDemo
               staticPreview
-              labels={{ inboxLabel: td("demo.inbox"), expiresIn: td("demo.expiresIn"), expired: td("demo.expired") }}
+              labels={{ inboxLabel: "Inbox", expiresIn: "expires in", expired: "Inbox expired" }}
             />
 
             <div className="flex items-center gap-3">
               <span className={`h-px w-10 shrink-0 ${panel.rule}`} />
-              <span className={`font-mono text-[11px] ${panel.dim}`}>{t("brandSpec")}</span>
+              <span className={`font-mono text-[11px] ${panel.dim}`}>RBAC · Real-time · Apache-2.0</span>
             </div>
           </div>
         </div>
@@ -79,7 +75,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
       <main id="main-content" className="flex min-h-screen flex-col bg-background">
         <div className="px-6 pt-10 text-center lg:hidden">
           <Logo size="lg" />
-          <p className="mt-2 text-sm text-muted-foreground">{t("brandTagline")}</p>
+          <p className="mt-2 text-sm text-muted-foreground">Self-hosted temporary email</p>
         </div>
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="w-full max-w-sm">{children}</div>
