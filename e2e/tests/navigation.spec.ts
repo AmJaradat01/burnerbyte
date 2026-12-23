@@ -88,5 +88,45 @@ test.describe("navigation", () => {
       await expect(link("General")).toHaveAttribute("aria-current", "page");
       await expect(link("System")).toHaveCount(0);
     });
+
+    test("unsaved settings ask before leaving, by a link or by Back", async ({ signedIn: page }) => {
+      const sections = page.getByRole("navigation", { name: "Settings sections" });
+      const ask = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+
+      await page.goto("/settings?section=users");
+      await sections.getByRole("link", { name: /^General\b/ }).click();
+      await expect(page).toHaveURL(/section=general/);
+      const name = page.getByLabel("Name", { exact: true });
+      const original = await name.inputValue();
+      await name.fill(`${original} (edited)`);
+
+      // Another section: "Keep editing" stays, with the edit and the URL.
+      await sections.getByRole("link", { name: /^Users\b/ }).click();
+      await expect(ask).toBeVisible();
+      await ask.getByRole("button", { name: "Keep editing" }).click();
+      await expect(ask).toBeHidden();
+      await expect(page).toHaveURL(/section=general/);
+      await expect(name).toHaveValue(`${original} (edited)`);
+
+      // Another page of the app, through the sidebar.
+      await page.getByRole("link", { name: "Domains", exact: true }).first().click();
+      await expect(ask).toBeVisible();
+      await ask.getByRole("button", { name: "Keep editing" }).click();
+      await expect(page).toHaveURL(/\/settings\?section=general/);
+
+      // Back: asked too, and staying keeps the page.
+      await page.goBack();
+      await expect(ask).toBeVisible();
+      await ask.getByRole("button", { name: "Keep editing" }).click();
+      await expect(page).toHaveURL(/section=general/);
+      await expect(name).toHaveValue(`${original} (edited)`);
+
+      // Discarding goes where Back was heading, and nothing was saved.
+      await page.goBack();
+      await ask.getByRole("button", { name: "Discard changes" }).click();
+      await expect(page).toHaveURL(/section=users/);
+      await sections.getByRole("link", { name: /^General\b/ }).click();
+      await expect(page.getByLabel("Name", { exact: true })).toHaveValue(original);
+    });
   });
 });
