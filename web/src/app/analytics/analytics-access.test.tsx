@@ -11,6 +11,7 @@ const replace = vi.fn();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace, back: vi.fn() }),
   usePathname: () => "/analytics",
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 import { api } from "@/lib/api";

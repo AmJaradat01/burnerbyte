@@ -3,28 +3,14 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import { Download, Loader2 } from "lucide-react";
-import { api, API_BASE, getAccessToken } from "@/lib/api";
+import { API_BASE } from "@/lib/api";
+import { downloadError, fetchAuthenticated, saveBlob } from "@/lib/download";
 import { usePermissions } from "@/hooks/use-permissions";
 import { auditExportFilename, auditExportParams, type AuditExportFilters, type AuditExportFormat } from "@/lib/audit-export";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
-async function fetchExport(url: string): Promise<Response> {
-  const send = () => {
-    const token = getAccessToken();
-    return fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  };
-  let res = await send();
-  if (res.status === 401) {
-    // Let the shared client refresh the session (it handles the refresh
-    // cookie and the session-expired path), then retry once.
-    await api.get("/auth/me");
-    res = await send();
-  }
-  return res;
-}
 
 /**
  * Server-side audit export (GET /orgs/{org}/audit/export). The server
@@ -44,20 +30,9 @@ export function AuditExportButton({ orgId, orgSlug, filters }: {
     setBusy(format);
     try {
       const qs = auditExportParams(format, filters);
-      const res = await fetchExport(`${API_BASE}/orgs/${encodeURIComponent(orgId)}/audit/export?${qs}`);
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error || `Export failed (${res.status})`);
-      }
-      const blob = await res.blob();
-      const href = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = href;
-      a.download = auditExportFilename(format, orgSlug);
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 0);
+      const res = await fetchAuthenticated(`${API_BASE}/orgs/${encodeURIComponent(orgId)}/audit/export?${qs}`);
+      if (!res.ok) throw await downloadError(res, "Export failed");
+      saveBlob(await res.blob(), auditExportFilename(format, orgSlug));
       if (res.headers.get("X-Truncated") === "true") {
         toast.warning("Export truncated to 10,000 entries", { description: "Narrow the date range or filters to export the rest." });
       } else {
