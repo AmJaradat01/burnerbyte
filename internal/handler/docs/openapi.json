@@ -3792,6 +3792,16 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change, and it gave up (code `concurrent_changes`); nothing was changed, try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
           }
         }
       }
