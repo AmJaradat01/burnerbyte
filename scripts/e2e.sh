@@ -47,7 +47,7 @@ REDIS_PORT="${E2E_REDIS_PORT:-6732}"
 MINIO_PORT="${E2E_MINIO_PORT:-9300}"
 
 # The image docker-compose.yml builds (deploy/minio/Dockerfile).
-MINIO_IMAGE=burnerbyte-minio:2026-02-12-7aac2a2c.0
+MINIO_IMAGE=burnerbyte-minio:2026-02-12-7aac2a2c.1
 PG_PASSWORD=burnerbyte-e2e
 MINIO_USER=bbe2e-root
 MINIO_PASSWORD=bbe2e-root-secret

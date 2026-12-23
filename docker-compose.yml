@@ -249,7 +249,7 @@ services:
     # an earlier install is used as it is.
     build:
       context: ./deploy/minio
-    image: burnerbyte-minio:2026-02-12-7aac2a2c.0
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.1
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
@@ -278,7 +278,7 @@ services:
   minio-init:
     build:
       context: ./deploy/minio
-    image: burnerbyte-minio:2026-02-12-7aac2a2c.0
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.1
     entrypoint: ["/bin/sh", "/deploy/minio-init.sh"]
     environment:
       MINIO_ENDPOINT: http://minio:9000

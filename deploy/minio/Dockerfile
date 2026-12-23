@@ -13,8 +13,13 @@
 #          CVE-2025-62506, c1a49490, 2025-10-15)
 #   mc     77f82e18b5401a65958f1619df6ebb994634bd88  2025-11-06T16:25:29Z
 #
-# Dependencies: upstream's own go.mod and go.sum at those commits, committed
-# here as minio.go.mod/.sum and mc.go.mod/.sum.
+# Dependencies: upstream's go.mod pins libraries with known HIGH and CRITICAL
+# vulnerabilities that upstream will not fix any more, so the build uses a
+# patched dependency set, committed here as minio.go.mod/.sum and
+# mc.go.mod/.sum: each vulnerable module raised to the lowest version that
+# fixes all of its advisories (higher only where another bumped module
+# requires it), then `go mod tidy`. CONTRIBUTING.md has the list and how to
+# regenerate them.
 #
 # Supply chain: build.sh fetches each module at its pinned commit through the
 # Go module proxy, and Go checks it and every dependency against the Go
