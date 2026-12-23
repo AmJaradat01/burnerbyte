@@ -118,17 +118,17 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                 </div>
               </div>
               <div className="space-y-2">
-                <Label>Name</Label>
-                <Input value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameError} />
+                <Label htmlFor="org-name">Name</Label>
+                <Input id="org-name" value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameError} />
                 {nameError && <p className="text-xs text-destructive">{nameError}</p>}
               </div>
               <div className="space-y-2">
-                <Label>Slug</Label>
-                <Input value={org.slug} disabled className="bg-muted font-mono" />
+                <Label htmlFor="org-slug">Slug</Label>
+                <Input id="org-slug" value={org.slug} disabled className="bg-muted font-mono" />
               </div>
               <div className="space-y-2">
-                <Label>Logo URL</Label>
-                <Input value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://..." />
+                <Label htmlFor="org-logo-url">Logo URL</Label>
+                <Input id="org-logo-url" value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://..." />
               </div>
             </CardContent>
           </Card>
@@ -155,11 +155,11 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                     <Paperclip className="h-4 w-4 text-muted-foreground" />
                   </div>
                   <div>
-                    <Label>Attachments enabled</Label>
+                    <Label htmlFor="org-attachments-enabled">Attachments enabled</Label>
                     <p className="text-xs text-muted-foreground">Allow file attachments on emails</p>
                   </div>
                 </div>
-                <Switch checked={settings.attachments_enabled ?? true} onCheckedChange={(v) => set("attachments_enabled", v)} />
+                <Switch id="org-attachments-enabled" checked={settings.attachments_enabled ?? true} onCheckedChange={(v) => set("attachments_enabled", v)} />
               </div>
               <div className="flex items-center justify-between rounded-lg border p-3 transition-colors duration-150 hover:bg-muted/50">
                 <div className="flex items-center gap-3">
@@ -167,11 +167,11 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                     <Lock className="h-4 w-4 text-muted-foreground" />
                   </div>
                   <div>
-                    <Label>Enforce SSO</Label>
+                    <Label htmlFor="org-enforce-sso">Enforce SSO</Label>
                     <p className="text-xs text-muted-foreground">Require SSO for all members</p>
                   </div>
                 </div>
-                <Switch checked={settings.enforce_sso ?? false} onCheckedChange={(v) => {
+                <Switch id="org-enforce-sso" checked={settings.enforce_sso ?? false} onCheckedChange={(v) => {
                   if (v) { toast.warning("Make sure SSO is configured before enforcing — members won't be able to sign in with passwords.", { duration: 6000 }); }
                   set("enforce_sso", v);
                 }} />
@@ -182,11 +182,11 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                     <Clock className="h-4 w-4 text-muted-foreground" />
                   </div>
                   <div>
-                    <Label>Default Inbox TTL</Label>
+                    <Label htmlFor="org-default-inbox-ttl">Default Inbox TTL</Label>
                     <p className="text-xs text-muted-foreground">Override platform default for this org</p>
                   </div>
                 </div>
-                <Input value={settings.default_inbox_ttl ?? ""} onChange={(e) => set("default_inbox_ttl", e.target.value)} placeholder="1h" className="h-8 w-24 text-xs text-right font-mono" />
+                <Input id="org-default-inbox-ttl" value={settings.default_inbox_ttl ?? ""} onChange={(e) => set("default_inbox_ttl", e.target.value)} placeholder="1h" className="h-8 w-24 text-xs text-right font-mono" />
               </div>
               <div className="flex items-center justify-between rounded-lg border p-3 transition-colors duration-150 hover:bg-muted/50">
                 <div className="flex items-center gap-3">
@@ -194,11 +194,11 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                     <Clock className="h-4 w-4 text-muted-foreground" />
                   </div>
                   <div>
-                    <Label>Max Inbox TTL</Label>
+                    <Label htmlFor="org-max-inbox-ttl">Max Inbox TTL</Label>
                     <p className="text-xs text-muted-foreground">Maximum inbox lifetime for this org</p>
                   </div>
                 </div>
-                <Input value={settings.max_inbox_ttl ?? ""} onChange={(e) => set("max_inbox_ttl", e.target.value)} placeholder="24h" className="h-8 w-24 text-xs text-right font-mono" />
+                <Input id="org-max-inbox-ttl" value={settings.max_inbox_ttl ?? ""} onChange={(e) => set("max_inbox_ttl", e.target.value)} placeholder="24h" className="h-8 w-24 text-xs text-right font-mono" />
               </div>
               <div className="flex items-center justify-between rounded-lg border p-3 transition-colors duration-150 hover:bg-muted/50">
                 <div className="flex items-center gap-3">
@@ -206,12 +206,12 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
                     <RefreshCw className="h-4 w-4 text-muted-foreground" />
                   </div>
                   <div>
-                    <Label>Renewal Policy</Label>
+                    <Label htmlFor="org-renewal-policy">Renewal Policy</Label>
                     <p className="text-xs text-muted-foreground">How inbox renewal duration is determined</p>
                   </div>
                 </div>
                 <Select value={settings.renewal_policy ?? "original"} onValueChange={(v) => set("renewal_policy", v)}>
-                  <SelectTrigger className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="org-renewal-policy" className="h-8 w-32 text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="original">Original TTL</SelectItem>
                     <SelectItem value="default">System default</SelectItem>
@@ -222,10 +222,10 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
               {settings.renewal_policy === "fixed" && (
                 <div className="flex items-center justify-between rounded-lg border border-dashed p-3 ml-11">
                   <div>
-                    <Label>Fixed Renewal Duration</Label>
+                    <Label htmlFor="org-renewal-ttl">Fixed Renewal Duration</Label>
                     <p className="text-xs text-muted-foreground">Duration used for all renewals (e.g. 30m, 1h)</p>
                   </div>
-                  <Input value={settings.renewal_ttl ?? ""} onChange={(e) => set("renewal_ttl", e.target.value)} placeholder="1h" className="h-8 w-24 text-xs text-right font-mono" />
+                  <Input id="org-renewal-ttl" value={settings.renewal_ttl ?? ""} onChange={(e) => set("renewal_ttl", e.target.value)} placeholder="1h" className="h-8 w-24 text-xs text-right font-mono" />
                 </div>
               )}
             </CardContent>

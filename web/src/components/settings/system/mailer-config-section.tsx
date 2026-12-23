@@ -119,7 +119,7 @@ export function MailerConfigSection() {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Switch checked={form.tls} onCheckedChange={(v) => setForm({ ...form, tls: v })} />
+              <Switch aria-label="Use TLS" checked={form.tls} onCheckedChange={(v) => setForm({ ...form, tls: v })} />
               <Label className="text-sm font-normal">Use TLS</Label>
             </div>
             {result && (

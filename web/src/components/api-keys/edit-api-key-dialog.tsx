@@ -71,7 +71,7 @@ export function EditApiKeyDialog({
               <Label>Active</Label>
               <p className="text-xs text-muted-foreground">Inactive keys reject all requests.</p>
             </div>
-            <Switch checked={isActive} onCheckedChange={setIsActive} />
+            <Switch aria-label="Active" checked={isActive} onCheckedChange={setIsActive} />
           </div>
 
           {/* Scopes */}

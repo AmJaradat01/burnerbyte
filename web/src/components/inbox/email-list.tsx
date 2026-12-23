@@ -376,7 +376,7 @@ function EmailRow({ email, query, selected, checked, onToggleChecked, onClick }:
 
         {/* Row 3: snippet + meta */}
         <div className="mt-0.5 flex items-center gap-1.5">
-          <p dir="auto" className="min-w-0 flex-1 truncate text-start text-xs text-muted-foreground/80">
+          <p dir="auto" className="min-w-0 flex-1 truncate text-start text-xs text-muted-foreground">
             {email.snippet ? <Highlight text={email.snippet} query={query} /> : "\u00A0"}
           </p>
           {email.has_attachments && (
@@ -409,7 +409,7 @@ function EmptyList({ filtered, onClearFilters }: { filtered: boolean; onClearFil
         <>
           <p className="text-sm font-medium">No emails yet</p>
           <p className="text-xs text-muted-foreground">Waiting for incoming mail</p>
-          <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground/60">
+          <span className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
             <RefreshCw className="h-3 w-3 motion-safe:animate-spin" aria-hidden="true" />
             Listening
           </span>

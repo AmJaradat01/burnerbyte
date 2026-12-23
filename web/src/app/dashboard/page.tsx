@@ -212,6 +212,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
         <div className="flex items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none">
             <Switch
+              aria-label="Auto-refresh"
               checked={autoRefresh}
               onCheckedChange={(checked) => {
                 setAutoRefresh(checked);
@@ -364,7 +365,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
                           <span className="font-mono text-xs truncate block">{sd.domain}</span>
                         </div>
                         <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">{sd.count}</span>
-                        <span className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
+                        <span className="text-[10px] text-muted-foreground tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
                       </div>
                     );
                   })}
@@ -392,7 +393,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
                           <span className="font-mono text-xs truncate block">{d.domain}</span>
                         </div>
                         <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">{d.count}</span>
-                        <span className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
+                        <span className="text-[10px] text-muted-foreground tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
                       </div>
                     );
                   })}

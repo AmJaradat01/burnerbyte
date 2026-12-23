@@ -44,7 +44,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           }}
         />
 
-        <Link href="/" aria-label="BurnerByte home" className="relative inline-flex flex-col">
+        <Link href="/" className="relative inline-flex flex-col">
           <span className="text-2xl font-extrabold tracking-tight">
             Burner<span className={panel.accent}>Byte</span>
           </span>

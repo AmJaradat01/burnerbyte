@@ -786,9 +786,10 @@ function AddDomainDialog({ orgId }: { orgId: string }) {
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Domain name</Label>
+            <Label htmlFor="new-domain-name">Domain name</Label>
             <div className="relative">
               <Input
+                id="new-domain-name"
                 value={rawInput}
                 onChange={(e) => setRawInput(e.target.value)}
                 placeholder="example.com"

@@ -125,7 +125,7 @@ describe("analytics page", () => {
     const push = vi.spyOn(window.history, "pushState");
     renderWithClient(<AnalyticsPage />);
     await screen.findByText("1,250");
-    fireEvent.click(screen.getByRole("button", { name: "Last 90 days" }));
+    fireEvent.click(screen.getByRole("button", { name: /Last 90 days/ }));
     expect(push).toHaveBeenCalledWith(null, "", "/analytics?team=team-1&range=90d");
     push.mockRestore();
   });

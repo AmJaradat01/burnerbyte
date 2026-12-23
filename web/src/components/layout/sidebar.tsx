@@ -195,7 +195,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         {visibleManageItems.length > 0 && (
           <div className="pt-3 mt-3 border-t border-border/50">
             {!collapsed && (
-              <p className="px-3 pb-2 text-[10px] font-semibold text-muted-foreground/60 uppercase tracking-widest">
+              <p className="px-3 pb-2 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Manage
               </p>
             )}
@@ -245,7 +245,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
         )}>
           {/* Version badge (expanded only) */}
           {!collapsed && displayVersion && (
-            <span className="text-[10px] text-muted-foreground/50 font-mono">v{displayVersion}</span>
+            <span className="text-[10px] text-muted-foreground font-mono">v{displayVersion}</span>
           )}
           {!collapsed && !displayVersion && <span />}
 
