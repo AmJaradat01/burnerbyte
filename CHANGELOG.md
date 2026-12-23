@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.29.0 (December 2026) — Search, bulk actions, analytics ranges, end-to-end tests and installs that start again
 
 ### Security
 - **Bundled MinIO: CVE-2025-62506 fixed.** The stack ran MinIO RELEASE.2025-09-07T16-13-09Z, in which a service account's or STS session's inline policy was not checked properly, so a restricted credential could be granted more than its policy allowed. MinIO now builds from upstream commit `7aac2a2c` (2026-02-12; its last code change is from 2025-10-23), which includes the fix (`c1a49490`). BurnerByte's own app user has no service accounts or sessions, but anyone who created some on the bundled server was exposed.
@@ -73,6 +73,12 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 - **Mail with a very large text body is stored.** Building the full-text vector from the whole body could exceed PostgreSQL's 1 MB `tsvector` limit, which failed the insert, and smtpd retried a message that could never be stored. The search document is now bounded.
 - **Marking an email read no longer re-parses its body.** The search vector was rebuilt by a trigger on every update of the row; the generated column is only recomputed when the sender, subject or body changes.
 - **SSO provider cards fit on a phone.** The provider name, badges and the Test, Test Email, Edit and Delete buttons shared one row and ran past the card on narrow screens; the buttons now wrap below the name. The settings tab strip, which wrapped its last tab onto a second line on phones, is replaced there by the section select.
+
+### Notes
+- Run migrations: `000062` replaces the email search vector with a trigram index and `000063` adds the analytics activity rollups. `000062` rewrites the `emails` table and builds its index while holding a lock on it: expect about 20 seconds per 50,000 stored emails, during which mail is not stored. Plan the upgrade for a quiet moment on large installs.
+- The first `docker compose up` (or `docker compose build`) builds MinIO from source: allow 5 to 10 minutes, about 2 GB of memory and 3 GB of disk, and outbound access to `proxy.golang.org` and `sum.golang.org`. Later starts reuse the image. Existing MinIO data is kept, and the data format is unchanged.
+- New optional setting: `security.webhook_allowed_cidrs` (`BB_SECURITY_WEBHOOK_ALLOWED_CIDRS`, empty by default). New analytics retention setting: `BB_WORKERS_ANALYTICS_ACTIVITY_RETENTION` (default two years).
+- API clients: the inbox and email list endpoints take new optional query parameters, and new bulk and analytics range endpoints exist. Existing requests behave as before.
 
 ## v1.28.1 (December 2026) — Safer PostgreSQL upgrades, bounded mail sanitising, atomic sign-in limits and large-org deletes
 
