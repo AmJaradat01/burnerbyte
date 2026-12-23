@@ -99,8 +99,16 @@ export function DomainListSkeleton() {
     <>
       <div className="hidden sm:block rounded-xl border overflow-hidden">
         <div className="divide-y">
+          {/* Column headings, with the select-all box. */}
+          <div className="flex h-10 items-center gap-4 px-4">
+            <Skeleton className="h-4 w-4 rounded-sm shrink-0" />
+            <Skeleton className="h-3 w-14" />
+            <Skeleton className="h-3 w-12 ml-auto" />
+            <Skeleton className="h-3 w-10" />
+          </div>
           {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="flex items-center gap-4 px-4 py-3">
+            <div key={i} className="flex items-center gap-4 px-4 py-2.5">
+              <Skeleton className="h-4 w-4 rounded-sm shrink-0" />
               <Skeleton className="h-7 w-7 rounded-md shrink-0" />
               <Skeleton className="h-4 w-40" />
               <Skeleton className="h-5 w-16 rounded-full ml-4" />
@@ -601,7 +609,7 @@ export function InboxDetailSkeleton() {
   return (
     <RouteLoading label="Loading the inbox" className="flex flex-col h-[calc(100vh-4rem)]">
       <div className="shrink-0 bg-background px-4 py-3 border-b">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Skeleton className="h-8 w-8 shrink-0" />
             <div className="flex items-center gap-2">
@@ -612,15 +620,26 @@ export function InboxDetailSkeleton() {
               </div>
             </div>
           </div>
-          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-            <Skeleton className="h-8 w-24" />
-            <Skeleton className="h-8 w-20" />
+          {/* Read all, Renew and Delete. */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Skeleton className="h-8 w-[76px]" />
+            <Skeleton className="h-8 w-[112px]" />
+            <Skeleton className="h-8 w-[72px]" />
           </div>
         </div>
       </div>
       <div className="flex flex-1 min-h-0">
         <div className="w-full md:w-[340px] lg:w-[400px] shrink-0 border-r border-border/80 flex flex-col bg-muted/20">
-          <div className="p-2.5 border-b bg-background"><Skeleton className="h-8 w-full" /></div>
+          {/* Search, then the read filter, Attachments, Date and sort chips. */}
+          <div className="space-y-2 border-b bg-background p-2.5">
+            <Skeleton className="h-8 w-full" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Skeleton className="h-7 w-[126px] rounded-full" />
+              <Skeleton className="h-7 w-[104px] rounded-full" />
+              <Skeleton className="h-7 w-[62px] rounded-full" />
+              <Skeleton className="h-7 w-[72px] rounded-full" />
+            </div>
+          </div>
           <div className="flex-1 overflow-hidden"><EmailListSkeleton /></div>
         </div>
         <div className="hidden md:flex flex-1 items-start justify-center pt-[20vh]">
