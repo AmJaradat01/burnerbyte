@@ -46,8 +46,8 @@ MAILPIT_SMTP_PORT="${E2E_MAILPIT_SMTP_PORT:-1325}"
 REDIS_PORT="${E2E_REDIS_PORT:-6732}"
 MINIO_PORT="${E2E_MINIO_PORT:-9300}"
 
-# The same image compose mode builds (e2e/minio.Dockerfile).
-MINIO_IMAGE=bbe2e-minio:RELEASE.2025-09-07T16-13-09Z
+# The image docker-compose.yml builds (deploy/minio/Dockerfile).
+MINIO_IMAGE=burnerbyte-minio:RELEASE.2025-09-07T16-13-09Z
 PG_PASSWORD=burnerbyte-e2e
 MINIO_USER=bbe2e-root
 MINIO_PASSWORD=bbe2e-root-secret
@@ -192,7 +192,7 @@ local_up() {
   # does not depend on the host disk.
   if ! docker image inspect "$MINIO_IMAGE" >/dev/null 2>&1; then
     log "building $MINIO_IMAGE from source (once)"
-    docker build -q -t "$MINIO_IMAGE" -f "$E2E/minio.Dockerfile" "$E2E" >/dev/null
+    docker build -q -t "$MINIO_IMAGE" "$ROOT/deploy/minio" >/dev/null
   fi
   local_container minio -e MINIO_ROOT_USER="$MINIO_USER" -e MINIO_ROOT_PASSWORD="$MINIO_PASSWORD" \
     --tmpfs /data:size=512m -p "127.0.0.1:$MINIO_PORT:9000" --entrypoint sh "$MINIO_IMAGE" \
