@@ -9,7 +9,6 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Logo } from "@/components/logo";
-import { useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { docsUrl } from "@/lib/docs-url";
@@ -87,8 +86,6 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   const logout = useAuthStore((s) => s.logout);
   const currentOrg = useOrgStore((s) => s.currentOrg);
   const manageHrefs = useManageNav();
-  const t = useTranslations("nav");
-  const tc = useTranslations("common");
 
   // Fetch version for sidebar footer
   const { data: versionData } = useQuery({
@@ -99,18 +96,18 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   });
 
   const navItems = [
-    { href: "/", label: t("home"), icon: Home },
+    { href: "/", label: "Home", icon: Home },
     // The documentation is published at burnerbyte.com/docs from this repo's
     // own web/content/docs, so it is readable before you have an instance and
     // indexed exactly once rather than once per deployment.
-    { href: docsUrl(), label: t("docs"), icon: BookOpen, external: true },
+    { href: docsUrl(), label: "Docs", icon: BookOpen, external: true },
   ];
 
   // Built from the user's actual permissions (org role, team roles and the
   // system-admin bypass), so every item shown is a page they can use.
   const visibleManageItems = manageHrefs.map((href) => ({
     href,
-    label: t(MANAGE_NAV[href].key),
+    label: MANAGE_NAV[href].label,
     icon: MANAGE_NAV[href].icon,
   }));
 
@@ -199,7 +196,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
           <div className="pt-3 mt-3 border-t border-border/50">
             {!collapsed && (
               <p className="px-3 pb-2 text-[10px] font-semibold text-muted-foreground/60 uppercase tracking-widest">
-                {t("manage")}
+                Manage
               </p>
             )}
             {collapsed && <div className="h-2" />}
@@ -258,8 +255,8 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
             size="sm"
             className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive transition-colors duration-150"
             onClick={() => logout()}
-            title={tc("signOut")}
-            aria-label={tc("signOut")}
+            title="Sign out"
+            aria-label="Sign out"
           >
             <LogOut className="h-4 w-4" />
           </Button>

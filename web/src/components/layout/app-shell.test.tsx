@@ -1,17 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { screen, waitFor, act } from "@testing-library/react";
-import { NextIntlClientProvider } from "next-intl";
-import type { ReactNode } from "react";
-import { renderWithClient as renderWithQuery } from "@/test/query";
-
-// Shell components translate their labels; any message lookup is fine here.
-function renderWithClient(ui: ReactNode) {
-  return renderWithQuery(
-    <NextIntlClientProvider locale="en" messages={{}} onError={() => {}} getMessageFallback={({ key }) => key}>
-      {ui}
-    </NextIntlClientProvider>
-  );
-}
+import { renderWithClient } from "@/test/query";
 
 const nav = vi.hoisted(() => ({
   pathname: "/",

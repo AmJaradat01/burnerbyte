@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Changed
+- **The web app is light-only, with no theme layer.** `next-themes` is removed: it only ever forced the light theme. Two dark styles had still followed the operating system's colour scheme, the switch thumb and the offline page, so on a dark OS they rendered differently from the rest of the app; they are now always light. Nothing changes on a light OS.
+- **The web app is English-only, with no translation layer.** `next-intl` is removed and each string is written in the component that shows it, word for word as before. Pages no longer embed the message catalog, so the initial HTML of `/` is about a third smaller (24.7 KB to 16.1 KB) and the JavaScript it loads is about 13 KB smaller gzipped.
+
 ## v1.28.1 (December 2026) — Safer PostgreSQL upgrades, bounded mail sanitising, atomic sign-in limits and large-org deletes
 
 ### Security

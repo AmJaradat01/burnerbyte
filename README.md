@@ -227,11 +227,11 @@ skips the installer entirely.
 - Persistent notifications delivered in real time
 - Per-user timezone and date/time format preferences
 - Contextual empty states on every org- and team-scoped page
-- Light-only by design — a dark theme is intentionally not shipped
+- Light-only by design — no theme provider and no dark styles
 - OKLCH semantic color tokens, WCAG AA contrast, reduced-motion support
 - Pull-to-refresh on mobile
 - Links out to the documentation at [burnerbyte.com/docs](https://burnerbyte.com/docs), or a mirror you set with `DOCS_URL`
-- Localization scaffolding via `next-intl` (English is the only bundled locale)
+- English-only UI, with strings written directly in the components
 
 ## API
 
@@ -359,7 +359,7 @@ lifetime number of failed deliveries and is never reset.
 
 - **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
 - **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
-  Zustand, TanStack Query, Recharts, next-intl
+  Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),

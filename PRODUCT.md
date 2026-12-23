@@ -47,4 +47,4 @@ Three words: **precise, capable, trustworthy.**
 - Color-blind safe status: every colored indicator paired with an icon or text label. Color never carries meaning alone.
 - Keyboard-navigable end to end. Command palette, shortcuts, and tab order treated as first-class navigation, not a bolt-on.
 - Screen reader support for all interactive elements, including custom controls (dialogs, popovers, command palette, data tables).
-- Internationalization: copy lives in message catalogs (next-intl); no hard-coded strings in components. Language-switching is a supported user preference.
+- Language: the UI is English-only, with strings written directly in the components. There is no translation layer and no language switching.
