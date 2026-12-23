@@ -593,7 +593,12 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 	}
 	allowed := make([]uuid.UUID, 0, len(teams))
 	for _, t := range teams {
-		if requireTeamPermission(ctx, s.perms, userID, t.OrgID, t.TeamID, permInboxesView) == nil {
+		ok, err := teamPermitted(ctx, s.perms, userID, t.OrgID, t.TeamID, permInboxesView)
+		if err != nil {
+			// Not a denial: listing fewer inboxes would look valid.
+			return nil, 0, err
+		}
+		if ok {
 			allowed = append(allowed, t.TeamID)
 		}
 	}

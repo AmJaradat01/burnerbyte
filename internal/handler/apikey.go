@@ -153,9 +153,16 @@ func (h *APIKeyHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	canManage := manageErr == nil
-	if !canManage && !RBAC.TeamInOrg(r.Context(), orgID, teamID) {
-		writeError(w, http.StatusNotFound, "API key not found")
-		return
+	if !canManage {
+		inOrg, err := RBAC.TeamInOrg(r.Context(), orgID, teamID)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		if !inOrg {
+			writeError(w, http.StatusNotFound, "API key not found")
+			return
+		}
 	}
 	id, err := uuid.Parse(chi.URLParam(r, "keyId"))
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
+	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
@@ -48,6 +49,9 @@ var (
 func (s *APIKeyService) requireScopesHeld(ctx context.Context, actorID, orgID, teamID uuid.UUID, scopes []string) error {
 	for _, sc := range scopes {
 		if err := requireTeamPermission(ctx, s.perms, actorID, orgID, teamID, sc); err != nil {
+			if errors.Is(err, rbac.ErrCheckFailed) {
+				return err // could not check: not a refusal
+			}
 			return fmt.Errorf("forbidden: cannot grant scope %s, which you do not hold in this team", sc)
 		}
 	}

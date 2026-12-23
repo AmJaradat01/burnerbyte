@@ -742,7 +742,9 @@ func (s *OrgService) InviteMember(ctx context.Context, orgID uuid.UUID, input do
 	// Inviting someone who is already a member would let the invite's role
 	// silently overwrite nothing (AcceptInvite keeps the existing membership)
 	// while still mailing them; reject it up front.
-	if s.isOrgMember(ctx, orgID, input.Email) {
+	if member, err := s.isOrgMember(ctx, orgID, input.Email); err != nil {
+		return nil, err
+	} else if member {
 		return nil, fmt.Errorf("user is already a member of this organization")
 	}
 
@@ -915,7 +917,9 @@ func (s *OrgService) ResendInvite(ctx context.Context, orgID, inviteID, actorID 
 	if err != nil {
 		return nil, err
 	}
-	if s.isOrgMember(ctx, orgID, inv.Email) {
+	if member, err := s.isOrgMember(ctx, orgID, inv.Email); err != nil {
+		return nil, err
+	} else if member {
 		return nil, fmt.Errorf("user is already a member of this organization")
 	}
 	if err := s.validateAllowedAuth(ctx, inv.AllowedAuth); err != nil {
@@ -1337,7 +1341,11 @@ func (s *OrgService) BulkInviteMembers(ctx context.Context, orgID uuid.UUID, inp
 		}
 
 		// Check if already a member
-		if s.isOrgMember(ctx, orgID, email) {
+		member, err := s.isOrgMember(ctx, orgID, email)
+		if err != nil {
+			return nil, err
+		}
+		if member {
 			result.Skipped = append(result.Skipped, domain.BulkInviteSkipped{Email: email, Reason: "already_member"})
 			continue
 		}
@@ -1585,17 +1593,27 @@ func (s *OrgService) validateTeamAssignments(ctx context.Context, orgID uuid.UUI
 	return nil
 }
 
-// isOrgMember checks if an email belongs to an existing org member.
-func (s *OrgService) isOrgMember(ctx context.Context, orgID uuid.UUID, email string) bool {
+// isOrgMember checks if an email belongs to an existing org member. A
+// lookup that failed is returned as an error, not read as "not a member".
+func (s *OrgService) isOrgMember(ctx context.Context, orgID uuid.UUID, email string) (bool, error) {
 	if s.userRepo == nil {
-		return false
+		return false, nil
 	}
 	user, err := s.userRepo.GetByEmail(ctx, email)
+	if errors.Is(err, postgres.ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, fmt.Errorf("look up invitee: %w", err)
 	}
 	_, err = s.orgRepo.GetMembership(ctx, user.ID, orgID)
-	return err == nil
+	if errors.Is(err, postgres.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("look up invitee membership: %w", err)
+	}
+	return true, nil
 }
 
 // checkInviteSignInMethods refuses an invite whose allowed_auth names
