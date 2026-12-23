@@ -224,3 +224,67 @@ func denyScopeSilently(r *http.Request, permissionKey string) bool {
 	uc := auth.GetUser(r.Context())
 	return uc != nil && len(uc.APIKeyScopes) > 0 && !auth.HasScope(r.Context(), permissionKey)
 }
+
+// BulkAssign handles POST /orgs/{orgId}/domains/bulk-assign: assigns up to 50
+// of the org's domains to one of its teams with one access level ("full" when
+// omitted). Each domain goes through the single assign path and is reported
+// ok, not_found or failed with the reason (not verified, already assigned).
+func (h *DomainAssignmentHandler) BulkAssign(w http.ResponseWriter, r *http.Request) {
+	uc := auth.GetUser(r.Context())
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
+	if checkOrgPermission(w, r, orgID, "org.domains.manage") {
+		return
+	}
+	in, ok := decodeBulkAssign(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.svc.BulkAssign(r.Context(), orgID, in.TeamID, in.DomainIDs, in.AccessLevel, uc.UserID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	for _, a := range out.Assigned {
+		auditRecordEnhanced(r, orgID, "domain.assigned", "domain_assignment", a.ID, a.DomainName, map[string]any{
+			"domain_id": a.DomainID.String(), "team_id": in.TeamID.String(), "domain_name": a.DomainName,
+			"team_name": out.TeamName, "access_level": a.AccessLevel, "bulk": true,
+		})
+	}
+	writeJSON(w, http.StatusOK, out.Result)
+}
+
+// BulkUnassign handles POST /orgs/{orgId}/domains/bulk-unassign: removes up to
+// 50 domains from one team. Without force, a domain whose assignment still
+// has active inboxes is reported failed and stays assigned; with force those
+// inboxes are expired, as the single unassign does.
+func (h *DomainAssignmentHandler) BulkUnassign(w http.ResponseWriter, r *http.Request) {
+	orgID, err := uuid.Parse(chi.URLParam(r, "orgId"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid org ID")
+		return
+	}
+	if checkOrgPermission(w, r, orgID, "org.domains.manage") {
+		return
+	}
+	in, ok := decodeBulkAssign(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.svc.BulkUnassign(r.Context(), orgID, in.TeamID, in.DomainIDs, in.Force)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	for _, res := range out.Unassigned {
+		a := res.Assignment
+		auditRecordEnhanced(r, orgID, "domain.unassigned", "domain_assignment", a.DomainID, a.DomainName, map[string]any{
+			"domain_id": a.DomainID.String(), "team_id": in.TeamID.String(), "domain_name": a.DomainName,
+			"team_name": out.TeamName, "force": in.Force, "active_inboxes_expired": res.ExpiredInboxes, "bulk": true,
+		})
+	}
+	writeJSON(w, http.StatusOK, out.Result)
+}

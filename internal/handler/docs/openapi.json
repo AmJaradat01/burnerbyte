@@ -166,6 +166,20 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "domain_name": {
+            "type": "string"
+          },
+          "email_count": {
+            "type": "integer"
+          },
+          "unread_count": {
+            "type": "integer"
+          },
+          "last_email_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest stored email arrived; omitted when the inbox has none"
           }
         }
       },
@@ -1168,6 +1182,155 @@
             "enum": [
               "concurrent_changes"
             ]
+          }
+        }
+      },
+      "EmailSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from_address": {
+            "type": "string"
+          },
+          "from_name": {
+            "type": "string",
+            "description": "Display name from the From header; omitted when there is none"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string",
+            "description": "Text around the first body match when searching (prefixed with an ellipsis when it starts mid-body), otherwise the start of the body"
+          },
+          "has_attachments": {
+            "type": "boolean"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BulkRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "ids"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Emails: mark_read, mark_unread or delete. Inboxes: delete, extend or mark_read (marks every email read)."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "At most 100 distinct ids; repeats are ignored"
+          },
+          "duration": {
+            "type": "string",
+            "description": "Inbox extend only: how far from now to move each expiry (e.g. 1h). Omit to apply each inbox's renewal policy.",
+            "example": "1h"
+          }
+        }
+      },
+      "BulkItemResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "forbidden",
+              "not_found",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "description": "Why a failed item was refused"
+          }
+        }
+      },
+      "BulkResult": {
+        "type": "object",
+        "description": "One entry per requested id, in request order. not_found covers ids that do not exist, that the caller cannot reach, and items removed while the request ran.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkItemResult"
+            }
+          },
+          "ok": {
+            "type": "integer"
+          },
+          "forbidden": {
+            "type": "integer"
+          },
+          "not_found": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "BulkAssignRequest": {
+        "type": "object",
+        "required": [
+          "team_id",
+          "domain_ids"
+        ],
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "domain_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "access_level": {
+            "type": "string",
+            "enum": [
+              "full",
+              "create_inbox",
+              "read_only"
+            ],
+            "description": "bulk-assign only; defaults to full"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "bulk-unassign only: expire the assignment's active inboxes instead of reporting the domain failed"
           }
         }
       }
@@ -3048,7 +3211,7 @@
         "tags": [
           "Inboxes"
         ],
-        "summary": "List my inboxes",
+        "summary": "List, search and filter my inboxes",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -3059,11 +3222,12 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Filter by inbox status",
+            "description": "active; expiring (active and expiring within 10 minutes); expired; or all",
             "schema": {
               "type": "string",
               "enum": [
                 "active",
+                "expiring",
                 "expired",
                 "all"
               ],
@@ -3077,11 +3241,79 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "domain_id",
+            "in": "query",
+            "description": "Only inboxes on this domain",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "description": "Only inboxes on this team's domain assignments",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "has_unread",
+            "in": "query",
+            "description": "true: only inboxes with unread email",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort order; ties by id",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "created_desc",
+                "created_asc",
+                "expires_asc",
+                "expires_desc",
+                "last_email_desc",
+                "last_email_asc"
+              ],
+              "default": "created_desc"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Inbox list"
+            "description": "Inbox list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Inbox"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter value"
           }
         }
       }
@@ -3125,7 +3357,7 @@
         "tags": [
           "Emails"
         ],
-        "summary": "List emails in inbox",
+        "summary": "List, search and filter emails in an inbox",
         "parameters": [
           {
             "$ref": "#/components/parameters/inboxId"
@@ -3135,13 +3367,99 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search (at most 200 characters)",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "read",
+            "in": "query",
+            "description": "true: only read emails; false: only unread",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "has_attachments",
+            "in": "query",
+            "description": "true: only emails with attachments; false: only without",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "received_from",
+            "in": "query",
+            "description": "Received at or after this time (RFC 3339, or YYYY-MM-DD for midnight UTC)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "received_before",
+            "in": "query",
+            "description": "Received before this time (RFC 3339, or YYYY-MM-DD for midnight UTC); must be after received_from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Order by received time; ties by id",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "newest",
+                "oldest"
+              ],
+              "default": "newest"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Email list"
+            "description": "Email list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/EmailSummary"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter value"
+          },
+          "403": {
+            "description": "The caller's team role may not view emails"
+          },
+          "404": {
+            "description": "Inbox not found"
           }
-        }
+        },
+        "description": "Server-side search and filters, paginated. `q` is a literal, case-insensitive substring match (`%` and `_` match themselves) over the sender address, the From header (display name), the subject and the first 16384 characters of the text body; HTML markup and attachments are not searched."
       }
     },
     "/inboxes/{inboxId}/emails/mark-all-read": {
@@ -6179,6 +6497,200 @@
             "description": "Rate limited"
           }
         }
+      }
+    },
+    "/emails/bulk": {
+      "post": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Bulk mark read, mark unread or delete emails",
+        "description": "Applies one action to up to 100 emails, which may be in different inboxes. Each inbox is authorized like the single-email routes (team.emails.manage). Deletions are audited as email.deleted and read changes as email.bulk_marked, with bulk: true. Open inbox streams receive an emails.changed event.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          }
+        }
+      }
+    },
+    "/inboxes/bulk": {
+      "post": {
+        "tags": [
+          "Inboxes"
+        ],
+        "summary": "Bulk delete, extend or mark read inboxes",
+        "description": "Applies one action to up to 100 of the caller's inboxes. delete and extend need team.inboxes.manage and mark_read team.emails.manage on each inbox's team. Deletion runs in one transaction on the global lock order (the caller's access lock, then the inbox rows in id order). Each change is audited like the single action, with bulk: true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/domains/bulk-assign": {
+      "post": {
+        "tags": [
+          "Domain Assignments"
+        ],
+        "summary": "Bulk assign domains to a team",
+        "description": "Assigns up to 50 of the org's domains to one of its teams (org.domains.manage). Each domain is reported ok, not_found or failed with the reason (DNS not verified, already assigned).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAssignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change (code `concurrent_changes`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/orgs/{orgId}/domains/bulk-unassign": {
+      "post": {
+        "tags": [
+          "Domain Assignments"
+        ],
+        "summary": "Bulk unassign domains from a team",
+        "description": "Removes up to 50 domains from one team (org.domains.manage). Without force, a domain whose assignment has active inboxes is reported failed and stays assigned; with force they are expired.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAssignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change (code `concurrent_changes`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

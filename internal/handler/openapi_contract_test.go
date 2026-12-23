@@ -53,6 +53,11 @@ var schemaContracts = []schemaContract{
 	{schema: "BulkInviteMemberInput", typ: reflect.TypeOf(domain.BulkInviteMemberInput{})},
 	{schema: "BulkInviteResult", typ: reflect.TypeOf(domain.BulkInviteResult{})},
 	{schema: "InviteTeamAssignment", typ: reflect.TypeOf(domain.InviteTeamAssign{})},
+	{schema: "EmailSummary", typ: reflect.TypeOf(domain.EmailSummary{})},
+	{schema: "BulkRequest", typ: reflect.TypeOf(domain.BulkRequest{})},
+	{schema: "BulkItemResult", typ: reflect.TypeOf(domain.BulkItemResult{})},
+	{schema: "BulkResult", typ: reflect.TypeOf(domain.BulkResult{})},
+	{schema: "BulkAssignRequest", typ: reflect.TypeOf(domain.BulkAssignRequest{})},
 }
 
 type oaSchema struct {

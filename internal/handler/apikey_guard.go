@@ -26,6 +26,8 @@ var apiKeyRoutes = map[string]map[string]bool{
 	"/auth/me":                  {http.MethodGet: true},
 	"/my/domains":               {http.MethodGet: true},
 	"/inboxes":                  {http.MethodGet: true, http.MethodPost: true},
+	"/inboxes/bulk":             {http.MethodPost: true},
+	"/emails/bulk":              {http.MethodPost: true},
 	"/inboxes/{inboxId}":        {http.MethodGet: true, http.MethodDelete: true},
 	"/inboxes/{inboxId}/extend": {http.MethodPost: true},
 	"/inboxes/{inboxId}/emails": {http.MethodGet: true},
