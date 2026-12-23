@@ -8,11 +8,14 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { ResendVerification } from "@/components/resend-verification";
 import { Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { AuthShell } from "@/components/layout/auth-shell";
+import { useAuthStore } from "@/stores/auth-store";
 
 export default function VerifyEmailPage() {
   const params = useSearchParams();
   const router = useRouter();
   const token = params.get("token");
+  // Registration signs the account in, so the link is often opened signed in.
+  const signedIn = useAuthStore((s) => !!s.user);
   const [status, setStatus] = useState<"loading" | "success" | "error">(() => token ? "loading" : "error");
 
   useEffect(() => {
@@ -24,9 +27,9 @@ export default function VerifyEmailPage() {
 
   useEffect(() => {
     if (status !== "success") return;
-    const timer = setTimeout(() => router.replace("/login"), 3000);
+    const timer = setTimeout(() => router.replace(signedIn ? "/" : "/login"), 3000);
     return () => clearTimeout(timer);
-  }, [status, router]);
+  }, [status, router, signedIn]);
 
   return (
     <AuthShell>
@@ -45,7 +48,7 @@ export default function VerifyEmailPage() {
             <CardTitle>{status === "loading" ? "Verifying…" : status === "success" ? "Email verified" : "Verification failed"}</CardTitle>
             <CardDescription>
               {status === "loading" && "Confirming your verification link."}
-              {status === "success" && "Your email has been verified. Redirecting to sign in…"}
+              {status === "success" && (signedIn ? "Your email has been verified. Redirecting…" : "Your email has been verified. Redirecting to sign in…")}
               {status === "error" && "The verification link is invalid or expired."}
             </CardDescription>
           </CardHeader>
