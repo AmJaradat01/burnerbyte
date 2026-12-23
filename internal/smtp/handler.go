@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,8 +41,10 @@ type InboundEmail struct {
 	ConnectingIP string
 
 	// DeliveryKey, when set, makes Process idempotent per (key, recipient):
-	// the stored email's ID is derived from both, and a call for a pair
-	// that is already stored stores nothing and succeeds. The spool sets it
+	// the stored email's ID and its attachments' IDs and object keys are
+	// derived from both, and a call for a pair that is already stored
+	// succeeds at once, storing and announcing nothing and skipping the
+	// inbox and quota checks. The spool sets it
 	// so that replaying a message after a crash cannot store a recipient's
 	// copy twice. It must be secret and random (see SpoolMeta.DeliveryKey):
 	// email IDs are derived from it.
@@ -76,6 +79,12 @@ type Handler struct {
 	spf       *SPFChecker
 	maxEmails int
 	maxBytes  int64
+
+	// Test hooks, nil outside tests: they run after every attachment is
+	// uploaded, and after the email is committed, and an error they return
+	// ends Process there, as a crash at that point would.
+	afterAttachmentUpload func() error
+	afterEmailCommit      func() error
 }
 
 // ErrPermanent marks a processing failure that retrying cannot fix (unknown
@@ -91,6 +100,61 @@ var deliveryNamespace = uuid.MustParse("5b0c6f3e-2f7d-4b1a-9c3e-8d2a41f0b7c5")
 // recipient and message.
 func deliveryEmailID(key, recipient string) uuid.UUID {
 	return uuid.NewSHA1(deliveryNamespace, []byte(key+"\x00"+recipient))
+}
+
+// uploadAttachments uploads the attachments of email that the inbox's domain
+// accepts and returns their rows, ready to insert with the email. Blocked
+// types and attachments over the size limits are skipped, as before. Any
+// other upload failure is returned, so the recipient is retried rather than
+// stored without an attachment, and the objects already uploaded by this
+// call are removed (no row can reference them yet).
+func (h *Handler) uploadAttachments(ctx context.Context, email *InboundEmail, inbox *domain.Inbox, emailID uuid.UUID) ([]*domain.Attachment, error) {
+	if len(email.Attachments) == 0 || h.attachmentStorer == nil || h.settingsChecker == nil {
+		return nil, nil
+	}
+	if enabled, _ := h.settingsChecker.ResolveAttachmentsEnabled(ctx, inbox.DomainAssignmentID); !enabled {
+		return nil, nil
+	}
+	maxSize := h.settingsChecker.ResolveMaxAttachmentSize(ctx, inbox.DomainAssignmentID)
+	var atts []*domain.Attachment
+	for i, att := range email.Attachments {
+		ext := strings.ToLower(filepath.Ext(att.Filename))
+		if blockedExtensions[ext] {
+			slog.Warn("blocked attachment type", "filename", att.Filename, "ext", ext)
+			continue
+		}
+		if len(att.Data) > maxSize {
+			slog.Warn("attachment exceeds max size, skipping", "filename", att.Filename, "size", len(att.Data), "max", maxSize)
+			continue
+		}
+		a := &domain.Attachment{
+			ID:          attachmentID(emailID, i),
+			EmailID:     emailID,
+			Filename:    att.Filename,
+			ContentType: att.ContentType,
+		}
+		err := h.attachmentStorer.PutAttachment(ctx, a, att.Data)
+		if errors.Is(err, domain.ErrAttachmentTooLarge) {
+			slog.Warn("attachment exceeds max size, skipping", "filename", att.Filename, "size", len(att.Data), "error", err)
+			continue
+		}
+		if err != nil {
+			keys := make([]string, len(atts))
+			for j, done := range atts {
+				keys[j] = done.StorageKey
+			}
+			h.attachmentStorer.RemoveAttachments(ctx, keys)
+			return nil, fmt.Errorf("store attachment %q: %w", att.Filename, err)
+		}
+		atts = append(atts, a)
+	}
+	return atts, nil
+}
+
+// attachmentID is the ID of the attachment at position i of a message's
+// attachments, for the email emailID.
+func attachmentID(emailID uuid.UUID, i int) uuid.UUID {
+	return uuid.NewSHA1(emailID, []byte(strconv.Itoa(i)))
 }
 
 func permanentf(format string, args ...any) error {
@@ -122,9 +186,16 @@ type RealtimeHub interface {
 	Broadcast(inboxID uuid.UUID, msg interface{})
 }
 
-// AttachmentStorer stores email attachments.
+// AttachmentStorer uploads attachment content. The rows are stored with the
+// email, in one transaction, once every object is uploaded.
 type AttachmentStorer interface {
-	StoreAttachment(ctx context.Context, emailID uuid.UUID, filename, contentType string, data []byte) (*domain.Attachment, error)
+	// PutAttachment uploads data and completes a (ID, EmailID, Filename and
+	// ContentType set by the caller) with its size and storage key, which
+	// depends only on the email ID, the attachment ID and the file name.
+	// Over the platform cap it returns domain.ErrAttachmentTooLarge.
+	PutAttachment(ctx context.Context, a *domain.Attachment, data []byte) error
+	// RemoveAttachments deletes uploaded objects that will have no row.
+	RemoveAttachments(ctx context.Context, keys []string)
 }
 
 // SettingsChecker resolves settings from the cascade.
@@ -169,6 +240,26 @@ func NewHandler(
 // Process stores an inbound email. Called by worker goroutines.
 func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	toAddr := strings.ToLower(strings.TrimSpace(email.To))
+
+	emailID := uuid.New()
+	if email.DeliveryKey != "" {
+		// A replay of a delivery that an earlier attempt completed (it
+		// crashed before the spool recorded it) stops here, before the
+		// inbox, quota and attachment work: the stored copy counts against
+		// the quota already, and the inbox may have filled up or expired
+		// since, which would report a permanent failure for mail that was
+		// delivered.
+		emailID = deliveryEmailID(email.DeliveryKey, toAddr)
+		stored, err := h.emailRepo.Exists(ctx, emailID)
+		if err != nil {
+			return fmt.Errorf("check stored email: %w", err)
+		}
+		if stored {
+			slog.Info("smtp: recipient already stored, skipping",
+				"email_id", emailID, "message_id", email.MessageID, "to", toAddr)
+			return nil
+		}
+	}
 
 	// Fast lookup in Redis
 	inboxID, err := h.inboxRepoRedis.Get(ctx, toAddr)
@@ -242,21 +333,24 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		sanitizedHTML = sanitizeBodyHTML(ctx, sanitizedHTML, defaultSanitizeTimeout)
 	}
 
-	// Determine if attachments are expected (optimistic flag)
-	expectAttachments := len(email.Attachments) > 0 && h.attachmentStorer != nil && h.settingsChecker != nil
-	var attachmentsEnabled bool
-	if expectAttachments {
-		attachmentsEnabled, _ = h.settingsChecker.ResolveAttachmentsEnabled(ctx, inbox.DomainAssignmentID)
-		expectAttachments = attachmentsEnabled
+	// Upload the attachments first, then store the email and their rows in
+	// one transaction: a stored email always has all its attachments, and
+	// a crash leaves either a complete email or none. Attachment IDs, and
+	// so the object keys, are derived from the email ID and the position,
+	// so a replay overwrites the objects of an attempt that did not commit
+	// instead of adding new ones.
+	atts, err := h.uploadAttachments(ctx, email, inbox, emailID)
+	if err != nil {
+		return err
+	}
+	if h.afterAttachmentUpload != nil {
+		if err := h.afterAttachmentUpload(); err != nil {
+			return err
+		}
 	}
 
-	// Store email with optimistic HasAttachments flag
-	id := uuid.New()
-	if email.DeliveryKey != "" {
-		id = deliveryEmailID(email.DeliveryKey, toAddr)
-	}
 	e := &domain.Email{
-		ID:             id,
+		ID:             emailID,
 		InboxID:        inbox.ID,
 		MessageID:      nilIfEmpty(email.MessageID),
 		FromAddress:    email.From,
@@ -264,63 +358,36 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		Subject:        &email.Subject,
 		BodyText:       &email.BodyText,
 		BodyHTML:       &sanitizedHTML,
-		HasAttachments: expectAttachments,
+		HasAttachments: len(atts) > 0,
 		RawHeaders:     email.Headers,
 		SizeBytes:      email.SizeBytes,
 		SpamScore:      spamScore,
 		ReceivedAt:     email.ReceivedAt,
 		ExpiresAt:      inbox.ExpiresAt,
 	}
-
-	if email.DeliveryKey == "" {
-		if err := h.emailRepo.Create(ctx, e); err != nil {
-			return fmt.Errorf("store email: %w", err)
-		}
-	} else {
-		created, err := h.emailRepo.CreateIfAbsent(ctx, e)
-		if err != nil {
-			return fmt.Errorf("store email: %w", err)
-		}
-		if !created {
-			// A replay after a crash: this recipient's copy was stored by an
-			// earlier attempt, whose notifications already went out (or were
-			// lost with the crash). Storing or announcing it again would
-			// duplicate it.
-			slog.Info("smtp: recipient already stored, skipping",
-				"email_id", e.ID, "message_id", email.MessageID, "to", toAddr)
-			return nil
+	created, err := h.emailRepo.CreateWithAttachments(ctx, e, atts)
+	if err != nil {
+		// The objects stay: the commit may have happened even though it
+		// reported an error, and then they are the stored attachments. A
+		// retry overwrites them; if none succeeds the orphan sweep deletes
+		// them.
+		return fmt.Errorf("store email: %w", err)
+	}
+	if !created {
+		// Stored by another attempt between the check above and the
+		// insert. Its objects have the same keys as ours, so nothing is
+		// removed.
+		slog.Info("smtp: recipient already stored, skipping",
+			"email_id", e.ID, "message_id", email.MessageID, "to", toAddr)
+		return nil
+	}
+	if h.afterEmailCommit != nil {
+		if err := h.afterEmailCommit(); err != nil {
+			return err
 		}
 	}
 
-	// Store attachments
-	var storedCount int
-	if expectAttachments {
-		maxSize := h.settingsChecker.ResolveMaxAttachmentSize(ctx, inbox.DomainAssignmentID)
-		for _, att := range email.Attachments {
-			ext := strings.ToLower(filepath.Ext(att.Filename))
-			if blockedExtensions[ext] {
-				slog.Warn("blocked attachment type", "filename", att.Filename, "ext", ext)
-				continue
-			}
-			if len(att.Data) > maxSize {
-				slog.Warn("attachment exceeds max size, skipping", "filename", att.Filename, "size", len(att.Data), "max", maxSize)
-				continue
-			}
-			if _, err := h.attachmentStorer.StoreAttachment(ctx, e.ID, att.Filename, att.ContentType, att.Data); err != nil {
-				slog.Error("failed to store attachment", "filename", att.Filename, "error", err)
-			} else {
-				storedCount++
-			}
-		}
-	}
-
-	// Correct the flag if we expected attachments but none were stored
-	if expectAttachments && storedCount == 0 {
-		if err := h.emailRepo.SetHasAttachments(ctx, e.ID, false); err != nil {
-			slog.Error("failed to correct has_attachments flag", "error", err)
-		}
-	}
-
+	// Everything below runs once per stored email, after its commit.
 	// Look up domain assignment for analytics metadata and webhook dispatch
 	var teamID uuid.UUID
 	var domainName string

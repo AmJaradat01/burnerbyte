@@ -73,6 +73,10 @@ type Server struct {
 	// can see the spool change.
 	afterSpoolWrite func(id string)
 	afterSpoolList  func()
+	// beforeSpoolUpdate runs in processJob after the recipients are
+	// processed and before the spool is updated; returning true ends the
+	// job there without touching the spool, as a crash at that point would.
+	beforeSpoolUpdate func() bool
 }
 
 type spoolJob struct {
@@ -380,6 +384,9 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 		}
 	}
 
+	if s.beforeSpoolUpdate != nil && s.beforeSpoolUpdate() {
+		return
+	}
 	if lastErr == nil {
 		if err := s.spool.Remove(meta.ID); err != nil {
 			slog.Error("smtp spool: failed to remove processed message", "spool_id", meta.ID, "error", err)

@@ -1,10 +1,15 @@
 package domain
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrAttachmentTooLarge: an attachment is over the platform's size cap. Mail
+// is stored without it.
+var ErrAttachmentTooLarge = errors.New("attachment exceeds the maximum size")
 
 type Attachment struct {
 	ID          uuid.UUID `json:"id"`

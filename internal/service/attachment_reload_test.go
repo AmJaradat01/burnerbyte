@@ -14,6 +14,7 @@ import (
 	"github.com/minio/minio-go/v7"
 
 	"github.com/amjaradat01/burnerbyte/internal/config"
+	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
 )
@@ -57,11 +58,11 @@ func TestAttachmentServiceFollowsLiveStorageConfig(t *testing.T) {
 	svc.SetMaxSizeMBSource(func() int { return limit })
 
 	ctx := context.Background()
-	if _, err := svc.StoreAttachment(ctx, uuid.New(), "a.txt", "text/plain", []byte("x")); err != nil {
+	if err := svc.PutAttachment(ctx, &domain.Attachment{ID: uuid.New(), EmailID: uuid.New(), Filename: "a.txt", ContentType: "text/plain"}, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	mgr.SetBucket("reloaded-bucket") // what Manager.Reload does on a bucket change
-	if _, err := svc.StoreAttachment(ctx, uuid.New(), "b.txt", "text/plain", []byte("x")); err != nil {
+	if err := svc.PutAttachment(ctx, &domain.Attachment{ID: uuid.New(), EmailID: uuid.New(), Filename: "b.txt", ContentType: "text/plain"}, []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(backend.buckets, ","); got != "boot-bucket,reloaded-bucket" {
@@ -69,11 +70,11 @@ func TestAttachmentServiceFollowsLiveStorageConfig(t *testing.T) {
 	}
 
 	big := make([]byte, 2*1024*1024)
-	if _, err := svc.StoreAttachment(ctx, uuid.New(), "big.bin", "application/octet-stream", big); err == nil {
+	if err := svc.PutAttachment(ctx, &domain.Attachment{ID: uuid.New(), EmailID: uuid.New(), Filename: "big.bin", ContentType: "application/octet-stream"}, big); err == nil {
 		t.Fatal("2MB must be rejected with a 1MB cap")
 	}
 	limit = 3
-	if _, err := svc.StoreAttachment(ctx, uuid.New(), "big.bin", "application/octet-stream", big); err != nil {
+	if err := svc.PutAttachment(ctx, &domain.Attachment{ID: uuid.New(), EmailID: uuid.New(), Filename: "big.bin", ContentType: "application/octet-stream"}, big); err != nil {
 		t.Fatalf("raising the live cap must take effect immediately: %v", err)
 	}
 }
