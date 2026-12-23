@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, isSessionRevokedReauth } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { consumeReauthResult, isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { SSOReauthButtons } from "@/components/sso-reauth";
 import { deletionBlockers, describeDeletionBlockers, formatRetryAfter, lockedRetryAfter } from "@/lib/account-deletion";
@@ -80,7 +81,7 @@ export default function DeleteAccountPage() {
           duration: 8000,
         });
       } else {
-        toast.error(err instanceof Error ? err.message : "Deletion failed");
+        toast.error(errorMessage(err, "Deletion failed"));
       }
     } finally {
       setDeleting(false);

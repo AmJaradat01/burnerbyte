@@ -272,3 +272,28 @@ describe("credential endpoints", () => {
     expect(isSessionRevokedReauth(new Error("x"))).toBe(false);
   });
 });
+
+describe("api error messages", () => {
+  beforeEach(() => {
+    setAccessToken("tok");
+    window.history.pushState({}, "", "/settings");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("words a 409 concurrent_changes for the user and keeps the body", async () => {
+    mockFetchSequence([{ status: 409, json: { error: "the data being changed kept changing while the operation ran; try again", code: "concurrent_changes" } }]);
+    const err = await api.del("/orgs/o1/teams/t1").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(409);
+    expect((err as ApiError).message).toBe("Someone else changed this at the same time; try again.");
+    expect((err as ApiError).data).toMatchObject({ code: "concurrent_changes" });
+  });
+
+  it("keeps the server's message for the last-owner and last-lead 409s", async () => {
+    for (const msg of ["cannot deactivate the last owner", "cannot deactivate the last lead of Platform: make another member lead of that team first"]) {
+      mockFetchSequence([{ status: 409, json: { error: msg } }]);
+      await expect(api.post("/orgs/o1/members/u1/deactivate")).rejects.toThrow(msg);
+    }
+  });
+});
+

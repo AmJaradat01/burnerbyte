@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/errors";
 import { NoOrgState } from "@/components/no-org-state";
 import { useOrgStore } from "@/stores/org-store";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -560,7 +561,7 @@ function TransferDomainCard({ orgId, domain }: { orgId: string; domain: Domain }
       qc.removeQueries({ queryKey: ["domain", orgId, domain.id] });
       router.push("/domains");
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to transfer domain"),
+    onError: (err) => toast.error(errorMessage(err, "Failed to transfer domain")),
   });
 
   return (
