@@ -244,7 +244,7 @@ func (h *AnalyticsHandler) parseActivityRange(w http.ResponseWriter, r *http.Req
 		From:   q.Get("from"),
 		To:     q.Get("to"),
 		TZ:     q.Get("tz"),
-	}, h.now(), service.EffectiveActivityRetention(h.retention()))
+	}, h.now().Truncate(time.Second), service.EffectiveActivityRetention(h.retention()))
 	if err != nil {
 		if re, ok := service.IsRangeError(err); ok {
 			writeError(w, http.StatusBadRequest, re.Msg)
