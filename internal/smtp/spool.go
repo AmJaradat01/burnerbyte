@@ -100,15 +100,23 @@ func validSpoolID(id string) bool {
 func (s *Spool) emlPath(id string) string  { return filepath.Join(s.dir, id+".eml") }
 func (s *Spool) metaPath(id string) string { return filepath.Join(s.dir, id+".json") }
 
-// writeFileSync writes data to path via a temp file, fsync and rename.
+// tempSuffix ends the name of every file the spool writes before renaming it
+// into place. List removes old ones: they are writes a crash interrupted.
+const tempSuffix = ".tmp"
+
+// writeFileSync writes data to path via a temp file, fsync and rename. The
+// temp file has a unique name (<name>.<random>.tmp, in the same directory so
+// the rename is atomic), so two writers of the same path can never write
+// into, truncate or rename each other's temp file: the last rename wins and
+// the file always holds one complete write. The caller fsyncs the directory.
 func writeFileSync(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*"+tempSuffix)
 	if err != nil {
 		return err
 	}
-	// On failure the temp file is abandoned: the write's own error is the one
-	// worth reporting, and a leftover .tmp is never read as a message.
+	tmp := f.Name()
+	// On failure the temp file is removed; the write's own error is the one
+	// worth reporting.
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		_ = os.Remove(tmp)
@@ -137,14 +145,18 @@ func syncDir(dir string) {
 	}
 }
 
-// Write durably stores a new message and returns its metadata (with ID set).
+// Write durably stores a new message and returns its metadata. A caller
+// that must own the message before it becomes visible to List sets meta.ID
+// (from newSpoolID) first; otherwise a new ID is assigned.
 func (s *Spool) Write(meta SpoolMeta, data []byte) (SpoolMeta, error) {
-	meta.ID = newSpoolID()
+	if meta.ID == "" {
+		meta.ID = newSpoolID()
+	}
 	meta.Size = int64(len(data))
 	if err := writeFileSync(s.emlPath(meta.ID), data); err != nil {
 		return meta, fmt.Errorf("spool message: %w", err)
 	}
-	if err := s.UpdateMeta(meta); err != nil {
+	if err := s.writeMeta(meta); err != nil {
 		// A message without metadata is never replayed, so removing it is
 		// best-effort; the metadata error is the one to report.
 		_ = os.Remove(s.emlPath(meta.ID))
@@ -154,8 +166,16 @@ func (s *Spool) Write(meta SpoolMeta, data []byte) (SpoolMeta, error) {
 	return meta, nil
 }
 
-// UpdateMeta atomically replaces a message's metadata.
+// UpdateMeta atomically and durably replaces a message's metadata.
 func (s *Spool) UpdateMeta(meta SpoolMeta) error {
+	if err := s.writeMeta(meta); err != nil {
+		return err
+	}
+	syncDir(s.dir)
+	return nil
+}
+
+func (s *Spool) writeMeta(meta SpoolMeta) error {
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return err
@@ -219,7 +239,9 @@ func (s *Spool) List() ([]SpoolMeta, error) {
 		info, _ := e.Info()
 		old := info != nil && time.Since(info.ModTime()) > time.Minute
 		switch {
-		case strings.HasSuffix(name, ".tmp"):
+		case strings.HasSuffix(name, tempSuffix):
+			// <name>.<random>.tmp, or <name>.tmp from releases before
+			// 1.29.0. A young one may be a write in progress.
 			if old {
 				_ = os.Remove(filepath.Join(s.dir, name))
 			}
