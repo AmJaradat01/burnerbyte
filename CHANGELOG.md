@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Inline CSS in received mail can no longer stall delivery.** The HTML sanitiser parsed every `style` attribute with a CSS parser whose cost grew with the square of the attribute's length, and ran once per recipient: an 800 KB style attribute took over a minute, and a message sent to many addresses multiplied it, holding an SMTP worker and retrying from the spool. A linear pre-pass now drops `style` attributes longer than 2 KiB, and every style attribute once a message's styles pass 128 KiB in total, before the parser sees them. The message is sanitised once and shared by all its recipients, and sanitising honours a 30-second deadline; on a timeout the message is stored with its styles stripped, or as escaped text, so it is never retried or dropped. A 4 MiB body of adversarial CSS (one huge declaration, many declarations, many mid-size styles or deep nesting) now takes under 110 ms. Tests bound the time of each shape and a benchmark (`BenchmarkSanitizeHTML`) tracks it.
+- **Re-verification attempts are counted before the password is checked.** The per-session limit of wrong passwords (`security.reauth_max_failures`, default 5) was counted after the bcrypt check, so a burst of concurrent wrong attempts on one session could check many more passwords than the limit. Each attempt is now counted atomically before checking; attempts at or above the limit are refused (`401`, code `session_revoked_reauth`) without checking the password, the session is revoked and audited once, when the count first reaches the limit, and a correct password is refused once the session has been signed out meanwhile.
+
+### Fixed
+- **Deleting a large organization takes a bounded number of locks.** Deleting an organization, team or domain took one advisory lock per affected user, which on an organization with tens of thousands of members could exhaust PostgreSQL's shared lock table (`53200`). The per-user lock is now striped over 1024 buckets, taken in ascending order everywhere it is taken, so any operation holds at most 1024 of them. Two users whose ids share a bucket now serialise their account deletions and membership changes with each other, which is brief and safe.
+- **Failed permission lookups answer `500` instead of narrowing.** Listing teams, updating a domain assignment, listing a user's inboxes and domain assignments, inviting members, checking an API key's team and the scopes an API key may hold treated a database error while checking a permission as "not permitted" and answered a narrower list or a `403`. They now answer `500`. `rbac.HasOrgPermission` and `rbac.OrgRank` are replaced by `rbac.OrgPermission`, which returns the error; `rbac.TeamInOrg` returns one too.
+- **A slow Redis no longer holds the domain lock while creating an inbox.** The routing-key write made under the domain's creation lock now has a 250 ms timeout; on a failure the inbox is rolled back and its key removed (bounded at 2 s), keeping the fix for the create-versus-delete race from v1.27.2.
+- **One busy expired inbox no longer shortens the cleanup batch.** Rows another transaction holds are skipped and the batch is topped up from the rest, so a locked row cannot stall the expired-inbox cleanup.
+- **Giving up on concurrent changes answers `409`.** Deleting or transferring an organization, team or domain, and deleting an account, restart a few times when other requests keep changing the rows they are about to change, then give up. That answered `400` (or `500` when deleting an organization); it now answers `409` with code `concurrent_changes`, documented in the API reference. Nothing was changed and retrying normally succeeds. Deleting an organization that does not exist answers `404`.
+- **Deactivating the last lead of a team is refused.** Deactivating an organization member removed them from every team without the last-lead check that removing them from a team makes, so a team could be left without a lead. It now takes the team-leads locks and answers `409`, naming the teams. Deactivating the last owner answers `409` instead of `400`.
+
+### Changed
+- **Foreign keys to roles and permissions are indexed** (migration `000061_role_fk_indexes`): `org_memberships`, `team_memberships`, `invites` (organization and team roles), `invite_team_assignments` and `role_permissions.permission_id`. Deleting a custom role or permission no longer scans these tables. As with `000060`, writes to each table wait while its index is built; the tables are small. A test now fails if any foreign key to a deletable parent lacks an index.
+
+### Notes
+- Run migrations: `000061_role_fk_indexes` adds six indexes. No configuration changes.
+
 ## v1.28.0 (December 2026) — PostgreSQL 19, Redis 8 and Node 26, deadlock-free background deletes and foreign key indexes
 
 ### Fixed
