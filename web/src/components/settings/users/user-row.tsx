@@ -17,7 +17,9 @@ export interface UserRowActions {
 /**
  * One row of the users table. Clicking the row opens the user's details (the
  * row is the dialog's trigger); the role select and the action buttons keep
- * their clicks to themselves.
+ * their clicks to themselves. A table row cannot be a button, so the trigger's
+ * ARIA state goes on the user's name, a real button that keyboards reach;
+ * its click bubbles to the row, which opens the dialog.
  */
 export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactivate, orgRoles, actions, ...triggerProps }: {
   user: MergedUser;
@@ -29,8 +31,16 @@ export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactiva
   actions: UserRowActions;
   ref?: React.Ref<HTMLTableRowElement>;
 } & React.HTMLAttributes<HTMLTableRowElement>) {
+  const {
+    "aria-expanded": expanded,
+    "aria-haspopup": hasPopup,
+    "aria-controls": controls,
+    type: _type,
+    ...rowProps
+  } = triggerProps as React.HTMLAttributes<HTMLTableRowElement> & { type?: string };
+  void _type;
   return (
-    <tr {...triggerProps} className="border-b last:border-0 hover:bg-primary/[0.03] cursor-pointer transition-all duration-150 group">
+    <tr {...rowProps} tabIndex={-1} className="outline-none border-b last:border-0 hover:bg-primary/[0.03] cursor-pointer transition-all duration-150 group">
       <td className="px-4 py-3.5">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-sm font-bold text-muted-foreground">
@@ -38,7 +48,16 @@ export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactiva
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <p className="font-semibold truncate text-sm">{u.display_name || "—"}</p>
+              <button
+                type="button"
+                aria-haspopup={hasPopup}
+                aria-expanded={expanded}
+                aria-controls={controls}
+                aria-label={`${userLabel(u)}, view details`}
+                className="font-semibold truncate text-sm text-left rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                {u.display_name || "—"}
+              </button>
               {isYou && <Badge variant="outline" className="text-[10px] px-1.5 py-0 bg-info/5 border-info/20 text-info">you</Badge>}
               {u.is_system_admin && <Badge variant="default" className="text-[10px] px-1.5 py-0"><Shield className="h-2.5 w-2.5 mr-0.5" />Admin</Badge>}
             </div>
@@ -50,7 +69,7 @@ export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactiva
         {u.org_role ? (
           canManageMembers ? (
             <Select value={u.org_role} onValueChange={actions.onChangeRole}>
-              <SelectTrigger className="h-7 w-24 text-xs"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="h-7 w-24 text-xs" aria-label={`Organization role of ${userLabel(u)}`}><SelectValue /></SelectTrigger>
               <SelectContent>
                 {orgRoles.map((r) => <SelectItem key={r.value} value={r.value} className="capitalize">{r.label}</SelectItem>)}
               </SelectContent>
