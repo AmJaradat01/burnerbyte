@@ -176,10 +176,37 @@ jobs:
       # Each script names its shell (a shebang or a shellcheck directive):
       # the deploy scripts are POSIX sh, the e2e runner is bash.
       - name: Lint deployment scripts
-        run: shellcheck -x deploy/*.sh scripts/*.sh
-      # Proves a clean checkout still produces all three images — the failure
-      # mode that made the stack unusable before v1.12.0.
+        run: shellcheck -x deploy/*.sh deploy/minio/*.sh scripts/*.sh
+      # Proves a clean checkout still produces every image the stack builds
+      # (api, smtpd, frontend and MinIO from source) — the failure mode that
+      # made the stack unusable before v1.12.0.
       - run: docker compose build
+      # And that it boots as shipped, with no .env, on a runner with no
+      # images cached: every long-running service healthy, the one-shot jobs
+      # (secrets, preflight, bucket set-up, migrations) finished cleanly.
+      - name: Boot the stack as shipped
+        run: |
+          docker compose up -d
+          ready=
+          for _ in $(seq 60); do
+            if curl -fsS http://localhost:8080/readyz >/dev/null && curl -fsS -o /dev/null http://localhost:3000/login; then
+              ready=1
+              break
+            fi
+            sleep 5
+          done
+          docker compose ps -a
+          [ -n "$ready" ] || { docker compose logs --no-color --tail 50; exit 1; }
+          for c in $(docker compose ps -aq); do
+            name=$(docker inspect -f '{{.Name}}' "$c")
+            state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c")
+            case "$state" in
+              "running 0 healthy" | "running 0 " | "exited 0 "*) ;;
+              *) echo "::error::$name is $state"; docker logs --tail 50 "$c"; exit 1 ;;
+            esac
+          done
+      - if: always()
+        run: docker compose down -v
 
   # The Playwright suite in e2e/ against the whole stack built from this
   # commit (docker-compose.yml plus e2e/docker-compose.e2e.yml): real API,
@@ -263,6 +290,10 @@ jobs:
           - image: frontend
             dockerfile: Dockerfile.frontend
             target: runner
+          - image: minio
+            dockerfile: deploy/minio/Dockerfile
+            target: minio
+            context: deploy/minio
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,7 +304,7 @@ jobs:
           --file ${{ matrix.dockerfile }}
           --target ${{ matrix.target }}
           --tag burnerbyte-${{ matrix.image }}:${{ github.sha }}
-          .
+          ${{ matrix.context || '.' }}
       - name: Scan with Trivy
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

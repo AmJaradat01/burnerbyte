@@ -237,13 +237,19 @@ services:
       - ALL
 
   minio:
-    # MinIO no longer publishes to Docker Hub; quay.io is the official
-    # registry. Pinned to a release so a clean checkout builds reproducibly.
-    # Not digest-pinned: quay.io was unreachable when the other images were
-    # pinned, and a digest that was not read from the registry is worse than
-    # none. Pin it with
-    #   docker buildx imagetools inspect quay.io/minio/minio:<tag>
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # MinIO no longer publishes free images (quay.io/minio/minio refuses
+    # anonymous pulls), so the stack builds it from upstream source:
+    # deploy/minio/Dockerfile, the last upstream commits with patched
+    # dependencies, verified against the Go checksum database. The first
+    # `docker compose up` (or `build`) compiles it, which takes a few
+    # minutes; later runs use the cached image. The tag names the upstream
+    # commit plus a revision of the dependency set; change it whenever the
+    # Dockerfile or its go.mod/go.sum files change, so existing installs
+    # rebuild. It is laid out like the official image, so a data volume from
+    # an earlier install is used as it is.
+    build:
+      context: ./deploy/minio
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.1
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
@@ -266,13 +272,21 @@ services:
 
   # One-shot: create the bucket, a policy limited to it, and the application
   # user api/smtpd sign in as. Uses the server image, which ships `mc`, so the
-  # stack pulls no extra image for it.
+  # stack builds no extra image for it. The build section is the same as the
+  # minio service's (one image, built once), so either service can be built
+  # or started first.
   minio-init:
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    build:
+      context: ./deploy/minio
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.1
     entrypoint: ["/bin/sh", "/deploy/minio-init.sh"]
     environment:
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
+      # Set explicitly: the MinIO image defines MINIO_ROOT_PASSWORD_FILE
+      # (=secret_key, a Docker secret name) for the server, and the init
+      # script would otherwise read that instead of the stack's secret.
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/burnerbyte/minio_root_password
       MINIO_APP_USER: ${MINIO_APP_USER:-burnerbyte-app}
       MINIO_BUCKET: ${MINIO_BUCKET:-burnerbyte}
     volumes:

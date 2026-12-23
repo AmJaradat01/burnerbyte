@@ -6,6 +6,40 @@ operator has to do.
 
 ## 1.29
 
+### MinIO is built from source
+
+Nothing to do. MinIO no longer publishes free images, and
+`quay.io/minio/minio` now refuses anonymous pulls, so the stack builds MinIO
+from upstream source (`deploy/minio/Dockerfile`). The first
+`docker compose up -d --build` after upgrading compiles it, which adds a few
+minutes once; it needs `proxy.golang.org` and `sum.golang.org` (or a `GOPROXY`
+you set) during the build.
+
+- **Version.** The server moves from RELEASE.2025-09-07T16-13-09Z to the last
+  upstream commit (`7aac2a2c`, 2026-02-12), which fixes CVE-2025-62506, and is
+  built against patched libraries (see the CHANGELOG). `minio --version` now
+  reads `DEVELOPMENT.2026-02-12T20-18-48Z`: upstream stopped tagging releases,
+  and that is what its own build reports for an untagged commit.
+- **Your data.** The on-disk format is the same (`format.json` xl-single v1,
+  erasure format v3, object metadata XL2 v1.3), and upstream did not change
+  the storage code in between, so the existing `miniodata` volume is used as
+  it is: no data moves and file ownership does not change (root, as before).
+  Upgrading a volume with attachments kept every object, ETag and checksum,
+  and the app downloads them as before.
+- **Going back.** Safe: the 2025-09-07 release reads a volume the new build
+  has written to, including objects written after the upgrade. To go back,
+  check out 1.28.x; its compose file still names the quay.io image, so you
+  need that image cached or an equivalent build.
+- **`minio-init`.** If it ever failed with "secret file secret_key is missing"
+  (with the official image it did on every start since 1.25.0, and the API did
+  not start), that is fixed: the job now names the stack's root password file.
+
+To stop using the bundled MinIO, point storage at AWS S3 or another
+S3-compatible service under **Settings → System → Object Storage**. Objects
+already in MinIO stay there: copy them across first (for example with
+`mc mirror`) if old attachments must stay downloadable. The bundled service
+keeps running, unused.
+
 ### Email search index
 
 Nothing to do beyond the usual upgrade, but plan for a short pause in mail
