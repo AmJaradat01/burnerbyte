@@ -66,13 +66,13 @@ export function ProviderCard({
   return (
     <Card>
       <CardContent className="pt-5 pb-4">
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
+          <div className="flex items-center gap-3 min-w-0">
             <div className={`h-10 w-10 rounded-lg flex items-center justify-center ${iconBg}`}>
               <ProviderIcon providerType={p.provider_type} />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <p className="font-medium">{p.name}</p>
                 <Badge variant={p.enabled ? "success" : "secondary"} className="text-xs gap-1">
                   {p.enabled && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
