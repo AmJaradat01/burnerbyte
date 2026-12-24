@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Security
+- **Only the platform owner changes storage.** Until now any system admin could repoint attachment storage. A new single platform owner (the account that completed setup; on existing installs the setup account, or the oldest system admin if that is not set, recorded by migration `000065`) is now the only account that can add, edit, test, activate or remove storage providers or transfer the role; other system admins can read storage status. The database keeps exactly one owner, always a system admin, safe under concurrent transfers; the owner cannot be demoted or deleted until the role is handed on.
+- **Storage changes re-verify, confirm, audit and alert.** Every change asks for the owner's password again, with the same failure limit as other sensitive actions; activating and removing a provider need its name typed back, and a transfer the new owner's email. Each change is audited at critical severity and emailed to the owner; a transfer emails both owners.
+- **Storage provider endpoints are checked for SSRF** when saved and on every connection, including Azure connection strings: loopback, link-local (the cloud metadata service) and multicast are always refused, private ranges unless listed in `security.storage_allowed_cidrs`.
+- **Storage credentials are never returned or logged.** The API reports only which secret fields are set; secrets are encrypted with `encryption.key`, and saving one without a key is refused. Errors from a provider are scrubbed of the submitted secrets before they are shown.
+
+### Added
+- **Storage providers: AWS S3, Cloudflare R2, Azure Blob Storage, Google Cloud Storage and local disk, besides MinIO.** S3 with access keys or the default credential chain (environment, shared files, EC2/ECS/EKS roles); R2 with an account ID and an R2 API token; Azure with an account key, SAS token, connection string or DefaultAzureCredential (managed identity, workload identity); GCS with a service-account key or Application Default Credentials (workload identity). See UPGRADING.md for each kind's least-privilege permissions.
+- **Several providers at once.** Every attachment records the provider it was written to and is read, downloaded and deleted there; one provider is active and takes new attachments. Activating another provider leaves old attachments readable where they are. A provider is not removed while it is active or holds files (the refusal gives the counts).
+- **Storage admin API** under `/admin/storage/`: list, get, create, update (a secret left out keeps the stored one), test unsaved or saved settings (rate-limited, `rate_limit.storage_test`), activate, remove, usage per provider, provider kinds, and get or transfer the platform owner. A provider is saved only after a real connection test (bucket check, then put, get, list and delete of a probe object) passes.
+- **The setup wizard API chooses the first provider.** `GET /setup/storage/kinds`; `/setup/test-storage` and the `storage` step of `/setup/complete` take a provider kind, settings and secret, test it for real and save it as active in the setup transaction. The 1.29 body still works.
+- **Signed download links on every provider that can sign them** (MinIO, S3, R2, Azure with an account key or user delegation, GCS with a service-account key or IAM signing), with the file name in the link; others are served through the API. `storage.signed_links: false` serves every download through the API.
+- **Provider contract tests** against MinIO built from `deploy/minio`, R2-style configuration, Azurite and fake-gcs-server in a new CI job, plus real-cloud runs gated on `BB_REALCLOUD_*` credentials.
+
+### Changed
+- **The `minio:` configuration and `BB_MINIO_*` configure the bootstrap provider** ("Bundled storage"), as before, until the owner saves its settings through the API; the database copy wins from then on. Whether it is MinIO or the local directory is fixed the first time 1.30 starts. See UPGRADING.md for the order of precedence.
+- **`PUT /admin/config/storage` is retired** (410, pointing at `/admin/storage/providers`); `GET /admin/config/storage` and `POST /admin/infra/test-storage` remain as a read-only summary and check of the active provider, and Settings → System → Object Storage shows that summary.
+- **The deletion queue and orphan sweep work per provider**: queued deletions are keyed by provider and key and deleted in batches on their own provider, and the sweep pages through every provider in turn. Account, organization and inbox deletion and retention remove each file from its own provider.
+- **Account deletion lists the platform owner role as a blocker**, and demoting the owner answers 409 `platform_owner`.
+- Migrations `000064` to `000067` add `storage_providers`, `platform_owner` and the provider columns without rewriting `attachments` (measured in UPGRADING.md: under 300 ms each and probe waits under 15 ms on 200,000 rows).
+
 ## v1.29.0 (December 2026) — Search, bulk actions, analytics ranges, end-to-end tests and installs that start again
 
 ### Security

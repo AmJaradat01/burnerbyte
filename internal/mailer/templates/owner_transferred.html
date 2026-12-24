@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h2>Platform owner changed</h2>
+  {{if eq .Role "new"}}
+  <p>You are now the owner of this BurnerByte platform. As the owner you are the only account that can change object storage and hand the owner role to another system admin.</p>
+  {{else}}
+  <p>You are no longer the owner of this BurnerByte platform. You remain a system admin.</p>
+  {{end}}
+  <table style="border-collapse: collapse; font-size: 14px;">
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">Previous owner</td><td style="padding: 4px 0;">{{.OldOwner}}</td></tr>
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">New owner</td><td style="padding: 4px 0;">{{.NewOwner}}</td></tr>
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">From IP</td><td style="padding: 4px 0;">{{.IP}}</td></tr>
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">When</td><td style="padding: 4px 0;">{{.When}}</td></tr>
+  </table>
+  <p style="color: #6b7280; font-size: 14px;">If you did not expect this change, sign in and review the audit log.</p>
+</body>
+</html>

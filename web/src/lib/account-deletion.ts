@@ -13,6 +13,7 @@ export function deletionBlockers(err: unknown): AccountDeletionBlockers | null {
     orgs: data.blockers.orgs ?? [],
     teams: data.blockers.teams ?? [],
     last_system_admin: !!data.blockers.last_system_admin,
+    platform_owner: !!data.blockers.platform_owner,
   };
 }
 
@@ -32,6 +33,9 @@ export function describeDeletionBlockers(b: AccountDeletionBlockers, self: boole
   }
   if (b.last_system_admin) {
     lines.push(`${who} the only system admin: make another user a system admin first.`);
+  }
+  if (b.platform_owner) {
+    lines.push(`${who} the platform owner: transfer the owner role to another system admin first.`);
   }
   return lines;
 }

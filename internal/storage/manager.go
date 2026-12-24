@@ -2,189 +2,249 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"net/url"
+	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
-	"github.com/minio/minio-go/v7"
-
-	"github.com/amjaradat01/burnerbyte/internal/config"
+	"github.com/google/uuid"
 )
 
-// Backend is the subset of object-storage operations the app uses. Both
-// *minio.Client and *LocalFS implement it.
-type Backend interface {
-	PutObject(ctx context.Context, bucket, key string, reader io.Reader, size int64, opts minio.PutObjectOptions) (minio.UploadInfo, error)
-	RemoveObject(ctx context.Context, bucket, key string, opts minio.RemoveObjectOptions) error
-	PresignedGetObject(ctx context.Context, bucket, key string, expiry time.Duration, reqParams url.Values) (*url.URL, error)
-	BucketExists(ctx context.Context, bucket string) (bool, error)
+// Record is one configured provider as the registry builds it: the row of
+// storage_providers with its secret decrypted (or, for the provider managed
+// by the configuration file, the settings resolved from it).
+type Record struct {
+	ID              uuid.UUID
+	Kind            string
+	Name            string
+	Config          ProviderConfig
+	Secret          ProviderSecret
+	Active          bool
+	ManagedByConfig bool
+	// Trusted providers (the one from config.yaml / BB_MINIO_*) are dialled
+	// without the SSRF guard: the operator, not an API caller, chose the
+	// endpoint, and the bundled MinIO is on a private network.
+	Trusted bool
 }
 
-// Manager is a hot-swappable object-storage backend. It implements Backend by
-// delegating to the current backend under an RWMutex, so a storage config
-// change (Reload) takes effect for all consumers without re-wiring or a restart.
-// Reload builds and verifies the new backend before swapping, so a failure
-// leaves the existing backend in place.
+// fingerprint identifies the settings a provider was built from, so Reload
+// rebuilds only providers whose settings changed.
+func (r Record) fingerprint() string {
+	b, _ := json.Marshal(struct {
+		K string
+		C ProviderConfig
+		S ProviderSecret
+		T bool
+	}{r.Kind, r.Config, r.Secret, r.Trusted})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// RecordSource loads the configured providers. *service.StorageProviderSource
+// implements it over the database.
+type RecordSource interface {
+	LoadProviders(ctx context.Context) ([]Record, error)
+}
+
+// ErrUnknownProvider is returned for a provider id the registry does not
+// hold.
+var ErrUnknownProvider = errors.New("unknown storage provider")
+
+// ErrNoActiveProvider means no provider is active (or the active one could
+// not be built), so nothing can be stored.
+var ErrNoActiveProvider = errors.New("no active storage provider")
+
+type entry struct {
+	rec Record
+	p   Provider
+	err error // the last build error, when p is nil or stale
+	fp  string
+}
+
+// Manager is the registry of connected providers. Every stored object
+// records which provider holds it; reads, downloads and deletes go to that
+// provider and new writes go to the active one. Reload rebuilds the set
+// from the RecordSource without a restart: api and smtpd call it when the
+// admin API broadcasts a change (cfgsync key "storage"). A provider whose
+// rebuild fails keeps its previous client.
 type Manager struct {
 	mu      sync.RWMutex
-	backend Backend
-	bucket  string
+	src     RecordSource
+	dial    DialFunc
+	entries map[uuid.UUID]*entry
+	active  uuid.UUID
 }
 
-// NewManager wraps an initial backend (an *minio.Client or *LocalFS).
-func NewManager(initial Backend) *Manager {
-	return &Manager{backend: initial}
+// NewManager builds an empty registry over src. dial is the guarded dialer
+// for providers whose endpoint an API caller chose (nil: no guard, for
+// tests).
+func NewManager(src RecordSource, dial DialFunc) *Manager {
+	return &Manager{src: src, dial: dial, entries: map[uuid.UUID]*entry{}}
 }
 
-// SetBucket records the bucket the current backend stores objects in.
-// Consumers read it through Bucket at use time, so a Reload that changes the
-// bucket is picked up without re-wiring them.
-func (m *Manager) SetBucket(bucket string) {
+// Register adds a provider built elsewhere (tests, tools). active makes it
+// the provider new writes go to.
+func (m *Manager) Register(id uuid.UUID, p Provider, active bool) {
 	m.mu.Lock()
-	m.bucket = bucket
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	m.entries[id] = &entry{rec: Record{ID: id, Kind: p.Kind(), Active: active}, p: p}
+	if active {
+		m.active = id
+	}
 }
 
-// Bucket returns the bucket that goes with the current backend ("" if never
-// set, in which case callers fall back to their own configuration).
-func (m *Manager) Bucket() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.bucket
-}
-
-func (m *Manager) current() Backend {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.backend
-}
-
-func (m *Manager) PutObject(ctx context.Context, bucket, key string, reader io.Reader, size int64, opts minio.PutObjectOptions) (minio.UploadInfo, error) {
-	return m.current().PutObject(ctx, bucket, key, reader, size, opts)
-}
-
-func (m *Manager) RemoveObject(ctx context.Context, bucket, key string, opts minio.RemoveObjectOptions) error {
-	return m.current().RemoveObject(ctx, bucket, key, opts)
-}
-
-func (m *Manager) PresignedGetObject(ctx context.Context, bucket, key string, expiry time.Duration, reqParams url.Values) (*url.URL, error) {
-	return m.current().PresignedGetObject(ctx, bucket, key, expiry, reqParams)
-}
-
-func (m *Manager) BucketExists(ctx context.Context, bucket string) (bool, error) {
-	return m.current().BucketExists(ctx, bucket)
-}
-
-// IsS3 reports whether the current backend is a real S3/MinIO client (as opposed
-// to the local-filesystem fallback). Health checks use this to decide whether to
-// probe object storage.
-func (m *Manager) IsS3() bool {
-	_, ok := m.current().(*minio.Client)
-	return ok
-}
-
-// Reload builds a new S3/MinIO client from cfg (verifying/creating the bucket),
-// then swaps it in atomically. On error the existing backend is untouched.
-func (m *Manager) Reload(ctx context.Context, cfg config.MinIOConfig) error {
-	nc, err := NewS3(ctx, cfg)
+// Reload loads the provider records and rebuilds the providers whose
+// settings changed. Building does no network I/O; the bucket of each newly
+// built provider is then checked (and the bundled MinIO's created) with a
+// short timeout, and a failure is logged, not fatal: the provider is still
+// used, and its operations fail until it is reachable.
+func (m *Manager) Reload(ctx context.Context) error {
+	if m.src == nil {
+		return nil
+	}
+	recs, err := m.src.LoadProviders(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("load storage providers: %w", err)
 	}
+	m.mu.RLock()
+	old := make(map[uuid.UUID]*entry, len(m.entries))
+	for id, e := range m.entries {
+		old[id] = e
+	}
+	m.mu.RUnlock()
+
+	next := make(map[uuid.UUID]*entry, len(recs))
+	var built []*entry
+	var closers []io.Closer
+	active := uuid.Nil
+	for _, rec := range recs {
+		fp := rec.fingerprint()
+		if e, ok := old[rec.ID]; ok && e.fp == fp && e.p != nil {
+			next[rec.ID] = &entry{rec: rec, p: e.p, fp: fp}
+		} else {
+			opts := BuildOptions{}
+			if !rec.Trusted {
+				opts.Dial = m.dial
+			}
+			p, berr := Build(ctx, rec.Kind, rec.Config, rec.Secret, opts)
+			switch {
+			case berr == nil:
+				ne := &entry{rec: rec, p: p, fp: fp}
+				next[rec.ID] = ne
+				built = append(built, ne)
+				if ok && e.p != nil {
+					if c, isCloser := e.p.(io.Closer); isCloser {
+						closers = append(closers, c)
+					}
+				}
+			case ok && e.p != nil:
+				slog.Error("storage provider rebuild failed; keeping the previous client",
+					"provider_id", rec.ID, "kind", rec.Kind, "error", Redactor(rec.Secret)(berr.Error()))
+				next[rec.ID] = &entry{rec: rec, p: e.p, fp: e.fp, err: berr}
+			default:
+				slog.Error("storage provider could not be built",
+					"provider_id", rec.ID, "kind", rec.Kind, "error", Redactor(rec.Secret)(berr.Error()))
+				next[rec.ID] = &entry{rec: rec, err: berr, fp: fp}
+			}
+		}
+		if rec.Active {
+			active = rec.ID
+		}
+	}
+	for id, e := range old {
+		if _, ok := next[id]; !ok && e.p != nil {
+			if c, isCloser := e.p.(io.Closer); isCloser {
+				closers = append(closers, c)
+			}
+		}
+	}
+
 	m.mu.Lock()
-	m.backend = nc
-	if cfg.Bucket != "" {
-		m.bucket = cfg.Bucket
-	}
+	m.entries = next
+	m.active = active
 	m.mu.Unlock()
+
+	for _, c := range closers {
+		_ = c.Close()
+	}
+	for _, e := range built {
+		vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if verr := e.p.ValidateBucket(vctx); verr != nil {
+			slog.Warn("storage provider bucket check failed",
+				"provider_id", e.rec.ID, "kind", e.rec.Kind, "error", Redactor(e.rec.Secret)(verr.Error()))
+		}
+		cancel()
+	}
 	return nil
 }
 
-// ObjectInfo describes one stored object for listing.
-type ObjectInfo struct {
-	Key          string
-	Size         int64
-	LastModified time.Time
-}
-
-// objectLister is implemented by backends that can enumerate their objects
-// (LocalFS). *minio.Client is handled directly in ListObjects.
-type objectLister interface {
-	ListObjectsPage(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error)
-}
-
-// ListObjects returns up to limit objects under prefix whose keys sort
-// strictly after startAfter, in key order. It is the paging primitive for the
-// orphan sweeper; pass the last key of one page as startAfter for the next.
-func (m *Manager) ListObjects(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error) {
-	if limit <= 0 {
-		return nil, nil
+// Active returns the provider new objects are written to.
+func (m *Manager) Active() (uuid.UUID, Provider, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	e, ok := m.entries[m.active]
+	if m.active == uuid.Nil || !ok {
+		return uuid.Nil, nil, ErrNoActiveProvider
 	}
-	switch b := m.current().(type) {
-	case *minio.Client:
-		lctx, cancel := context.WithCancel(ctx)
-		defer cancel() // stops the listing goroutine once we have a page
-		var out []ObjectInfo
-		for obj := range b.ListObjects(lctx, bucket, minio.ListObjectsOptions{
-			Prefix: prefix, Recursive: true, StartAfter: startAfter, MaxKeys: limit,
-		}) {
-			if obj.Err != nil {
-				return nil, obj.Err
-			}
-			out = append(out, ObjectInfo{Key: obj.Key, Size: obj.Size, LastModified: obj.LastModified})
-			if len(out) >= limit {
-				break
-			}
+	if e.p == nil {
+		return uuid.Nil, nil, fmt.Errorf("%w: %w", ErrNoActiveProvider, e.err)
+	}
+	return m.active, e.p, nil
+}
+
+// Provider returns the provider with this id.
+func (m *Manager) Provider(id uuid.UUID) (Provider, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	e, ok := m.entries[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownProvider, id)
+	}
+	if e.p == nil {
+		return nil, fmt.Errorf("storage provider %s is unavailable: %w", id, e.err)
+	}
+	return e.p, nil
+}
+
+// IDs lists every provider id the registry holds, in a stable order.
+func (m *Manager) IDs() []uuid.UUID {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]uuid.UUID, 0, len(m.entries))
+	for id := range m.entries {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// Status describes one registered provider for health checks.
+type Status struct {
+	ID     uuid.UUID
+	Kind   string
+	Name   string
+	Active bool
+	Err    error
+}
+
+// Statuses reports every registered provider.
+func (m *Manager) Statuses() []Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Status, 0, len(m.entries))
+	for id, e := range m.entries {
+		s := Status{ID: id, Kind: e.rec.Kind, Name: e.rec.Name, Active: id == m.active}
+		if e.p == nil {
+			s.Err = e.err
 		}
-		return out, nil
-	case objectLister:
-		return b.ListObjectsPage(ctx, bucket, prefix, startAfter, limit)
-	default:
-		return nil, fmt.Errorf("storage backend %T cannot list objects", b)
+		out = append(out, s)
 	}
-}
-
-// OpenObject opens a stored object for reading and returns its size. The
-// API streams attachments through it, so a browser never needs to reach the
-// storage endpoint itself (in the bundled compose stack it cannot: MinIO is
-// only on the internal network).
-func (m *Manager) OpenObject(ctx context.Context, bucket, key string) (io.ReadCloser, int64, error) {
-	switch b := m.current().(type) {
-	case *minio.Client:
-		obj, err := b.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
-		if err != nil {
-			return nil, 0, err
-		}
-		// GetObject is lazy; Stat surfaces a missing object or a refused
-		// request before anything is written to the client.
-		info, err := obj.Stat()
-		if err != nil {
-			_ = obj.Close()
-			return nil, 0, err
-		}
-		return obj, info.Size, nil
-	case *LocalFS:
-		return b.OpenObject(bucket, key)
-	default:
-		return nil, 0, fmt.Errorf("storage backend %T cannot read objects", b)
-	}
-}
-
-// IsNotFound reports whether err means the object does not exist, which a
-// deleter should treat as success.
-func IsNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return true
-	}
-	switch minio.ToErrorResponse(err).Code {
-	case "NoSuchKey", "NoSuchObject":
-		return true
-	}
-	return false
+	sort.Slice(out, func(i, j int) bool { return out[i].ID.String() < out[j].ID.String() })
+	return out
 }

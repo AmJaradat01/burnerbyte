@@ -278,6 +278,13 @@ func (rl *RateLimiter) VerificationResendLimiter(next http.Handler) http.Handler
 	return rl.classLimiter("verify_resend", rl.cfg.VerificationResend, 5, time.Hour)(next)
 }
 
+// StorageTestLimiter limits storage connection tests (per IP, per minute).
+// Each one writes, reads, lists and deletes an object on a remote store, so
+// they get a small budget of their own.
+func (rl *RateLimiter) StorageTestLimiter(next http.Handler) http.Handler {
+	return rl.classLimiter("storage_test", rl.cfg.StorageTest, 10, time.Minute)(next)
+}
+
 // DemoLimiter returns middleware for the public "try it" demo (per-IP,
 // per-minute). More generous than LoginLimiter because the landing page polls a
 // demo inbox for incoming mail; still bounded so it can't be abused for load.

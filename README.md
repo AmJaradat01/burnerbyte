@@ -207,9 +207,16 @@ skips the installer entirely.
   an inbox, enforced in the service layer
 - Real-time email delivery over WebSocket, fanned out across API instances via
   Redis pub/sub
-- Attachments in MinIO or any S3-compatible store, with automatic fallback to
-  local filesystem storage, presigned download URLs, and size/enable policies
-  that cascade from platform to org to team
+- Attachments on the bundled MinIO, a local directory, AWS S3, Cloudflare R2,
+  Azure Blob Storage or Google Cloud Storage, several at once: one provider
+  takes new files and every file is read and deleted where it was written.
+  Signed download links where the provider supports them, and size/enable
+  policies that cascade from platform to org to team
+- A single platform owner who alone changes storage, with the password asked
+  again, the provider's name typed back for destructive changes, every change
+  audited and emailed, credentials encrypted and never returned, provider
+  endpoints checked against SSRF, and a real connection test before anything
+  is saved
 - Domain management with DNS verification, re-verification on a schedule, and a
   recorded verification history
 - Search inside an inbox across sender, display name, subject and body (any
@@ -256,11 +263,11 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 176 operations across 136 paths, in these groups:
+which are served at the root. 189 operations across 146 paths, in these groups:
 
 | Group | Base path |
 |---|---|
-| Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage` |
+| Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage`, `/setup/storage/kinds` |
 | Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/login/pending-sessions`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}`, `/auth/resend-verification` |
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
 | SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
@@ -272,7 +279,7 @@ which are served at the root. 176 operations across 136 paths, in these groups:
 | Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes` (`?search=`, `status=`, `domain_id=`, `team_id=`, `has_unread=`, `sort=`), `/inboxes/{id}`, `/inboxes/{id}/extend`, `/inboxes/bulk` |
 | Emails | `/inboxes/{id}/emails` (`?q=`, `read=`, `has_attachments=`, `received_from=`, `received_before=`, `sort=`), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}`, `/emails/bulk` |
-| Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
+| Files | `/files?key=` — download links issued for local-disk attachments before 1.30, served through the attachment's own provider |
 | Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
 | Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, `.../range`, `.../range/export`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights,/range,/range/export}` |
@@ -281,6 +288,7 @@ which are served at the root. 176 operations across 136 paths, in these groups:
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
 | Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/transfer` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -388,13 +396,16 @@ listed.
 
 ## Tech stack
 
-- **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
+- **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go (MinIO, S3,
+  R2), Azure SDK for Go (azblob, azidentity), Prometheus; Google Cloud Storage
+  through its JSON API with golang.org/x/oauth2
 - **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
   Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
-  MinIO or any S3-compatible store
+  MinIO, local disk, AWS S3, Cloudflare R2, Azure Blob Storage or Google Cloud
+  Storage
 - **Tests** — Go `testing` with `rapid` property tests; Vitest and Testing
   Library on the frontend
 

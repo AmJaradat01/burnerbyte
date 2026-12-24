@@ -346,3 +346,30 @@ func TestWebhookAllowedCIDRs(t *testing.T) {
 		t.Errorf("env webhook_allowed_cidrs = %v, want [10.20.0.0/16 fd00:1::/64]", l)
 	}
 }
+
+// security.storage_allowed_cidrs is empty by default and takes a
+// comma-separated list from the environment; storage.signed_links defaults
+// to on and can be turned off.
+func TestStorageSettings(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Security.StorageAllowedCIDRs; len(l) != 0 {
+		t.Errorf("default storage_allowed_cidrs = %v, want none", l)
+	}
+	if !cfg.Storage.SignedLinks {
+		t.Error("storage.signed_links should default to true")
+	}
+	t.Setenv("BB_SECURITY_STORAGE_ALLOWED_CIDRS", "10.30.0.0/16,192.168.5.10")
+	t.Setenv("BB_STORAGE_SIGNED_LINKS", "false")
+	if cfg, err = Load(); err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Security.StorageAllowedCIDRs; len(l) != 2 || l[0] != "10.30.0.0/16" || l[1] != "192.168.5.10" {
+		t.Errorf("env storage_allowed_cidrs = %v", l)
+	}
+	if cfg.Storage.SignedLinks {
+		t.Error("BB_STORAGE_SIGNED_LINKS=false should turn signed links off")
+	}
+}

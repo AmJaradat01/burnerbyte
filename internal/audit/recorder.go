@@ -77,6 +77,13 @@ var SeverityMap = map[string]string{
 	// password re-verification of sensitive actions
 	"user.reauth_locked":          "warning",
 	"user.reauth_session_revoked": "critical",
+	// object storage and the platform owner
+	"admin.storage_provider_created":   "critical",
+	"admin.storage_provider_updated":   "critical",
+	"admin.storage_provider_activated": "critical",
+	"admin.storage_provider_removed":   "critical",
+	"admin.storage_provider_tested":    "info",
+	"admin.platform_owner_transferred": "critical",
 }
 
 // CategoryMap maps action strings to their category classification.
@@ -179,6 +186,13 @@ var CategoryMap = map[string]string{
 	"admin.auth_migrated":            "admin",
 	"admin.auth_method_lock_changed": "admin",
 	"user.login_session_conflict":    "auth",
+	// object storage and the platform owner
+	"admin.storage_provider_created":   "admin",
+	"admin.storage_provider_updated":   "admin",
+	"admin.storage_provider_activated": "admin",
+	"admin.storage_provider_removed":   "admin",
+	"admin.storage_provider_tested":    "admin",
+	"admin.platform_owner_transferred": "admin",
 }
 
 // GetSeverity returns the severity for the given action, defaulting to "info".

@@ -293,6 +293,8 @@ export interface AccountDeletionBlockers {
   teams: { id: string; name: string; org_id: string; org_name: string }[];
   /** The account is the only system admin. */
   last_system_admin: boolean;
+  /** The account is the platform owner. */
+  platform_owner: boolean;
 }
 
 /** 423 (code "locked") answer to a password attempt refused by the lockout:

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/ownertest"
 	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
@@ -50,6 +52,8 @@ func reopenSetup(t *testing.T, pool *pgxpool.Pool) {
 	}
 	rows.Close()
 
+	// Completing setup assigns a platform owner when there is none.
+	ownertest.Preserve(t, pool)
 	if _, err := pool.Exec(ctx, `UPDATE setup_state SET completed = FALSE, completed_at = NULL, completed_by = NULL WHERE id = TRUE`); err != nil {
 		t.Fatalf("reopen setup: %v", err)
 	}
@@ -72,10 +76,12 @@ func newSetupTestHandler(t *testing.T, pool *pgxpool.Pool) *SetupHandler {
 	}}
 	cfg.Password.BcryptCost = 4
 	cfg.Defaults.InviteExpiryTTL = 72 * time.Hour
-	return NewSetupHandler(pool,
+	h := NewSetupHandler(pool,
 		postgres.NewUserRepo(pool), postgres.NewOrgRepo(pool), postgres.NewDomainRepo(pool),
 		postgres.NewTeamRepo(pool), postgres.NewSessionRepo(pool), postgres.NewSystemConfigRepo(pool),
 		auth.NewTokenManager(cfg.JWT), mustMailer(t, config.MailerConfig{Host: "127.0.0.1", Port: 1, From: "noreply@example.com"}), cfg)
+	h.SetStorageAdmin(newStorageAdminService(t, pool, cfg, nil, nil))
+	return h
 }
 
 func postSetup(t *testing.T, h *SetupHandler, body map[string]any) *httptest.ResponseRecorder {
@@ -246,5 +252,98 @@ func TestIntegration_SetupComplete_ValidatesLikeNormalEndpoints(t *testing.T) {
 	_ = pool.QueryRow(context.Background(), `SELECT completed FROM setup_state WHERE id = TRUE`).Scan(&completed)
 	if completed {
 		t.Fatal("setup marked complete after rejected requests")
+	}
+}
+
+// The wizard's storage step: the provider chosen is tested for real before
+// anything is written, saved and made active in the setup transaction, and
+// the account that completes setup becomes the platform owner. A provider
+// whose test fails leaves setup open.
+func TestIntegration_SetupComplete_ChoosesStorageAndOwner(t *testing.T) {
+	pool := handlerTestPool(t)
+	// Setup changes the active provider and the owner, both global.
+	sweeplock.Exclusive(t, pool)
+	reopenSetup(t, pool)
+	restoreActiveProvider(t, pool)
+	ownertest.Clear(t, pool)
+	h := newSetupTestHandler(t, pool)
+	ctx := context.Background()
+
+	// Kinds the wizard offers.
+	rec := httptest.NewRecorder()
+	h.StorageKinds(rec, httptest.NewRequest(http.MethodGet, "/setup/storage/kinds", nil))
+	var kinds struct {
+		Bundled struct{ Kind string }   `json:"bundled"`
+		Kinds   []struct{ Kind string } `json:"kinds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &kinds); err != nil || len(kinds.Kinds) != 6 || kinds.Bundled.Kind != "local" {
+		t.Fatalf("kinds: %s", rec.Body.String())
+	}
+
+	// A test of the bundled storage and of a chosen directory.
+	for _, body := range []map[string]any{
+		{"kind": "bundled"},
+		{"kind": "local", "config": map[string]any{"path": t.TempDir()}},
+	} {
+		raw, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		h.TestStorage(rec, httptest.NewRequest(http.MethodPost, "/setup/test-storage", bytes.NewReader(raw)))
+		var res struct {
+			Success bool
+			Steps   []struct{ Name string }
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || !res.Success || len(res.Steps) != 5 {
+			t.Fatalf("test %v: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// A directory that cannot be used: 422, nothing written, setup open.
+	suffix := uuid.NewString()[:8]
+	bad := setupBody(suffix)
+	file := t.TempDir() + "/file"
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad["storage"] = map[string]any{"kind": "local", "config": map[string]any{"path": file}}
+	if rec := postSetup(t, h, bad); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "storage_test_failed") {
+		t.Fatalf("failing storage: %d %s", rec.Code, rec.Body.String())
+	}
+	var completed bool
+	_ = pool.QueryRow(ctx, `SELECT completed FROM setup_state`).Scan(&completed)
+	if completed {
+		t.Fatal("setup completed with storage whose test failed")
+	}
+
+	body := setupBody(suffix)
+	dir := t.TempDir()
+	body["storage"] = map[string]any{"kind": "local", "name": "Data disk " + suffix, "config": map[string]any{"path": dir}}
+	rec = postSetup(t, h, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		User struct{ ID uuid.UUID } `json:"user"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+
+	var kind, name, path string
+	if err := pool.QueryRow(ctx, `SELECT kind, name, config->>'path' FROM storage_providers WHERE is_active`).Scan(&kind, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "local" || name != "Data disk "+suffix || path != dir {
+		t.Fatalf("active provider: %s %s %s", kind, name, path)
+	}
+	var owner uuid.UUID
+	var via string
+	if err := pool.QueryRow(ctx, `SELECT user_id, assigned_via FROM platform_owner`).Scan(&owner, &via); err != nil {
+		t.Fatal(err)
+	}
+	if owner != resp.User.ID || via != "setup" {
+		t.Fatalf("owner %s via %s, want %s via setup", owner, via, resp.User.ID)
+	}
+	// The bootstrap provider stays, inactive.
+	var bootActive bool
+	if err := pool.QueryRow(ctx, `SELECT is_active FROM storage_providers WHERE id = $1`, postgres.BootstrapStorageProviderID).Scan(&bootActive); err != nil || bootActive {
+		t.Fatalf("bootstrap provider: active=%v err=%v", bootActive, err)
 	}
 }

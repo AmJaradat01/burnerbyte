@@ -23,6 +23,7 @@ var routeSources = []string{
 	"../../../cmd/api/main.go",
 	"../auth.go",
 	"../try.go",
+	"../storage_admin.go",
 }
 
 // Routes served at the root rather than under the /api/v1 server entry, and so
@@ -34,7 +35,7 @@ var rootRoutes = map[string]bool{
 
 var (
 	reRoute  = regexp.MustCompile(`\.(Get|Post|Put|Patch|Delete)\("(/[^"]*)"`)
-	reSetup  = regexp.MustCompile(`\.(Get|Post)\("(/[a-z-]+)"`)
+	reSetup  = regexp.MustCompile(`\.(Get|Post)\("(/[a-z/-]+)"`)
 	reParams = regexp.MustCompile(`\{[A-Za-z]+\}`)
 )
 
