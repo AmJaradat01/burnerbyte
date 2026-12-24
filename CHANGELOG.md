@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.30.0 (December 2026) — Storage providers (S3, R2, Azure, GCS), a platform owner, moving stored files and an event outbox
 
 ### Security
 - **Only the platform owner changes storage.** Until now any system admin could repoint attachment storage. A new single platform owner (the account that completed setup; on existing installs the setup account, or the oldest system admin if that is not set, recorded by migration `000065`) is now the only account that can add, edit, test, activate or remove storage providers, move stored files, or transfer the role; other system admins can read storage status and browse stored files. The database keeps exactly one owner, always a system admin, safe under concurrent transfers; the owner cannot be demoted or deleted until the role is handed on.

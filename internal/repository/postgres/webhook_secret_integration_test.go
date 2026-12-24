@@ -358,8 +358,22 @@ func TestIntegration_WebhookSecretMisflaggedCiphertext(t *testing.T) {
 	if got, err := plainRepo.GetByID(ctx, genuine); err != nil || got.SecretUnavailable || len(got.Secret) != WebhookSecretLen {
 		t.Fatalf("genuine plaintext secret: unavailable=%v len=%d err=%v", got.SecretUnavailable, len(got.Secret), err)
 	}
-	if after, err := plainRepo.CountEncryptedSecrets(ctx); err != nil || after != before+1 {
-		t.Fatalf("CountEncryptedSecrets = %d (%v), want %d", after, err, before+1)
+	// The count is global and other packages' tests add webhooks to the
+	// same database in parallel, so check the two rows against the
+	// count's own predicate and the total only as a lower bound.
+	for id, want := range map[uuid.UUID]bool{misflagged: true, genuine: false} {
+		var counted bool
+		if err := pool.QueryRow(ctx,
+			`SELECT secret_encrypted OR secret ~ $1 FROM webhooks WHERE id = $2`,
+			sealedSecretPattern, id).Scan(&counted); err != nil {
+			t.Fatal(err)
+		}
+		if counted != want {
+			t.Fatalf("webhook %s counted as encrypted = %v, want %v", id, counted, want)
+		}
+	}
+	if after, err := plainRepo.CountEncryptedSecrets(ctx); err != nil || after < before+1 {
+		t.Fatalf("CountEncryptedSecrets = %d (%v), want at least %d", after, err, before+1)
 	}
 	// The dispatcher's read reports it too, so the delivery is skipped.
 	active, err := plainRepo.ListActiveByTeamAndEvent(ctx, teamID, "email.received")
