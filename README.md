@@ -275,7 +275,7 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 189 operations across 146 paths, in these groups:
+which are served at the root. 204 operations across 160 paths, in these groups:
 
 | Group | Base path |
 |---|---|
@@ -300,8 +300,9 @@ which are served at the root. 189 operations across 146 paths, in these groups:
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
 | Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
-| Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/transfer` |
+| Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/candidates`, `/admin/storage/owner/transfer` |
 | Stored files | `/admin/storage/files`, `/admin/storage/files/{totals,orgs,inboxes}`, `/admin/storage/migrations`, `.../migrations/{id}`, `.../migrations/{id}/items`, `.../migrations/{id}/{pause,resume,cancel,retry,release-sources}` |
+| Event delivery | `/admin/outbox`, `/admin/outbox/dead`, `/admin/outbox/{id}`, `/admin/outbox/{id}/retry` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -469,7 +470,7 @@ What each effect guarantees:
 
 ## Database
 
-64 migrations produce 41 tables, 96 indexes and 9 triggers. Migrations are
+72 migrations produce 45 tables, 118 indexes and 13 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
