@@ -318,6 +318,18 @@ workers:
   # storage_orphan_min_age are never touched.
   storage_orphan_sweep_interval: 1h
   storage_orphan_min_age: 24h
+  # Event outbox. smtpd stores each received email together with a record of
+  # its webhook, audit and realtime events, performs them right after, and
+  # its outbox worker repeats whatever a crash or an outage (Redis down, a
+  # full webhook queue) left undone, every outbox_interval, outbox_batch_size
+  # events at a time. Events still failing after outbox_max_age are
+  # dead-lettered: system admins see them under Settings > System and can
+  # retry or discard them. Completed events are deleted after
+  # outbox_retention by the retention job (0 = keep forever).
+  outbox_interval: 5s
+  outbox_batch_size: 100
+  outbox_max_age: 24h
+  outbox_retention: 168h
 
 # Encryption at rest for sensitive DB values (SSO client secrets, SMTP passwords,
 # object-storage credentials, webhook signing secrets). smtpd needs the same

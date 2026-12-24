@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -68,13 +69,23 @@ type Handler struct {
 	inboxRepoRedis    *redisrepo.InboxRepo
 	emailRepo         *postgres.EmailRepo
 	assignmentRepo    *postgres.DomainAssignmentRepo
-	webhookDispatcher WebhookDispatcher
+	webhookDispatcher EventDispatcher
 	hub               RealtimeHub
 	notifHub          NotifHub
-	publisher         *realtime.Publisher
+	publisher         EventPublisher
 	attachmentStorer  AttachmentStorer
 	settingsChecker   SettingsChecker
 	auditRecorder     AuditRecorder
+
+	// events performs the effects of each stored email (webhook, audit,
+	// realtime). Without an outbox store (EnableOutbox) it runs them after
+	// the commit and records nothing, so a crash loses them; smtpd always
+	// enables the outbox.
+	events        *outbox.Processor
+	outboxRepo    *postgres.OutboxRepo
+	notifications *postgres.NotificationRepo
+	counters      *postgres.CounterRepo
+	countKick     chan struct{}
 
 	spf       *SPFChecker
 	maxEmails int
@@ -171,14 +182,10 @@ func (h *Handler) SetInboxLimits(maxEmails int, maxBytes int64) {
 	h.maxEmails, h.maxBytes = maxEmails, maxBytes
 }
 
-// AuditRecorder records audit events for email delivery.
+// AuditRecorder records the audit event of a stored email under the
+// event's ID, once however often it is called (*audit.Recorder).
 type AuditRecorder interface {
-	RecordWithName(ctx context.Context, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any)
-}
-
-// WebhookDispatcher dispatches webhook events.
-type WebhookDispatcher interface {
-	Dispatch(ctx context.Context, teamID uuid.UUID, event string, data any)
+	RecordEvent(ctx context.Context, id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) error
 }
 
 // RealtimeHub broadcasts messages to WebSocket clients.
@@ -214,15 +221,15 @@ func NewHandler(
 	inboxRepoRedis *redisrepo.InboxRepo,
 	emailRepo *postgres.EmailRepo,
 	assignmentRepo *postgres.DomainAssignmentRepo,
-	webhookDispatcher WebhookDispatcher,
+	webhookDispatcher EventDispatcher,
 	hub RealtimeHub,
 	notifHub NotifHub,
 	attachmentStorer AttachmentStorer,
 	settingsChecker SettingsChecker,
-	publisher *realtime.Publisher,
+	publisher EventPublisher,
 	auditRecorder AuditRecorder,
 ) *Handler {
-	return &Handler{
+	h := &Handler{
 		inboxRepoPG:       inboxRepoPG,
 		inboxRepoRedis:    inboxRepoRedis,
 		emailRepo:         emailRepo,
@@ -234,7 +241,24 @@ func NewHandler(
 		attachmentStorer:  attachmentStorer,
 		settingsChecker:   settingsChecker,
 		auditRecorder:     auditRecorder,
+		notifications:     postgres.NewNotificationRepo(nil),
+		counters:          postgres.NewCounterRepo(nil),
+		countKick:         make(chan struct{}, 1),
 	}
+	h.events = outbox.New(nil, outbox.Config{})
+	h.registerEmailEffects(h.events)
+	return h
+}
+
+// EnableOutbox makes every stored email's effects at least once: an outbox
+// row naming them is stored with the email, the handler performs them right
+// after the commit and records each one done, and the returned processor's
+// worker (Start) performs whatever is left. The caller runs that worker.
+func (h *Handler) EnableOutbox(repo *postgres.OutboxRepo, cfg outbox.Config) *outbox.Processor {
+	p := outbox.New(repo, cfg)
+	h.registerEmailEffects(p)
+	h.events, h.outboxRepo = p, repo
+	return p
 }
 
 // Process stores an inbound email. Called by worker goroutines.
@@ -349,6 +373,25 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		}
 	}
 
+	// The team and domain of the inbox, for the webhook, the realtime event
+	// and the analytics counts.
+	var teamID uuid.UUID
+	var domainName string
+	if h.assignmentRepo != nil {
+		assignment, err := h.assignmentRepo.GetByID(ctx, inbox.DomainAssignmentID)
+		switch {
+		case err == nil:
+			teamID = assignment.TeamID
+			domainName = assignment.DomainName
+		case !errors.Is(err, postgres.ErrNotFound):
+			return fmt.Errorf("domain assignment lookup: %w", err)
+		}
+	}
+	var senderDomain string
+	if parts := strings.SplitN(email.From, "@", 2); len(parts) == 2 {
+		senderDomain = strings.ToLower(parts[1])
+	}
+
 	e := &domain.Email{
 		ID:             emailID,
 		InboxID:        inbox.ID,
@@ -365,7 +408,36 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		ReceivedAt:     email.ReceivedAt,
 		ExpiresAt:      inbox.ExpiresAt,
 	}
-	created, err := h.emailRepo.CreateWithAttachments(ctx, e, atts)
+	// The email's effects. Its notification and a record of its analytics
+	// counts are inserted with the email, in the same statement, and so is
+	// an outbox row naming its webhook, audit and realtime events, which
+	// are performed right after the commit; the outbox worker repeats
+	// whatever a crash or an outage leaves undone.
+	rt := realtime.NewEmailReceivedData(e)
+	ev, err := h.events.NewEvent(EmailEventID(e.ID), EventEmailReceived, e.ID, orgPtr(inbox.OrgID), &emailReceived{
+		EmailID: e.ID, InboxID: inbox.ID, InboxAddress: inbox.FullAddress, OrgID: inbox.OrgID,
+		UserID: inbox.CreatedBy, TeamID: teamID, From: email.From, Subject: email.Subject,
+		SizeBytes: e.SizeBytes, SenderDomain: senderDomain, DomainName: domainName,
+		Hour: email.ReceivedAt.Hour(), Realtime: rt,
+	})
+	if err != nil {
+		return err
+	}
+	title, body := realtime.EmailNotification(rt.FromAddress, rt.Subject)
+	notifInbox := inbox.ID
+	side := []postgres.EmailSideWrite{
+		h.notifications.CreateWithEmail(inbox.CreatedBy, EventEmailReceived, title, body, &notifInbox),
+	}
+	if h.outboxRepo != nil {
+		side = append(side, h.outboxRepo.InsertWithEmail(ev))
+	}
+	if inbox.OrgID != uuid.Nil {
+		side = append(side, h.counters.EmailReceivedWithEmail(postgres.EmailReceivedCounts{
+			OrgID: inbox.OrgID, TeamID: teamID, SizeBytes: e.SizeBytes,
+			Hour: email.ReceivedAt.Hour(), DomainName: domainName, SenderDomain: senderDomain,
+		}))
+	}
+	created, err := h.emailRepo.CreateWithAttachmentsAnd(ctx, e, atts, side...)
 	if err != nil {
 		// The objects stay: the commit may have happened even though it
 		// reported an error, and then they are the stored attachments. A
@@ -376,7 +448,7 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	if !created {
 		// Stored by another attempt between the check above and the
 		// insert. Its objects have the same keys as ours, so nothing is
-		// removed.
+		// removed, and its outbox row carries the effects.
 		slog.Info("smtp: recipient already stored, skipping",
 			"email_id", e.ID, "message_id", email.MessageID, "to", toAddr)
 		return nil
@@ -387,55 +459,24 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		}
 	}
 
-	// Everything below runs once per stored email, after its commit.
-	// Look up domain assignment for analytics metadata and webhook dispatch
-	var teamID uuid.UUID
-	var domainName string
-	if h.assignmentRepo != nil {
-		assignment, err := h.assignmentRepo.GetByID(ctx, inbox.DomainAssignmentID)
-		if err == nil {
-			teamID = assignment.TeamID
-			domainName = assignment.DomainName
-		}
-	}
+	h.kickCountFolder()
 
-	// Extract sender domain from From address
-	var senderDomain string
-	if parts := strings.SplitN(email.From, "@", 2); len(parts) == 2 {
-		senderDomain = strings.ToLower(parts[1])
-	}
-
-	// Dispatch webhook event
-	if h.webhookDispatcher != nil && teamID != uuid.Nil {
-		h.webhookDispatcher.Dispatch(ctx, teamID, "email.received", map[string]any{
-			"email_id": e.ID, "inbox_id": inbox.ID, "from": email.From, "subject": email.Subject,
-		})
-	}
-
-	// Record audit event with inbox address as resource_name for searchability
-	if h.auditRecorder != nil {
-		h.auditRecorder.RecordWithName(ctx, inbox.OrgID, &inbox.CreatedBy, "email.received", "email", e.ID, inbox.FullAddress, map[string]any{
-			"from": email.From, "subject": email.Subject, "inbox_id": inbox.ID.String(), "inbox_address": inbox.FullAddress,
-		})
-	}
-
-	// Broadcast to WebSocket. Metadata only: clients fetch the full email by
-	// id. Publishing the stored email put whole bodies on Redis pub/sub.
-	event := realtime.Message{Type: "email.received", Data: realtime.NewEmailReceivedData(e)}
-	if h.publisher != nil {
-		h.publisher.PublishInboxEvent(ctx, inbox.ID, inbox.CreatedBy, inbox.OrgID, e.SizeBytes,
-			senderDomain, domainName, teamID, email.ReceivedAt.Hour(), event)
-	} else {
-		if h.hub != nil {
-			h.hub.Broadcast(inbox.ID, event)
-		}
-		if h.notifHub != nil {
-			h.notifHub.Notify(inbox.CreatedBy, event)
-		}
+	// Perform the effects now. A failure is not the delivery's: the email
+	// is stored, and the outbox row is retried by the worker.
+	if err := h.events.Run(ctx, ev); err != nil {
+		slog.Error("smtp: could not record the email's events; the outbox worker will repeat them",
+			"email_id", e.ID, "event_id", ev.ID, "error", err)
 	}
 
 	slog.Info("email stored", "email_id", e.ID, "inbox", toAddr, "from", email.From)
 	return nil
+}
+
+func orgPtr(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 // domainOf returns the part of addr after the last "@".

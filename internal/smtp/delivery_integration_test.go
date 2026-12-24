@@ -18,11 +18,13 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
 	"github.com/amjaradat01/burnerbyte/internal/testutil/redistest"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // These tests run the spool, the real Handler, PostgreSQL and the local
@@ -30,7 +32,8 @@ import (
 // something: after the attachment objects are uploaded, after the email is
 // committed, and before the spool records the result. Every crash must
 // replay to exactly one complete email per recipient, with all its
-// attachments, announced at most once.
+// attachments, announced exactly once: the email's events are in the
+// outbox, so a crash after the commit leaves them to the outbox worker.
 
 const testBucket = "att"
 
@@ -109,9 +112,9 @@ type countingAudit struct {
 	n  map[string]int
 }
 
-func (a *countingAudit) RecordWithName(_ context.Context, _ uuid.UUID, _ *uuid.UUID, action, _ string, _ uuid.UUID, name string, _ any) {
+func (a *countingAudit) RecordEvent(_ context.Context, _, _ uuid.UUID, _ *uuid.UUID, action, _ string, _ uuid.UUID, name string, _ any) error {
 	if action != "email.received" {
-		return
+		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -119,6 +122,7 @@ func (a *countingAudit) RecordWithName(_ context.Context, _ uuid.UUID, _ *uuid.U
 		a.n = map[string]int{}
 	}
 	a.n[name]++
+	return nil
 }
 
 func (a *countingAudit) count(addr string) int {
@@ -130,6 +134,8 @@ func (a *countingAudit) count(addr string) int {
 type deliveryRig struct {
 	pool    *pgxpool.Pool
 	handler *Handler
+	events  *outbox.Processor
+	clock   *fakeClock
 	audit   *countingAudit
 	storDir string
 }
@@ -137,6 +143,8 @@ type deliveryRig struct {
 func newDeliveryRig(t *testing.T) *deliveryRig {
 	t.Helper()
 	pool := deliveryTestPool(t)
+	// drainEvents runs the outbox worker, which claims every due row.
+	sweeplock.Exclusive(t, pool)
 	keys := redisrepo.NewInboxRepo(redistest.Client(t))
 	storDir := t.TempDir()
 	lfs, err := storage.NewLocalFS(storDir, "http://files.test")
@@ -148,7 +156,23 @@ func newDeliveryRig(t *testing.T) *deliveryRig {
 	audit := &countingAudit{}
 	h := NewHandler(postgres.NewInboxRepo(pool), keys, postgres.NewEmailRepo(pool), nil, nil, nil, nil,
 		attSvc, allowAttachments{}, nil, audit)
-	return &deliveryRig{pool: pool, handler: h, audit: audit, storDir: storDir}
+	clock := &fakeClock{now: time.Now()}
+	events := h.EnableOutbox(postgres.NewOutboxRepo(pool), outbox.Config{Lease: testLease})
+	events.SetClock(clock.Now)
+	return &deliveryRig{pool: pool, handler: h, events: events, clock: clock, audit: audit, storDir: storDir}
+}
+
+// drainEvents runs the outbox worker past every lease, as it would once a
+// crashed run's lease has run out.
+func (r *deliveryRig) drainEvents(t *testing.T) {
+	t.Helper()
+	if err := r.events.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Advance(testLease + time.Second)
+	if _, err := r.events.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // objects returns the stored objects (key -> content) under attachments/.
@@ -304,15 +328,12 @@ func TestIntegration_SpoolCrashAtEachStepReplaysToOneCompleteEmail(t *testing.T)
 			if parked, _ := filepath.Glob(filepath.Join(dir, "failed", "*")); len(parked) != 0 {
 				t.Fatalf("replay parked the message: %v", parked)
 			}
-			// A crash between the commit and the announcements loses them:
-			// the replay finds the email stored and cannot tell whether they
-			// went out, so it does not repeat them (at most once). Every
-			// other crash point announces exactly once.
-			announced := 1
-			if step == "after email commit" {
-				announced = 0
-			}
-			rig.checkDelivered(t, addrs, ids, announced)
+			// A crash between the commit and the announcements leaves them
+			// in the outbox: the replay finds the email stored and stops,
+			// and the outbox worker announces it. Every crash point
+			// announces exactly once.
+			rig.drainEvents(t)
+			rig.checkDelivered(t, addrs, ids, 1)
 		})
 	}
 }

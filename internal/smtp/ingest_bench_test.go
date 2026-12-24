@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amjaradat01/burnerbyte/internal/audit"
+	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -25,15 +28,23 @@ import (
 
 // BenchmarkIngest measures how fast smtpd stores received mail: each
 // operation stores one message for benchRecipients recipients through the
-// real Handler (PostgreSQL, Redis, audit, realtime publish, webhook lookup),
-// with benchWorkers messages in flight, as the spool workers run them.
-// Run it with
+// real Handler (PostgreSQL, Redis, outbox, audit, realtime publish, webhook
+// lookup, notification and analytics counts), with benchWorkers() messages
+// in flight, as the spool workers run them. size=tiny is a one-line message;
+// size=typical has a 4 KB text part and a 12 KB HTML part, which the handler
+// sanitises and the search index covers. Run it with
 //
 //	TEST_DATABASE_URL=... TEST_REDIS_URL=... go test -run '^$' -bench Ingest -benchtime 2000x ./internal/smtp
-const (
-	benchRecipients = 3
-	benchWorkers    = 4
-)
+const benchRecipients = 3
+
+// benchWorkers is how many messages are stored at once: BENCH_WORKERS, or
+// 4 (smtp.workers' default).
+func benchWorkers() int {
+	if n, err := strconv.Atoi(os.Getenv("BENCH_WORKERS")); err == nil && n > 0 {
+		return n
+	}
+	return 4
+}
 
 func benchPool(b *testing.B) *pgxpool.Pool {
 	b.Helper()
@@ -41,7 +52,12 @@ func benchPool(b *testing.B) *pgxpool.Pool {
 	if dsn == "" {
 		b.Skip("TEST_DATABASE_URL not set")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cfg.MaxConns = 25 // database.max_open_conns' default, as smtpd runs
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		b.Skip(err)
 	}
@@ -54,6 +70,22 @@ func benchPool(b *testing.B) *pgxpool.Pool {
 }
 
 func BenchmarkIngest(b *testing.B) {
+	var text, html strings.Builder
+	for text.Len() < 4096 {
+		text.WriteString("Your order 4711 has shipped and is on its way. Track it with the link below. ")
+	}
+	for html.Len() < 12288 {
+		html.WriteString(`<p style="color:#333">Your order <b>4711</b> has shipped. <a href="https://shop.example/track?id=4711">Track it</a>.</p>`)
+	}
+	for _, size := range []struct{ name, text, html string }{
+		{"tiny", "Hello from the ingest benchmark.", ""},
+		{"typical", text.String(), html.String()},
+	} {
+		b.Run("size="+size.name, func(b *testing.B) { benchmarkIngest(b, size.text, size.html) })
+	}
+}
+
+func benchmarkIngest(b *testing.B, bodyText, bodyHTML string) {
 	pool := benchPool(b)
 	ctx := context.Background()
 
@@ -101,8 +133,9 @@ func BenchmarkIngest(b *testing.B) {
 	start := time.Now()
 	var wg sync.WaitGroup
 	next := make(chan int)
-	errs := make(chan error, benchWorkers)
-	for w := 0; w < benchWorkers; w++ {
+	workers := benchWorkers()
+	errs := make(chan error, workers)
+	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -112,8 +145,8 @@ func BenchmarkIngest(b *testing.B) {
 				for _, to := range addrs {
 					err := h.Process(ctx, &InboundEmail{
 						MessageID: fmt.Sprintf("<%d@bench.test>", n), From: "sender@bench.test", To: to,
-						Subject: subj, BodyText: "Hello from the ingest benchmark.", Headers: map[string]string{"From": "sender@bench.test", "Date": "x"},
-						SizeBytes: 512, ReceivedAt: time.Now(), DeliveryKey: key,
+						Subject: subj, BodyText: bodyText, BodyHTML: bodyHTML, Headers: map[string]string{"From": "sender@bench.test", "Date": "x"},
+						SizeBytes: int64(len(bodyText) + len(bodyHTML) + 512), ReceivedAt: time.Now(), DeliveryKey: key,
 					})
 					if err != nil {
 						select {
@@ -147,6 +180,14 @@ func benchHandler(b *testing.B, pool *pgxpool.Pool) *Handler {
 	client := redistest.Client(b)
 	auditRec := audit.NewRecorder(service.NewAuditService(postgres.NewAuditRepo(pool)))
 	dispatcher := webhook.NewDispatcher(postgres.NewWebhookRepo(pool), time.Second, 1)
-	return NewHandler(postgres.NewInboxRepo(pool), redisrepo.NewInboxRepo(client), postgres.NewEmailRepo(pool),
+	h := NewHandler(postgres.NewInboxRepo(pool), redisrepo.NewInboxRepo(client), postgres.NewEmailRepo(pool),
 		postgres.NewDomainAssignmentRepo(pool), dispatcher, nil, nil, nil, nil, realtime.NewPublisher(client), auditRec)
+	// As smtpd runs it: the email's events go through the outbox, and its
+	// counts are folded in the background.
+	h.EnableOutbox(postgres.NewOutboxRepo(pool), outbox.Config{Lease: dispatcher.Budget() + time.Minute})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.RunCountFolder(ctx, postgres.NewCounterRepo(pool), time.Second) }()
+	b.Cleanup(func() { cancel(); <-done })
+	return h
 }
