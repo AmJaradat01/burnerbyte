@@ -308,10 +308,10 @@ security:
   webhook_allowed_cidrs: []
   # The same for storage providers added through the admin API or the setup
   # wizard: internal ranges their endpoints may use, e.g. ["10.20.0.0/16"] for
-  # a MinIO on your network, or the Docker network of the bundled MinIO once
-  # its settings are saved through the API. The bootstrap provider while it is
-  # configured here, and local-disk providers, are not checked. Env:
-  # BB_SECURITY_STORAGE_ALLOWED_CIDRS="10.20.0.0/16".
+  # a MinIO on your network. Not needed for the MinIO configured under minio:
+  # (the bundled one): a minio provider at exactly that host and port is
+  # trusted, also after its settings are saved through the API. Local-disk
+  # providers are not checked. Env: BB_SECURITY_STORAGE_ALLOWED_CIDRS="10.20.0.0/16".
   storage_allowed_cidrs: []
 
 workers:

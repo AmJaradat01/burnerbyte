@@ -6,6 +6,30 @@ operator has to do.
 
 ## 1.30
 
+1.30 adds storage providers besides MinIO, a platform owner who alone
+changes storage, moving stored files between providers, and an event
+outbox that makes a received email's webhooks, audit entry and live update
+survive a crash. In short:
+
+- **Migrations `000064` to `000072`** run with the `migrate` service as
+  usual. None rewrites `attachments` or `emails`; on 200,000 attachment rows
+  each took between 0.06 and 1.4 seconds and held up reads and writes for a
+  few milliseconds at most (see "Migrations and locking" below). Run the
+  upgrade when no long transaction or report is using `attachments`.
+- **The platform owner is picked for you** by `000065` (the account that
+  completed setup, or the oldest system admin); check who it is after the
+  upgrade (see "The platform owner" below).
+- **Upgrade the API and smtpd together**, the API first or both at once: a
+  1.29 API next to a 1.30 smtpd stores a second notification for every
+  received email and counts it twice (see "Events of received mail go
+  through an outbox").
+- **Storage keeps working as before**: what you use today becomes the active
+  provider **Bundled storage**. Other providers are added under **Settings →
+  Storage**, and files are moved between them under **Settings → Stored
+  files**.
+- **Webhook receivers** may now receive an event more than once and should
+  de-duplicate on the new `X-BurnerByte-Event-ID` header.
+
 ### Storage providers and the platform owner
 
 Nothing to do to keep working as before: the storage you use today becomes
@@ -101,9 +125,9 @@ So activating a new provider does not move or break old attachments; they
 stay where they are until they expire. A provider cannot be removed while it
 is active, holds attachments, or has objects waiting to be deleted from it
 (the refusal gives the counts). Existing files can be moved between
-providers from Settings, Stored files (see "Moving stored files" below).
-Downloads use a short-lived signed link straight to the
-provider where it can sign one, and otherwise go through the API
+providers under **Settings → Stored files** (see "Moving stored files"
+below). Downloads use a short-lived signed link straight to the provider
+where it can sign one, and otherwise go through the API
 (`/emails/{id}/attachments/{aid}/content`); set `storage.signed_links: false`
 (`BB_STORAGE_SIGNED_LINKS=false`) to always serve through the API, for example
 when browsers cannot reach the provider.
@@ -245,15 +269,19 @@ objects, nothing at project level. `project_id` is needed only with
 
 ### Moving stored files
 
-Settings has a **Stored files** section for system admins: every stored
+**Settings → Stored files** is for system admins: every stored
 file (email attachments) with its organization, inbox, size, age and the
 provider it is on, filtered by organization, type, provider, age and file
 name, with totals. Other system admins can browse it; only the platform
 owner moves files or changes where new files go.
 
 **New files only.** Makes another provider active without moving anything:
-new files go there, old files stay and keep working where they are. This is
-the same as activating a provider, and is audited and emailed as both.
+new files go there, old files stay and keep working where they are. It is
+the same switch as Activate under **Settings → Storage**: the provider's
+saved settings are tested again first, and it is audited
+(`admin.storage_provider_activated`, with the provider that was active
+before) and emailed exactly as an activation. The move history keeps an
+entry for it too (`admin.storage_migration_new_files_only`).
 
 **Moving files.** Select rows, a page, or every file matching the filters
 (the filter is resolved to a list of files when the move starts; "also move
@@ -292,6 +320,47 @@ owner. The API is under `/admin/storage/files` and
 `/admin/storage/migrations` (see the OpenAPI document); starting a move is
 rate-limited like connection tests (`rate_limit.storage_test`).
 
+### Events of received mail go through an outbox
+
+smtpd now stores a received email, its attachment rows (on the active
+storage provider), its notification, a record of its analytics counts and an
+outbox row naming its webhook, audit and live-update events in one INSERT
+statement, so they commit together. It performs the events right after the
+commit, and a worker in every smtpd replica repeats whatever a crash, a
+restart or a Redis outage left undone. Migration `000068` adds the
+`event_outbox` and `email_count_deltas` tables and drops the unique index on
+`webhook_delivery_logs.idempotency_key` (it kept every retry after the first
+attempt out of the delivery log); nothing has to be backfilled.
+
+- **Deploy the API and smtpd together.** smtpd now writes a received email's
+  notification and analytics counts itself and marks its live event as
+  already stored; the 1.30 API forwards such events without recording them
+  again. A 1.29 API next to a 1.30 smtpd would store a second notification
+  and count the email twice, so upgrade the API before or with smtpd.
+- **New settings**, all optional (defaults in brackets):
+  `workers.outbox_interval` (`BB_WORKERS_OUTBOX_INTERVAL`, 5s): how often each
+  smtpd replica looks for events the first attempt did not finish;
+  `workers.outbox_batch_size` (100); `workers.outbox_max_age` (24h): how long
+  an event's effects are retried before it is dead-lettered;
+  `workers.outbox_retention` (168h): how long completed events are kept.
+- **Webhook receivers.** Deliveries carry a new `X-BurnerByte-Event-ID`
+  header and an `id` in the body; the same event can arrive more than once
+  and always carries the same id, so de-duplicate on it.
+  `X-BurnerByte-Delivery-ID` is now `<event id>:<webhook id>`.
+- **Dead-lettered events** are listed under **Settings → Event delivery**
+  and counted in `GET /admin/health`; nothing is dead-lettered unless
+  effects keep failing for `workers.outbox_max_age`.
+- **Throughput.** smtpd does more per email than before (the notification
+  and the counts were written by every API replica until now, and the
+  outbox row and its completion are new), in the same single statement. With
+  the ingest benchmark (`go test -run '^$' -bench Ingest ./internal/smtp`, 4
+  workers, 3 recipients a message, PostgreSQL and Redis on the same 4-CPU
+  machine), a one-line message was stored for about 1,000 recipients a
+  second with 1.29 and about 800 with 1.30, and a typical message (4 KB of
+  text and 12 KB of HTML) for 340 to 390 a second; the API no longer writes
+  a notification or counts per received email. If smtpd falls behind, raise `smtp.workers`
+  or run another smtpd replica.
+
 ### Migrations and locking
 
 `000064` creates `storage_providers` with the bootstrap provider, and adds
@@ -321,6 +390,10 @@ transaction or report is running against `attachments`. If `000067` is
 interrupted it leaves an invalid index: `DROP INDEX CONCURRENTLY
 idx_attachments_provider_id;` and run the migrations again.
 
+`000068` creates the two outbox tables, empty, and drops one index of
+`webhook_delivery_logs`: it took 26 ms and holds no lock on `attachments` or
+`emails`.
+
 `000069` creates `storage_migration_jobs` and `storage_migration_items` and
 replaces the attachments deletion trigger function so that deleting a file
 also releases any old copy a move kept; it does not touch the rows of
@@ -341,9 +414,12 @@ move them back): the down
 migration of `000064` drops the provider columns, and 1.29 looks for every attachment on
 its one configured backend, so attachments on other providers would no longer
 be found (their objects are left in place). Then run the down migrations to
-`000063` with the 1.30 `migrate` files, and start 1.29. Its storage editor
-works again from the `minio:` settings; settings saved through the 1.30 API
-are dropped with the table.
+`000063` with the 1.30 `migrate` files (stop smtpd first: counts it recorded
+but had not yet folded into the counters, at most a few seconds' worth, and
+events still in the outbox are dropped with their tables), and start the
+1.29 API and smtpd together. Its storage editor works again from the
+`minio:` settings; settings saved through the 1.30 API are dropped with the
+table.
 
 ### Testing against real clouds
 
@@ -353,35 +429,6 @@ the variables listed in `internal/storage/realcloud_test.go`
 (`BB_REALCLOUD_S3_*`, `BB_REALCLOUD_R2_*`, `BB_REALCLOUD_AZURE_*`,
 `BB_REALCLOUD_GCS_*`) and run `go test -run RealCloud ./internal/storage/`.
 They write and delete objects under a random prefix of a bucket you name.
-
-### Events of received mail go through an outbox (migration 000068)
-
-Migration 000068 adds the `event_outbox` and `email_count_deltas` tables and
-drops the unique index on `webhook_delivery_logs.idempotency_key` (it kept
-every retry after the first attempt out of the delivery log). The `migrate`
-service applies it; nothing has to be backfilled.
-
-- **Deploy the API and smtpd together.** smtpd now writes a received email's
-  notification and analytics counts itself and marks its live event as
-  already stored; the 1.30 API forwards such events without recording them
-  again. A 1.29 API next to a 1.30 smtpd would store a second notification
-  and count the email twice, so upgrade the API before or with smtpd.
-- **New settings**, all optional (defaults in brackets):
-  `workers.outbox_interval` (`BB_WORKERS_OUTBOX_INTERVAL`, 5s): how often each
-  smtpd replica looks for events the first attempt did not finish;
-  `workers.outbox_batch_size` (100); `workers.outbox_max_age` (24h): how long
-  an event's effects are retried before it is dead-lettered;
-  `workers.outbox_retention` (168h): how long completed events are kept.
-- **Webhook receivers.** Deliveries carry a new `X-BurnerByte-Event-ID`
-  header and an `id` in the body; the same event can arrive more than once
-  and always carries the same id, so de-duplicate on it.
-  `X-BurnerByte-Delivery-ID` is now `<event id>:<webhook id>`.
-- **Dead-lettered events** are listed under **Settings → System → Event
-  delivery** and counted in `GET /admin/health`; nothing is dead-lettered
-  unless effects keep failing for `workers.outbox_max_age`.
-- **Going back** to 1.29: roll back the migration (`migrate down 1`) after
-  stopping smtpd; counts recorded but not yet folded into the counters (at
-  most a few seconds' worth) are dropped with their table.
 
 ## 1.29
 
