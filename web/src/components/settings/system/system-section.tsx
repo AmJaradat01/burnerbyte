@@ -11,6 +11,7 @@ import type { SystemStats } from "@/types";
 import { SectionHeading } from "./section-heading";
 import { PlatformSettingsCard } from "./platform-settings-card";
 import { HealthSection } from "./health-section";
+import { EventDeliverySection } from "./event-delivery-section";
 import { MailerConfigSection } from "./mailer-config-section";
 import { StorageConfigSection } from "./storage-config-section";
 
@@ -21,7 +22,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-/** System: platform overview, settings, health, mail and storage. */
+/** System: platform overview, settings, health, event delivery, mail and storage. */
 export function SystemSection() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["admin-stats"],
@@ -83,6 +84,7 @@ export function SystemSection() {
       </Card>
       <PlatformSettingsCard />
       <HealthSection />
+      <EventDeliverySection />
       <MailerConfigSection />
       <StorageConfigSection />
       <AboutSection />

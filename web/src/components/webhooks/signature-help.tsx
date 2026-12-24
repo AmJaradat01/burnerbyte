@@ -36,7 +36,8 @@ export function SignatureHelp() {
           <dl className="grid gap-1.5 text-xs">
             {[
               ["X-BurnerByte-Event", "Event name, e.g. email.received"],
-              ["X-BurnerByte-Delivery-ID", "Same on every retry of one delivery; use it to de-duplicate"],
+              ["X-BurnerByte-Event-ID", "The event's id, also the body's \"id\". The same on every retry and redelivery of the event; de-duplicate on it"],
+              ["X-BurnerByte-Delivery-ID", "<event id>:<webhook id>, the same on every attempt and redelivery of the event to this webhook"],
               ["X-BurnerByte-Timestamp", "Unix seconds at which this attempt was signed"],
               ["X-BurnerByte-Signature-V1", "v1= followed by hex HMAC-SHA256 of timestamp + \".\" + raw body, keyed with the webhook secret. During a rotation overlap: a comma-separated list, v1=<new>,v1=<old>"],
               ["X-BurnerByte-Signature", "Legacy: HMAC of the body only, with the current secret. It does not cover the timestamp, so it cannot stop replays; migrate to V1"],
@@ -54,6 +55,10 @@ export function SignatureHelp() {
           <p className="text-muted-foreground">
             <span className="font-medium text-foreground">Rotating the secret without dropping events.</span>{" "}
             Rotate with an overlap window: until it ends, the V1 header carries one <span className="font-mono">v1=</span> entry signed with the new secret and one with the old, so a receiver that accepts any matching entry verifies with either. Deploy the new secret to your receiver during the window; the old one stops signing when it ends. A receiver that compares the whole header with a single signature rejects deliveries during the overlap; for such a receiver, rotate without an overlap and update it straight away.
+          </p>
+          <p className="text-muted-foreground">
+            <span className="font-medium text-foreground">Delivery is at least once.</span>{" "}
+            An event can arrive more than once, for example when the mail server restarts mid-delivery and sends it again. Every copy carries the same event id and the same body, so record the ids you have handled and ignore repeats.
           </p>
           <p className="text-xs text-muted-foreground">Any 2xx counts as success; redirects are not followed. Each webhook shows its consecutive failed deliveries against the auto-disable limit and warns before it is reached; when a webhook is disabled automatically the reason is shown here.</p>
         </div>
