@@ -12,17 +12,16 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/audit"
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
-	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/netguard"
+	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 	"github.com/amjaradat01/burnerbyte/internal/smtp"
-	"github.com/amjaradat01/burnerbyte/internal/storage"
 	"github.com/amjaradat01/burnerbyte/internal/webhook"
 )
 
@@ -109,45 +108,17 @@ func main() {
 	// Load runtime configs from DB (overrides config.yaml/env for storage)
 	cfg.LoadFromDB(ctx, sysConfigRepo)
 
-	// Object storage with a hot-swappable backend (Manager). The admin storage
-	// editor (in the api process) broadcasts a reload over Redis; this process
-	// subscribes and rebuilds its client live, so incoming-mail attachments keep
-	// going to the same place the api serves them from. Optional: attachments are
-	// disabled when no backend is available.
-	var storageBackend storage.Backend
-	s3Client, err := storage.NewS3(ctx, cfg.MinIO)
+	// Object storage: the same providers the api uses, from
+	// storage_providers. New attachments go to the active provider; the
+	// registry reloads when the platform owner changes a provider (the api
+	// broadcasts over Redis), so incoming mail follows at once.
+	storageRT, err := service.StartStorage(ctx, cfg, postgres.NewStorageProviderRepo(pool, enc), rdb)
 	if err != nil {
-		slog.Warn("minio unavailable, using local filesystem for attachments", "error", err)
-		localFS, fsErr := storage.NewLocalFS("./data/attachments", cfg.Server.BaseURL+"/api/v1/files")
-		if fsErr == nil {
-			storageBackend = localFS
-			slog.Info("attachments enabled via local filesystem")
-		}
-	} else {
-		storageBackend = s3Client
+		slog.Error("storage", "error", err)
+		os.Exit(1)
 	}
-	var attachmentSvc *service.AttachmentService
-	if storageBackend != nil {
-		storageMgr := storage.NewManager(storageBackend)
-		storageMgr.SetBucket(cfg.MinIO.Bucket)
-		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
-		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
-		cfgsync.Subscribe(ctx, rdb, func(key string) {
-			if key != "storage" {
-				return
-			}
-			var sc config.MinIOConfig
-			if err := sysConfigRepo.Get(ctx, "storage", &sc); err != nil {
-				slog.Error("storage reload: failed to load config", "error", err)
-				return
-			}
-			if err := storageMgr.Reload(ctx, sc); err != nil {
-				slog.Error("storage reload failed", "error", err)
-				return
-			}
-			slog.Info("storage backend reloaded", "endpoint", sc.Endpoint, "bucket", sc.Bucket)
-		})
-	}
+	attachmentSvc := service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageRT.Manager, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+	attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
 	settingsResolver := service.NewSettingsResolver(assignmentRepo, domainRepo, orgRepo, cfg.Defaults)
 
 	// SMTP components
@@ -168,16 +139,33 @@ func main() {
 	auditSvc := service.NewAuditService(auditRepo)
 	auditRec := audit.NewRecorder(auditSvc)
 	limits := smtp.LimitsFromConfig(cfg.SMTP)
-	// Pass an explicit nil interface when attachments are disabled, so the
-	// handler's nil check works (a nil *AttachmentService in the interface
-	// would not compare equal to nil).
-	var attachmentStorer smtp.AttachmentStorer
-	if attachmentSvc != nil {
-		attachmentStorer = attachmentSvc
-	}
-	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentStorer, settingsResolver, publisher, auditRec)
+	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentSvc, settingsResolver, publisher, auditRec)
 	handler.SetSPFChecker(smtp.NewSPFChecker(nil, limits.SPFTimeout, limits.SPFCacheSize, limits.SPFCacheTTL))
 	handler.SetInboxLimits(limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
+	// The event outbox: each stored email's webhook, audit and realtime
+	// events are recorded with it and performed right after the commit;
+	// this worker repeats whatever a crash or an outage left undone. Every
+	// replica runs one; they share the table without taking the same row.
+	// The lease outlasts a webhook delivery's retries, so a delivery still
+	// in progress is not started twice.
+	events := handler.EnableOutbox(postgres.NewOutboxRepo(pool), outbox.Config{
+		Interval:  cfg.Workers.OutboxInterval,
+		BatchSize: cfg.Workers.OutboxBatchSize,
+		MaxAge:    cfg.Workers.OutboxMaxAge,
+		Lease:     dispatcher.Budget() + time.Minute,
+	})
+	outboxDone := make(chan struct{})
+	go func() {
+		defer close(outboxDone)
+		events.Start(ctx)
+	}()
+	// Each stored email records its analytics counts with it; this folds
+	// them into the counters and rollups moments later.
+	foldDone := make(chan struct{})
+	go func() {
+		defer close(foldDone)
+		handler.RunCountFolder(ctx, postgres.NewCounterRepo(pool), cfg.Workers.OutboxInterval)
+	}()
 	router.SetQuota(emailRepo, limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
 	server := smtp.NewServer(cfg.SMTP, handler)
 	listener := smtp.NewListener(server, router)
@@ -224,6 +212,8 @@ func main() {
 	case <-time.After(30 * time.Second):
 		slog.Warn("smtpd: workers did not finish within 30s; unprocessed mail remains spooled")
 	}
+	<-outboxDone
+	<-foldDone
 	// Webhook deliveries for mail already stored run in background tasks; let
 	// them finish (or record that they were cut short) before the database
 	// pool closes.

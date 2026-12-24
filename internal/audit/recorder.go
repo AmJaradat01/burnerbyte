@@ -2,6 +2,8 @@ package audit
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/clientip"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
 
@@ -22,6 +25,7 @@ var SeverityMap = map[string]string{
 	"user.account_deleted":            "critical",
 	"admin.user_deleted":              "critical",
 	"admin.sessions_revoked":          "critical",
+	"admin.outbox_event_discarded":    "warning",
 	"admin.sso_config_updated":        "critical",
 	"admin.platform_settings_updated": "critical",
 	"member.role_changed":             "critical",
@@ -77,6 +81,22 @@ var SeverityMap = map[string]string{
 	// password re-verification of sensitive actions
 	"user.reauth_locked":          "warning",
 	"user.reauth_session_revoked": "critical",
+	// object storage and the platform owner
+	"admin.storage_provider_created":   "critical",
+	"admin.storage_provider_updated":   "critical",
+	"admin.storage_provider_activated": "critical",
+	"admin.storage_provider_removed":   "critical",
+	"admin.storage_provider_tested":    "info",
+	"admin.platform_owner_transferred": "critical",
+	// moving stored files between providers
+	"admin.storage_migration_started":          "critical",
+	"admin.storage_migration_new_files_only":   "critical",
+	"admin.storage_migration_paused":           "warning",
+	"admin.storage_migration_resumed":          "warning",
+	"admin.storage_migration_cancelled":        "critical",
+	"admin.storage_migration_retried":          "warning",
+	"admin.storage_migration_sources_released": "critical",
+	"admin.storage_migration_finished":         "info",
 }
 
 // CategoryMap maps action strings to their category classification.
@@ -151,6 +171,8 @@ var CategoryMap = map[string]string{
 	"admin.user_deleted":              "admin",
 	"admin.user_updated":              "admin",
 	"admin.sessions_revoked":          "admin",
+	"admin.outbox_event_retried":      "admin",
+	"admin.outbox_event_discarded":    "admin",
 	"admin.platform_settings_updated": "admin",
 	"admin.sso_config_updated":        "admin",
 	"admin.role_created":              "admin",
@@ -179,6 +201,21 @@ var CategoryMap = map[string]string{
 	"admin.auth_migrated":            "admin",
 	"admin.auth_method_lock_changed": "admin",
 	"user.login_session_conflict":    "auth",
+	// object storage and the platform owner
+	"admin.storage_provider_created":           "admin",
+	"admin.storage_provider_updated":           "admin",
+	"admin.storage_provider_activated":         "admin",
+	"admin.storage_provider_removed":           "admin",
+	"admin.storage_provider_tested":            "admin",
+	"admin.platform_owner_transferred":         "admin",
+	"admin.storage_migration_started":          "admin",
+	"admin.storage_migration_new_files_only":   "admin",
+	"admin.storage_migration_paused":           "admin",
+	"admin.storage_migration_resumed":          "admin",
+	"admin.storage_migration_cancelled":        "admin",
+	"admin.storage_migration_retried":          "admin",
+	"admin.storage_migration_sources_released": "admin",
+	"admin.storage_migration_finished":         "admin",
 }
 
 // GetSeverity returns the severity for the given action, defaulting to "info".
@@ -300,6 +337,35 @@ func (rec *Recorder) RecordWithName(ctx context.Context, orgID uuid.UUID, actorI
 	if err := rec.svc.Record(ctx, entry); err != nil {
 		slog.Error("audit record failed", "error", err, "action", action)
 	}
+}
+
+// RecordEvent records a system event (see RecordWithName) under the ID id,
+// once: recording the same id again stores nothing. It returns the storage
+// error, so a caller that must record the event (the outbox) can retry. An
+// event whose org or actor has been deleted since is skipped with a warning:
+// retrying cannot store it.
+func (rec *Recorder) RecordEvent(ctx context.Context, id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) error {
+	entry := &domain.AuditEntry{
+		ID:           id,
+		OrgID:        orgID,
+		ActorID:      actorID,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		ResourceName: resourceName,
+		Metadata:     redactMetadata(action, metadata),
+		Severity:     GetSeverity(action),
+		Category:     GetCategory(action),
+	}
+	_, err := rec.svc.RecordOnce(ctx, entry)
+	if errors.Is(err, postgres.ErrAuditSubjectGone) {
+		slog.Warn("audit event skipped: its organization or actor was deleted", "action", action, "event_id", id)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("record audit event %s: %w", action, err)
+	}
+	return nil
 }
 
 func (rec *Recorder) RecordFromRequest(r *http.Request, orgID uuid.UUID, action, resourceType string, resourceID uuid.UUID, metadata any) {

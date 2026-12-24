@@ -15,6 +15,7 @@ type Config struct {
 	Database          DatabaseConfig          `mapstructure:"database"`
 	Redis             RedisConfig             `mapstructure:"redis"`
 	MinIO             MinIOConfig             `mapstructure:"minio"`
+	Storage           StorageConfig           `mapstructure:"storage"`
 	JWT               JWTConfig               `mapstructure:"jwt"`
 	SMTP              SMTPConfig              `mapstructure:"smtp"`
 	Mailer            MailerConfig            `mapstructure:"mailer"`
@@ -146,6 +147,25 @@ type MinIOConfig struct {
 	SecretKey string `mapstructure:"secret_key" json:"secret_key"`
 	Bucket    string `mapstructure:"bucket" json:"bucket"`
 	UseSSL    bool   `mapstructure:"use_ssl" json:"use_ssl"`
+}
+
+// StorageConfig holds the process-level object-storage settings. The
+// providers themselves are configured in the database (admin API and setup
+// wizard); minio: is the bootstrap provider of existing installs.
+type StorageConfig struct {
+	// SignedLinks lets GET /emails/{id}/attachments/{id} answer with a
+	// provider-signed, time-limited download link when the attachment's
+	// provider can issue one. Off, it always answers with the API's
+	// streaming endpoint (/content), for buckets browsers cannot reach.
+	SignedLinks bool `mapstructure:"signed_links"`
+	// MoveConcurrency is the default number of files a move between
+	// providers copies at once (1-32); each move may choose its own.
+	MoveConcurrency int `mapstructure:"move_concurrency"`
+	// MoveSourceSafetyWindow is the least time a moved file's source copy
+	// is kept before it is deleted, so downloads that started on it (a
+	// stream, or a signed link issued just before the move) still finish.
+	// It is raised to the signed-link lifetime plus a minute when shorter.
+	MoveSourceSafetyWindow time.Duration `mapstructure:"move_source_safety_window"`
 }
 
 type JWTConfig struct {
@@ -295,6 +315,9 @@ type RateLimitConfig struct {
 	// invite preview, setup/SSO/demo status, API docs), per IP per minute,
 	// in a bucket of their own.
 	Public int `mapstructure:"public"`
+	// StorageTest limits storage connection tests (each writes, reads and
+	// deletes an object on a remote store), per IP per minute.
+	StorageTest int `mapstructure:"storage_test"`
 	// APIKey is the budget of each API key, per key per minute. Every key
 	// has its own bucket, separate from its creator's sessions (which use
 	// Authenticated) and from the creator's other keys.
@@ -442,6 +465,14 @@ type SecurityConfig struct {
 	// service), multicast and broadcast can never be listed. Each entry is a
 	// CIDR or a single address.
 	WebhookAllowedCIDRs []string `mapstructure:"webhook_allowed_cidrs"`
+	// StorageAllowedCIDRs lets storage providers added through the admin
+	// API or the setup wizard reach these ranges of internal address space
+	// (a self-hosted MinIO on the deployment's network). Empty by default:
+	// every internal address is refused. Loopback and link-local (the cloud
+	// metadata service) can never be listed. The bootstrap provider from
+	// config.yaml's minio: section is the operator's own setting and is not
+	// restricted.
+	StorageAllowedCIDRs []string `mapstructure:"storage_allowed_cidrs"`
 }
 
 // WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
@@ -517,6 +548,22 @@ type WorkersConfig struct {
 	// StorageOrphanMinAge: objects younger than this are never treated as
 	// orphans (an upload precedes its row insert by a moment).
 	StorageOrphanMinAge time.Duration `mapstructure:"storage_orphan_min_age"`
+
+	// The event outbox (smtpd): the webhook, audit and realtime events of a
+	// stored email are performed right after the commit; the outbox worker
+	// repeats whatever a crash or an outage left undone.
+	//
+	// OutboxInterval is how often smtpd's outbox worker looks for events
+	// still to perform.
+	OutboxInterval time.Duration `mapstructure:"outbox_interval"`
+	// OutboxBatchSize is how many events one look takes.
+	OutboxBatchSize int `mapstructure:"outbox_batch_size"`
+	// OutboxMaxAge: an event whose effects still fail after this long is
+	// dead-lettered (listed for system admins, who can retry or discard it).
+	OutboxMaxAge time.Duration `mapstructure:"outbox_max_age"`
+	// OutboxRetention: completed events are deleted after this long by the
+	// retention job (0 = keep forever).
+	OutboxRetention time.Duration `mapstructure:"outbox_retention"`
 }
 
 func Load() (*Config, error) {
@@ -669,6 +716,7 @@ func Load() (*Config, error) {
 	v.SetDefault("rate_limit.token", 10)
 	v.SetDefault("rate_limit.verification_resend", 5)
 	v.SetDefault("rate_limit.public", 120)
+	v.SetDefault("rate_limit.storage_test", 10)
 	v.SetDefault("rate_limit.api_key", 300)
 	// CIDRs whose X-Forwarded-For is trusted for client-IP resolution.
 	v.SetDefault("rate_limit.trusted_proxies", []string{})
@@ -733,6 +781,10 @@ func Load() (*Config, error) {
 	v.SetDefault("security.ws_revalidate_interval", "30s")
 	v.SetDefault("security.reauth_max_failures", 5)
 	v.SetDefault("security.webhook_allowed_cidrs", []string{})
+	v.SetDefault("security.storage_allowed_cidrs", []string{})
+	v.SetDefault("storage.signed_links", true)
+	v.SetDefault("storage.move_concurrency", 4)
+	v.SetDefault("storage.move_source_safety_window", "20m")
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")
@@ -754,6 +806,10 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.storage_deletion_interval", "1m")
 	v.SetDefault("workers.storage_orphan_sweep_interval", "1h")
 	v.SetDefault("workers.storage_orphan_min_age", "24h")
+	v.SetDefault("workers.outbox_interval", "5s")
+	v.SetDefault("workers.outbox_batch_size", 100)
+	v.SetDefault("workers.outbox_max_age", "24h")
+	v.SetDefault("workers.outbox_retention", "168h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

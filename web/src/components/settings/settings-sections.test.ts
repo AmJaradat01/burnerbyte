@@ -6,8 +6,8 @@ const keys = (s: { key: string }[]) => s.map((x) => x.key);
 describe("visibleSections", () => {
   it("shows org sections to an org admin and platform sections only to a system admin", () => {
     expect(keys(visibleSections({ hasOrg: true, isSysAdmin: false }))).toEqual(["general", "users"]);
-    expect(keys(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual(["general", "users", "roles", "sso", "system"]);
-    expect(keys(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual(["roles", "sso", "system"]);
+    expect(keys(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual(["general", "users", "roles", "sso", "storage", "files", "events", "system"]);
+    expect(keys(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual(["roles", "sso", "storage", "files", "events", "system"]);
     expect(visibleSections({ hasOrg: false, isSysAdmin: false })).toEqual([]);
   });
 });
@@ -52,9 +52,9 @@ describe("sectionHref", () => {
 
 describe("navGroupSizes", () => {
   it("counts the sections per group, organization first, and drops empty groups", () => {
-    expect(navGroupSizes(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual([2, 3]);
+    expect(navGroupSizes(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual([2, 6]);
     expect(navGroupSizes(visibleSections({ hasOrg: true, isSysAdmin: false }))).toEqual([2]);
-    expect(navGroupSizes(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual([3]);
+    expect(navGroupSizes(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual([6]);
     expect(navGroupSizes(visibleSections({ hasOrg: false, isSysAdmin: false }))).toEqual([]);
   });
 });

@@ -194,14 +194,14 @@ func TestAPIKeyTeamBinding_CreateAndList(t *testing.T) {
 
 func TestAPIKeyTeamBinding_Attachments(t *testing.T) {
 	owner := uuid.New()
-	svc := newAttachmentSvcWithOwner(owner)
+	svc := newAttachmentSvcWithOwner(t, owner)
 	// newAttachmentSvcWithOwner answers the inbox-team lookup with no rows, so
 	// a key cannot prove the inbox is on its team: fail closed.
-	err := svc.AuthorizeKeyAccess(keyCtx(owner, uuid.New()), "burnerbyte/attachments/x/y/file.pdf", owner)
+	_, err := openLegacy(svc, keyCtx(owner, uuid.New()), "burnerbyte/attachments/x/y/file.pdf", owner)
 	if err == nil || !strings.Contains(err.Error(), "forbidden") {
 		t.Fatalf("attachment access through a key outside the inbox's team: %v", err)
 	}
-	if err := svc.AuthorizeKeyAccess(sessionCtx(owner), "burnerbyte/attachments/x/y/file.pdf", owner); err != nil {
+	if _, err := openLegacy(svc, sessionCtx(owner), "burnerbyte/attachments/x/y/file.pdf", owner); err != nil {
 		t.Fatalf("session access changed: %v", err)
 	}
 }

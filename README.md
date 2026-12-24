@@ -41,7 +41,8 @@ and expire under organization and team permissions.
 Two binaries that scale independently and share the same database:
 
 - **`cmd/api`** — HTTP API, WebSocket hub, and seven background workers
-- **`cmd/smtpd`** — SMTP ingest server that accepts inbound mail
+- **`cmd/smtpd`** — SMTP ingest server that accepts inbound mail and performs
+  each stored email's webhooks, audit entry and live update at least once
 
 ## Quick start
 
@@ -52,10 +53,12 @@ docker compose up -d
 ```
 
 Open <http://localhost:3000> and the setup wizard walks you through creating the
-platform owner account, the organization, outbound SMTP, and your first domain.
+platform owner account, the organization, outbound SMTP, where attachments are
+stored (the bundled MinIO is chosen already), and your first domain.
 
 The wizard's **Test Connection** buttons will not connect to hosts on a private
-network, such as the bundled MinIO at `minio:9000` or an SMTP relay on your LAN.
+network that you type in, such as an SMTP relay on your LAN (the bundled
+storage, configured by the install, can be tested).
 Until setup is complete those endpoints answer anyone, so they refuse private
 addresses rather than let the wizard probe your internal network. The wizard
 shows such a host as "Not tested here"; the settings are still saved, and you
@@ -184,8 +187,8 @@ skips the installer entirely.
 
 **Accounts and access**
 
-- One-time setup wizard: owner account, organization, outbound SMTP, first
-  domain, and optionally a team, branding, and invites
+- One-time setup wizard: owner account, organization, outbound SMTP, storage
+  provider, first domain, and optionally a team, branding, and invites
 - Email/password auth with refresh tokens, optional httpOnly refresh cookies,
   email verification, and password reset
 - SSO via OIDC — providers configured at runtime by a system admin, with
@@ -207,9 +210,25 @@ skips the installer entirely.
   an inbox, enforced in the service layer
 - Real-time email delivery over WebSocket, fanned out across API instances via
   Redis pub/sub
-- Attachments in MinIO or any S3-compatible store, with automatic fallback to
-  local filesystem storage, presigned download URLs, and size/enable policies
-  that cascade from platform to org to team
+- Attachments on the bundled MinIO, a local directory, AWS S3, Cloudflare R2,
+  Azure Blob Storage or Google Cloud Storage, several at once: one provider
+  takes new files and every file is read and deleted where it was written.
+  Signed download links where the provider supports them, and size/enable
+  policies that cascade from platform to org to team
+- A single platform owner who alone changes storage, with the password asked
+  again, the provider's name typed back for destructive changes, every change
+  audited and emailed, credentials encrypted and never returned, provider
+  endpoints checked against SSRF, and a real connection test before anything
+  is saved. **Settings → Storage** lists the providers with their usage and
+  last test, adds and edits every kind with each sign-in method, shows each
+  step of a connection test, and hands the owner role on; other system admins
+  see it read-only
+- **Settings → Stored files** lists every attachment with its organization, type,
+  size, age and provider, filtered and paged on the server, from which the
+  platform owner moves files between providers: each file is copied, read
+  back and checked by SHA-256 before it switches over, downloads keep working
+  throughout, and moves resume after a restart and can be paused, cancelled
+  or retried, with the old copies deleted at once, after N days, or kept
 - Domain management with DNS verification, re-verification on a schedule, and a
   recorded verification history
 - Search inside an inbox across sender, display name, subject and body (any
@@ -256,11 +275,11 @@ skips the installer entirely.
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 176 operations across 136 paths, in these groups:
+which are served at the root. 204 operations across 160 paths, in these groups:
 
 | Group | Base path |
 |---|---|
-| Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage` |
+| Setup | `/setup/status`, `/setup/complete`, `/setup/test-smtp`, `/setup/test-storage`, `/setup/storage/kinds` |
 | Auth | `/auth/register`, `/auth/login`, `/auth/login/resolve`, `/auth/login/pending-sessions`, `/auth/refresh`, `/auth/logout`, `/auth/me`, `/auth/me/password`, `/auth/datetime-settings`, `/auth/forgot-password`, `/auth/reset-password`, `/auth/verify-email/{token}`, `/auth/resend-verification` |
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
 | SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
@@ -272,7 +291,7 @@ which are served at the root. 176 operations across 136 paths, in these groups:
 | Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes` (`?search=`, `status=`, `domain_id=`, `team_id=`, `has_unread=`, `sort=`), `/inboxes/{id}`, `/inboxes/{id}/extend`, `/inboxes/bulk` |
 | Emails | `/inboxes/{id}/emails` (`?q=`, `read=`, `has_attachments=`, `received_from=`, `received_before=`, `sort=`), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}`, `/emails/bulk` |
-| Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
+| Files | `/files?key=` — download links issued for local-disk attachments before 1.30, served through the attachment's own provider |
 | Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
 | Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, `.../range`, `.../range/export`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights,/range,/range/export}` |
@@ -281,6 +300,9 @@ which are served at the root. 176 operations across 136 paths, in these groups:
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
 | Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/candidates`, `/admin/storage/owner/transfer` |
+| Stored files | `/admin/storage/files`, `/admin/storage/files/{totals,orgs,inboxes}`, `/admin/storage/migrations`, `.../migrations/{id}`, `.../migrations/{id}/items`, `.../migrations/{id}/{pause,resume,cancel,retry,release-sources}` |
+| Event delivery | `/admin/outbox`, `/admin/outbox/dead`, `/admin/outbox/{id}`, `/admin/outbox/{id}/retry` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -290,13 +312,14 @@ per-endpoint reference.
 
 ### Webhook delivery and signature verification
 
-Each event is `POST`ed as JSON (`{"event", "timestamp", "data"}`) with these
-headers:
+Each event is `POST`ed as JSON (`{"id", "event", "timestamp", "data"}`) with
+these headers:
 
 | Header | Meaning |
 |---|---|
 | `X-BurnerByte-Event` | Event name, e.g. `email.received` |
-| `X-BurnerByte-Delivery-ID` | Same value on every retry of one delivery; use it to de-duplicate |
+| `X-BurnerByte-Event-ID` | The event's id, also the body's `id`. The same on every retry and every redelivery of the event; de-duplicate on it |
+| `X-BurnerByte-Delivery-ID` | `<event id>:<webhook id>`: the same on every attempt and redelivery of the event to this webhook |
 | `X-BurnerByte-Timestamp` | Unix seconds at which this attempt was signed |
 | `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret. During a secret rotation's overlap window: a comma-separated list, `v1=<new>,v1=<old>` |
 | `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only, with the current secret. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
@@ -316,6 +339,13 @@ def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> b
     sigs = [e.strip()[3:] for e in header.split(",") if e.strip().startswith("v1=")]
     return any(hmac.compare_digest(want, s) for s in sigs)
 ```
+
+**Delivery is at least once.** An event can reach your endpoint more than
+once: failed attempts are retried, and smtpd sends an `email.received` event
+again when a crash or a restart cut its delivery short (see below). Every copy
+carries the same event id and a byte-identical body (`timestamp` is when the
+event happened, the email's receive time for `email.received`), so keep the
+ids you have handled for a day or so and ignore repeats.
 
 **Rotating the secret.** `POST /api/v1/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret`
 (same permission as managing the webhook, `team.webhooks.manage`) returns the
@@ -352,6 +382,42 @@ receiver on your own private network can be allowed with
 (including the cloud metadata service), multicast and broadcast can never be
 listed.
 
+### Events of received mail
+
+When smtpd stores an email it also has to fire its webhooks, record
+`email.received` in the audit log and push the live update to open inboxes.
+These used to run after the email was committed, so a crash or a Redis outage
+in between lost them. They now go through a transactional outbox:
+
+1. The email, its notification, a record of its analytics counts and an
+   `event_outbox` row naming the pending effects (`webhook`, `audit`,
+   `realtime`) are written in one statement and commit together.
+2. Right after the commit smtpd performs the effects and marks the row done:
+   on the normal path nothing waits for the worker.
+3. A worker in every smtpd replica (`workers.outbox_interval`, default 5s)
+   claims rows the first attempt did not finish, with `FOR UPDATE SKIP LOCKED`
+   and a lease that outlasts a webhook's retries, so replicas never run the
+   same row at once. A failed effect is retried with exponential backoff
+   (5s doubling up to 10 minutes); only the effects still pending are
+   repeated.
+4. A row whose effects still fail after `workers.outbox_max_age` (default
+   24h) is dead-lettered. System administrators see the pending, overdue and
+   dead counts in `GET /admin/health` (`event_outbox`) and under **Settings →
+   Event delivery**, where dead-lettered events can be retried once
+   the cause is fixed or discarded (`GET /admin/outbox/dead`,
+   `POST /admin/outbox/{id}/retry`, `DELETE /admin/outbox/{id}`, both audited).
+5. Completed rows are deleted after `workers.outbox_retention` (default 7
+   days) by the API's retention worker.
+
+What each effect guarantees:
+
+| Effect | Guarantee |
+|---|---|
+| Webhook | At least once, with a stable event id (see above) |
+| Audit entry | Exactly once: it is stored under the event id |
+| Live update | At least once; the web app ignores a repeated event |
+| Notification, analytics counters | Exactly once: written in the email's transaction (the counts are folded into the counters moments later) |
+
 ## Frontend routes
 
 | Route | Description |
@@ -385,22 +451,26 @@ listed.
 | ![Audit log](web/public/screenshots/audit.png) **Audit log** — filterable trail with CSV export | ![Settings](web/public/screenshots/settings.png) **Settings** — org, members, roles, SSO and system config |
 | ![Webhooks](web/public/screenshots/webhooks.png) **Webhooks** — signed deliveries, health and failure streaks | ![Roles](web/public/screenshots/roles.png) **Roles** — built-in and custom roles with their permissions |
 | ![API keys](web/public/screenshots/api-keys.png) **API keys** — scoped, expiring keys per team | ![Sessions](web/public/screenshots/sessions.png) **Sessions** — every signed-in device, revocable one by one |
+| ![Storage](web/public/screenshots/storage.png) **Storage** — providers, usage and the platform owner | ![Setup storage](web/public/screenshots/setup-storage.png) **Setup** — choosing where attachments are stored |
 
 ## Tech stack
 
-- **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
+- **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go (MinIO, S3,
+  R2), Azure SDK for Go (azblob, azidentity), Prometheus; Google Cloud Storage
+  through its JSON API with golang.org/x/oauth2
 - **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
   Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
-  MinIO or any S3-compatible store
+  MinIO, local disk, AWS S3, Cloudflare R2, Azure Blob Storage or Google Cloud
+  Storage
 - **Tests** — Go `testing` with `rapid` property tests; Vitest and Testing
   Library on the frontend
 
 ## Database
 
-63 migrations produce 39 tables, 92 indexes and 9 triggers. Migrations are
+72 migrations produce 45 tables, 118 indexes and 13 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -415,7 +485,9 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
 `daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
-`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`
+`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`,
+`storage_providers`, `platform_owner`, `storage_migration_jobs`, `storage_migration_items`,
+`event_outbox`, `email_count_deltas`
 
 </details>
 
@@ -437,9 +509,11 @@ for Docker and Kubernetes secrets; a non-empty `<NAME>` wins over it. See
 SSO and platform settings can also be changed at runtime from the admin UI and
 take effect without a restart.
 
-The bundled MinIO is a convenience too: to keep attachments in AWS S3 or any
-other S3-compatible store, enter it under **Settings → System → Object
-Storage** (or in the setup wizard). The bundled MinIO keeps running, unused.
+The bundled MinIO is a convenience too: to keep attachments in AWS S3,
+Cloudflare R2, Azure Blob Storage, Google Cloud Storage or another MinIO, add
+it under **Settings → Storage** as the platform owner and activate it (or
+choose it in the setup wizard). Files already stored stay where they are; the
+bundled MinIO keeps serving them.
 
 The bundled Postgres and Redis containers are a convenience, not a requirement.
 To run against managed instances, set `EXTERNAL_DATABASE_URL` and

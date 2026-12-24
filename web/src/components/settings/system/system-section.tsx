@@ -21,7 +21,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-/** System: platform overview, settings, health, mail and storage. */
+/** System: platform overview, settings, health, mail and storage summary. */
 export function SystemSection() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["admin-stats"],

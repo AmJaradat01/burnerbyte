@@ -14,6 +14,9 @@ import { RolesTab } from "@/components/settings/roles-tab";
 import { GeneralSection } from "@/components/settings/general-section";
 import { SSOProvidersSection } from "@/components/settings/sso/sso-providers-section";
 import { SystemSection } from "@/components/settings/system/system-section";
+import { StorageSection } from "@/components/settings/storage/storage-section";
+import { StoredFilesSection } from "@/components/settings/files/stored-files-section";
+import { EventDeliverySection } from "@/components/settings/system/event-delivery-section";
 import { SettingsNav } from "@/components/settings/settings-nav";
 import { UnsavedChangesProvider } from "@/components/settings/unsaved-changes";
 import { navGroupSizes, visibleSections, type SettingsSectionKey } from "@/components/settings/settings-sections";
@@ -28,7 +31,7 @@ export default function SettingsPage() {
 
   const isSysAdmin = user?.is_system_admin ?? false;
   // Org-scoped settings (General, Users) need an organization; platform settings
-  // (Roles, SSO, System) do not, so a system admin can manage the platform with
+  // (Roles, SSO, Storage, Stored files, Event delivery, System) do not, so a system admin can manage the platform with
   // no org of their own.
   if (!currentOrg && !isSysAdmin) return <NoOrgState />;
 
@@ -82,6 +85,12 @@ function SectionContent({ section, org, onOrgSaved }: { section: SettingsSection
       return <RolesTab />;
     case "sso":
       return <SSOProvidersSection />;
+    case "storage":
+      return <StorageSection />;
+    case "files":
+      return <StoredFilesSection />;
+    case "events":
+      return <EventDeliverySection />;
     case "system":
       return <SystemSection />;
   }

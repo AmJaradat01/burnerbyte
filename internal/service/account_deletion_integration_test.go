@@ -18,6 +18,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/smtp"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/ownertest"
 	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
@@ -80,28 +81,11 @@ func blockedBy(t *testing.T, err error) AccountDeletionBlockers {
 
 // isolateSystemAdmins clears every existing system-admin flag for the length
 // of the test, so the "last system admin" count is the test's own; the flags
-// are restored afterwards.
+// are restored afterwards. The platform owner is demoted too, past the rule
+// that keeps it an admin, so the count is right whoever owns the platform.
 func isolateSystemAdmins(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := pool.Query(ctx, `UPDATE users SET is_system_admin = FALSE WHERE is_system_admin = TRUE RETURNING id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	t.Cleanup(func() {
-		if len(ids) > 0 {
-			_, _ = pool.Exec(context.Background(), `UPDATE users SET is_system_admin = TRUE WHERE id = ANY($1)`, ids)
-		}
-	})
+	ownertest.DemoteAll(t, pool)
 }
 
 func TestAccountDeletion_LastOwnerIntegration(t *testing.T) {
@@ -320,5 +304,47 @@ func TestAccountDeletion_UnknownUserIntegration(t *testing.T) {
 	f := newDeletionFixture(t, pool)
 	if err := f.svc.DeleteUser(context.Background(), uuid.New()); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+// The platform owner can be neither deleted nor demoted until the owner role
+// is handed to another system admin; then both work.
+func TestAccountDeletion_PlatformOwnerIntegration(t *testing.T) {
+	pool := svcTestPool(t)
+	// The owner and the system-admin count are global.
+	sweeplock.Exclusive(t, pool)
+	isolateSystemAdmins(t, pool)
+	f := newDeletionFixture(t, pool)
+	ctx := context.Background()
+
+	owner, other := newUser(t, pool), newUser(t, pool)
+	mustExec(t, pool, `UPDATE users SET is_system_admin = TRUE WHERE id = ANY($1)`, []uuid.UUID{owner, other})
+	// After the users: restoring the owner runs before they are deleted.
+	ownertest.Preserve(t, pool)
+	ownertest.Set(t, pool, owner)
+
+	err := f.svc.DeleteUser(ctx, owner)
+	if b := blockedBy(t, err); !b.PlatformOwner || b.LastSystemAdmin {
+		t.Fatalf("blockers = %+v, want only the owner role", b)
+	}
+	if !strings.Contains(err.Error(), "transfer the platform owner role") {
+		t.Fatalf("message %q", err)
+	}
+	no := false
+	if _, err := f.svc.AdminUpdateUser(ctx, owner, AdminUserUpdate{IsSystemAdmin: &no}); !errors.Is(err, ErrPlatformOwner) {
+		t.Fatalf("demoting the owner: %v", err)
+	}
+	if !userExists(t, pool, owner) {
+		t.Fatal("the owner was deleted")
+	}
+
+	if err := postgres.NewPlatformOwnerRepo(pool).Transfer(ctx, owner, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminUpdateUser(ctx, owner, AdminUserUpdate{IsSystemAdmin: &no}); err != nil {
+		t.Fatalf("demoting the previous owner: %v", err)
+	}
+	if err := f.svc.DeleteUser(ctx, owner); err != nil {
+		t.Fatalf("deleting the previous owner: %v", err)
 	}
 }

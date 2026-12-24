@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API",
-    "version": "1.29.0",
+    "version": "1.30.0",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -219,7 +219,7 @@
       },
       "Webhook": {
         "type": "object",
-        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret.",
+        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret. Deliveries are signed POSTs whose body is a WebhookEventPayload; delivery is at least once, so receivers de-duplicate on the event id (body `id`, header X-BurnerByte-Event-ID).",
         "properties": {
           "id": {
             "type": "string",
@@ -1538,6 +1538,1446 @@
             "type": "integer"
           }
         }
+      },
+      "StorageProviderConfig": {
+        "type": "object",
+        "description": "Non-secret settings of a storage provider. Which fields a kind needs is listed by GET /admin/storage/kinds.",
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "description": "Bucket (S3, R2, MinIO, GCS) or container (Azure)."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Endpoint override: host[:port] or URL for the S3-compatible kinds (required for minio), the blob service URL for Azure, the JSON API base URL for GCS. Checked against the SSRF guard when saved and when connecting."
+          },
+          "region": {
+            "type": "string",
+            "description": "S3 region (required for s3). R2 always signs for auto."
+          },
+          "use_ssl": {
+            "type": "boolean",
+            "description": "Use https for an S3-compatible endpoint given as host:port."
+          },
+          "addressing": {
+            "type": "string",
+            "description": "S3-compatible addressing.",
+            "enum": [
+              "auto",
+              "path",
+              "virtual"
+            ]
+          },
+          "auth_mode": {
+            "type": "string",
+            "description": "Sign-in method; allowed values per kind are in GET /admin/storage/kinds.",
+            "enum": [
+              "access_key",
+              "default_chain",
+              "shared_key",
+              "sas",
+              "connection_string",
+              "default_credential",
+              "service_account",
+              "adc",
+              "none"
+            ]
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "Access key ID (minio, s3, r2)."
+          },
+          "account_id": {
+            "type": "string",
+            "description": "Cloudflare account ID (r2)."
+          },
+          "jurisdiction": {
+            "type": "string",
+            "description": "R2 jurisdiction.",
+            "enum": [
+              "",
+              "eu",
+              "fedramp"
+            ]
+          },
+          "account_name": {
+            "type": "string",
+            "description": "Storage account (azure)."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "Google Cloud project; only needed to create the bucket (gcs)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory objects are stored in (local)."
+          },
+          "create_bucket": {
+            "type": "boolean",
+            "description": "Create a missing bucket when connecting. Needs the create permission."
+          }
+        }
+      },
+      "StorageProviderSecret": {
+        "type": "object",
+        "description": "Credentials. Write-only: stored encrypted, never returned (responses list only which fields are set in secret_set).",
+        "properties": {
+          "secret_access_key": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "session_token": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "account_key": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "sas_token": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "connection_string": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "service_account_json": {
+            "type": "string",
+            "writeOnly": true
+          }
+        }
+      },
+      "StorageProviderInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "config"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "minio",
+              "local",
+              "s3",
+              "r2",
+              "azure",
+              "gcs"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, unique ignoring case. Defaults to the kind's label."
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          }
+        }
+      },
+      "StorageProviderCreateInput": {
+        "type": "object",
+        "required": [
+          "kind",
+          "config",
+          "password"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "minio",
+              "local",
+              "s3",
+              "r2",
+              "azure",
+              "gcs"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, unique ignoring case. Defaults to the kind's label."
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          },
+          "password": {
+            "type": "string",
+            "description": "The owner's current password (re-verification).",
+            "writeOnly": true
+          }
+        }
+      },
+      "StorageProviderUpdateInput": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Changing the kind is refused while objects live on the provider."
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "description": "Every field is optional except password. A secret field left out keeps the stored one. New settings must pass a connection test; the bucket, account, endpoint or kind cannot change while objects live on the provider."
+      },
+      "StorageConfirmInput": {
+        "type": "object",
+        "required": [
+          "password",
+          "confirm"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "description": "The owner's current password.",
+            "writeOnly": true
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The provider's name, typed exactly."
+          }
+        }
+      },
+      "PlatformOwnerTransferInput": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "password",
+          "confirm"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "The new owner, a system admin.",
+            "format": "uuid"
+          },
+          "password": {
+            "type": "string",
+            "description": "The current owner's password.",
+            "writeOnly": true
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The new owner's email address, typed back (case-insensitive)."
+          }
+        }
+      },
+      "StorageProbeStep": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "connect",
+              "bucket",
+              "put",
+              "get",
+              "list",
+              "delete"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "StorageProbeResult": {
+        "type": "object",
+        "description": "A real connection test: checks the bucket, writes a small object, reads it back, finds it in a listing and deletes it.",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageProbeStep"
+            }
+          }
+        }
+      },
+      "StorageUsage": {
+        "type": "object",
+        "properties": {
+          "objects": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "pending_deletion": {
+            "type": "integer"
+          }
+        }
+      },
+      "StorageProvider": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret_set": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the secret fields that are stored. Their values are never returned."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "New files are written here. Exactly one provider is active."
+          },
+          "managed_by_config": {
+            "type": "boolean",
+            "description": "Settings come from the minio: configuration and BB_MINIO_* until the owner saves them here."
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "updated_by": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_test": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "usage": {
+            "$ref": "#/components/schemas/StorageUsage"
+          }
+        }
+      },
+      "StorageKind": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "optional": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "auth_modes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "secrets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "description": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "signed_links": {
+            "type": "boolean",
+            "description": "Whether downloads can use signed links to the provider."
+          }
+        }
+      },
+      "PlatformOwner": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "assigned_via": {
+            "type": "string",
+            "enum": [
+              "setup",
+              "oldest_admin",
+              "transfer"
+            ]
+          },
+          "previous_user_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        }
+      },
+      "StorageError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "not_platform_owner",
+              "password_required",
+              "confirmation_mismatch",
+              "endpoint_blocked",
+              "invalid_settings",
+              "storage_test_failed",
+              "provider_in_use",
+              "provider_active",
+              "encryption_key_required",
+              "name_taken",
+              "not_system_admin",
+              "owner_changed",
+              "session_revoked_reauth",
+              "invalid_migration",
+              "migration_active",
+              "migration_state",
+              "provider_move_in_progress"
+            ]
+          },
+          "objects": {
+            "type": "integer",
+            "description": "provider_in_use: attachment objects on the provider."
+          },
+          "pending_deletion": {
+            "type": "integer",
+            "description": "provider_in_use: objects waiting to be deleted from it."
+          },
+          "test": {
+            "$ref": "#/components/schemas/StorageProbeResult"
+          },
+          "kept_copies": {
+            "type": "integer",
+            "description": "provider_in_use: source copies a finished move kept on the provider."
+          }
+        }
+      },
+      "SetupStorageInput": {
+        "type": "object",
+        "description": "The wizard's storage step. Leave it out, or send kind bundled, to keep the bundled storage (MinIO from the minio: configuration, or a local directory). Any other kind is checked against the SSRF guard and tested for real before setup is committed; it is saved and made active in the setup transaction. The flat fields (provider, endpoint, access_key, secret_key, bucket, region, use_ssl) are the 1.29 form, still accepted: provider minio or s3.",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bundled",
+              "minio",
+              "local",
+              "s3",
+              "r2",
+              "azure",
+              "gcs"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          },
+          "provider": {
+            "type": "string",
+            "deprecated": true
+          },
+          "endpoint": {
+            "type": "string",
+            "deprecated": true
+          },
+          "access_key": {
+            "type": "string",
+            "deprecated": true
+          },
+          "secret_key": {
+            "type": "string",
+            "deprecated": true,
+            "writeOnly": true
+          },
+          "bucket": {
+            "type": "string",
+            "deprecated": true
+          },
+          "region": {
+            "type": "string",
+            "deprecated": true
+          },
+          "use_ssl": {
+            "type": "boolean",
+            "deprecated": true
+          }
+        }
+      },
+      "StorageProviderTestInput": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "minio",
+              "local",
+              "s3",
+              "r2",
+              "azure",
+              "gcs"
+            ],
+            "description": "Required unless provider_id is given (then the saved provider's kind)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, unique ignoring case. Defaults to the kind's label."
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A saved provider whose stored secret fills the secret fields left empty."
+          }
+        }
+      },
+      "PlatformOwnerCandidate": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        }
+      },
+      "StoredFileFilter": {
+        "type": "object",
+        "properties": {
+          "org_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "inbox_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "provider_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "type_groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "image",
+                "pdf",
+                "document",
+                "spreadsheet",
+                "archive",
+                "text",
+                "calendar",
+                "audio",
+                "video",
+                "email",
+                "other"
+              ]
+            }
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Exact content type, without parameters."
+          },
+          "older_than_days": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Files received at least this many days ago."
+          },
+          "newer_than_days": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Files received within this many days."
+          },
+          "created_from": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_to": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "min_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "max_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "search": {
+            "type": "string",
+            "description": "Part of the file name, case-insensitive."
+          }
+        },
+        "description": "Which stored files to include. Every field narrows the set; an empty filter matches every stored file. Relative ages are resolved to dates when a move starts."
+      },
+      "StoredFileMove": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "copying"
+            ]
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "nullable": true,
+        "description": "The active move this file is waiting for or being copied by, if any."
+      },
+      "StoredFile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "attachment"
+            ]
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "inbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "inbox_address": {
+            "type": "string"
+          },
+          "email_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email_subject": {
+            "type": "string"
+          },
+          "email_sender": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "type_group": {
+            "type": "string",
+            "enum": [
+              "image",
+              "pdf",
+              "document",
+              "spreadsheet",
+              "archive",
+              "text",
+              "calendar",
+              "audio",
+              "video",
+              "email",
+              "other"
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "move": {
+            "$ref": "#/components/schemas/StoredFileMove"
+          }
+        }
+      },
+      "StoredFileTotals": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "by_provider": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "StorageMigrationFilterSnapshot": {
+        "type": "object",
+        "properties": {
+          "org_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "inbox_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "provider_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "type_groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "image",
+                "pdf",
+                "document",
+                "spreadsheet",
+                "archive",
+                "text",
+                "calendar",
+                "audio",
+                "video",
+                "email",
+                "other"
+              ]
+            }
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "created_after": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_before": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "min_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "max_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "search": {
+            "type": "string"
+          }
+        },
+        "description": "A move's filter as stored, with relative ages resolved to dates."
+      },
+      "StorageMigrationSelection": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "filter": {
+            "$ref": "#/components/schemas/StorageMigrationFilterSnapshot"
+          }
+        },
+        "description": "The files a move covers: explicit IDs, or a filter resolved when the move starts."
+      },
+      "StorageMigration": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "move",
+              "new_files_only"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "cancelling",
+              "cancelled",
+              "completed",
+              "completed_with_errors",
+              "failed"
+            ]
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "target_provider_name": {
+            "type": "string"
+          },
+          "selection_kind": {
+            "type": "string",
+            "enum": [
+              "ids",
+              "filter",
+              "none"
+            ]
+          },
+          "selection": {
+            "$ref": "#/components/schemas/StorageMigrationSelection"
+          },
+          "include_new_files": {
+            "type": "boolean",
+            "description": "Files stored on another provider while the move runs are moved too (the target is made active when it starts)."
+          },
+          "activated_target": {
+            "type": "boolean"
+          },
+          "snapshot_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the filter was resolved to a list of files."
+          },
+          "catchup_passes": {
+            "type": "integer"
+          },
+          "source_deletion": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "delayed",
+              "keep"
+            ]
+          },
+          "source_deletion_days": {
+            "type": "integer",
+            "nullable": true
+          },
+          "concurrency": {
+            "type": "integer"
+          },
+          "bandwidth_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 means unlimited."
+          },
+          "total_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "moved_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "moved_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cancelled_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "StorageMigrationStats": {
+        "type": "object",
+        "properties": {
+          "in_flight": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "remaining_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_last_minute": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kept_sources": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source copies kept on their old provider (source_deletion keep)."
+          },
+          "scheduled_source_deletions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source copies queued for deletion later."
+          }
+        }
+      },
+      "StorageMigrationProgress": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/StorageMigration"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/StorageMigrationStats"
+          },
+          "rate_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "eta_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Null when it cannot be estimated yet."
+          },
+          "moved_files_stay_moved": {
+            "type": "boolean",
+            "description": "True once cancelled: files already moved stay on the target."
+          }
+        }
+      },
+      "StorageMigrationItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attachment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "copying",
+              "moved",
+              "skipped",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "checksum_sha256": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "StorageMigrationCreateInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "move",
+              "new_files_only"
+            ],
+            "description": "new_files_only makes the target the active provider and moves nothing."
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/StorageMigrationSelectionInput"
+          },
+          "include_new_files": {
+            "type": "boolean"
+          },
+          "activate_target": {
+            "type": "boolean",
+            "description": "Make the target the active provider when the move starts."
+          },
+          "source_deletion": {
+            "$ref": "#/components/schemas/StorageSourceDeletionInput"
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32,
+            "description": "Files copied at once. Defaults to storage.move_concurrency."
+          },
+          "bandwidth_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Total copy bandwidth; 0 or absent is unlimited."
+          },
+          "password": {
+            "type": "string",
+            "description": "The owner's password. SSO-only owners re-verify through SSO first and send it empty."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The target provider's name, typed back."
+          }
+        },
+        "required": [
+          "mode",
+          "target_provider_id",
+          "confirm"
+        ]
+      },
+      "StorageMigrationSelectionInput": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "filter": {
+            "$ref": "#/components/schemas/StoredFileFilter"
+          }
+        },
+        "description": "Required in move mode: ids (at most 10000) or a filter, not both. Omit in new_files_only mode."
+      },
+      "StorageSourceDeletionInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "delayed",
+              "keep"
+            ],
+            "description": "immediate still waits a short safety window so open download links keep working."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "description": "For delayed."
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "StorageMigrationControlInput": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The action's word typed back: pause, resume, cancel, retry, or delete for release-sources."
+          }
+        },
+        "required": [
+          "confirm"
+        ]
+      },
+      "WebhookEventPayload": {
+        "type": "object",
+        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and the legacy X-BurnerByte-Signature.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event's id: the same on every delivery and redelivery of the event. For email.received it is derived from the stored email."
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "email.received",
+              "inbox.created",
+              "inbox.expired"
+            ]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the event happened (for email.received, when the email was received); the same on every redelivery."
+          },
+          "data": {
+            "type": "object",
+            "description": "Event data. email.received: email_id, inbox_id, from, subject."
+          }
+        }
+      },
+      "OutboxCounts": {
+        "type": "object",
+        "description": "The event outbox's backlog. Pending events still have effects (webhook, audit entry, live update) to perform; overdue are pending events that have been due for over a minute (the smtpd outbox worker is behind or not running); dead events failed past workers.outbox_max_age and wait for an administrator.",
+        "properties": {
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overdue": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dead": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OutboxEvent": {
+        "type": "object",
+        "description": "An event-outbox row, without its payload.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event id (webhook deliveries carry it as X-BurnerByte-Event-ID)."
+          },
+          "event": {
+            "type": "string",
+            "example": "email.received"
+          },
+          "aggregate_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "What the event is about: the email, for email.received."
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "webhook",
+                "audit",
+                "realtime"
+              ]
+            },
+            "description": "Effects not performed yet."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "done",
+              "dead"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "OutboxDeadEvent": {
+        "type": "object",
+        "description": "A dead-lettered event with its organization's name.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event id (webhook deliveries carry it as X-BurnerByte-Event-ID)."
+          },
+          "event": {
+            "type": "string",
+            "example": "email.received"
+          },
+          "aggregate_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "What the event is about: the email, for email.received."
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "webhook",
+                "audit",
+                "realtime"
+              ]
+            },
+            "description": "Effects not performed yet."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "done",
+              "dead"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "org_name": {
+            "type": "string",
+            "description": "The event's organization, when it still exists."
+          }
+        }
       }
     },
     "parameters": {
@@ -1655,7 +3095,7 @@
           "Audit"
         ],
         "summary": "List platform-level audit events (system admin)",
-        "description": "Audit events that have no owning organization \u2014 registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
+        "description": "Audit events that have no owning organization — registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -1708,11 +3148,11 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Get object-storage config (system admin)",
-        "description": "Returns the current S3/MinIO settings with the secret key masked (has_secret_key indicates whether a secret is stored). The bucket is read-only at runtime.",
+        "summary": "Summary of the active storage provider (system admin)",
+        "description": "Read-only summary of the active provider: provider_id, kind, name, endpoint, access_key, bucket, region, path, use_ssl, has_secret_key, managed_by_config. Manage providers under /admin/storage/providers.",
         "responses": {
           "200": {
-            "description": "{ endpoint, access_key, bucket, use_ssl, has_secret_key }"
+            "description": "{ provider_id, kind, name, endpoint, access_key, bucket, region, path, use_ssl, has_secret_key, managed_by_config }"
           }
         }
       },
@@ -1720,14 +3160,12 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Update object-storage config (system admin)",
-        "description": "Verifies the connection, persists the settings (secret key encrypted at rest), and broadcasts a reload so the API and SMTP ingest server rebuild their storage clients live; no restart needed. The bucket is preserved; an empty secret key keeps the stored one.",
+        "deprecated": true,
+        "summary": "Retired: storage settings moved",
+        "description": "Storage is managed by the platform owner under /admin/storage/providers. Always answers 410 with code moved.",
         "responses": {
-          "200": {
-            "description": "Saved"
-          },
-          "400": {
-            "description": "Validation error or connection failure"
+          "410": {
+            "description": "{ error, code: moved, see }"
           }
         }
       }
@@ -1740,9 +3178,39 @@
         "summary": "System health check",
         "responses": {
           "200": {
-            "description": "Health status"
+            "description": "Health status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "services": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          },
+                          "latency": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "uptime": {
+                      "type": "string"
+                    },
+                    "event_outbox": {
+                      "$ref": "#/components/schemas/OutboxCounts"
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Reachability of PostgreSQL, Redis and object storage (503 when one fails), the API's uptime, and event_outbox: the event outbox's backlog (see GET /admin/outbox). Dead or overdue events do not change the status code."
       }
     },
     "/admin/infra/test-smtp": {
@@ -1764,8 +3232,8 @@
         "tags": [
           "Admin"
         ],
-        "summary": "Test the configured object storage (system admin)",
-        "description": "Checks that the live S3/MinIO backend is reachable and the configured bucket exists. Returns success/false with a message and round-trip time.",
+        "summary": "Check the active object storage (system admin)",
+        "description": "Read-only check that the active provider is reachable and its bucket exists. Returns { success, message, provider_id, kind, response_time }. The full write test is POST /admin/storage/providers/{providerId}/test (platform owner).",
         "responses": {
           "200": {
             "description": "Test result: { success, message, response_time }"
@@ -2248,7 +3716,7 @@
             "description": "Invalid field, or the requested auth-method lock cannot be applied"
           },
           "409": {
-            "description": "is_system_admin: false would remove the last system admin"
+            "description": "is_system_admin: false would remove the last system admin, or (code platform_owner) the user is the platform owner: transfer the role first"
           }
         },
         "requestBody": {
@@ -2396,7 +3864,7 @@
             "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
-            "description": "Session limit reached \u2014 returns pending token and active sessions list",
+            "description": "Session limit reached — returns pending token and active sessions list",
             "content": {
               "application/json": {
                 "schema": {
@@ -2518,7 +3986,7 @@
             "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
-            "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
+            "description": "Session limit still exceeded (race condition) — returns new pending token and updated sessions",
             "content": {
               "application/json": {
                 "schema": {
@@ -3171,7 +4639,7 @@
             "description": "SSO provider not configured"
           }
         },
-        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 — linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -6474,7 +7942,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Each delivery is a POST whose body is a WebhookEventPayload. Delivery is at least once: the same event can arrive more than once, always with the same `id` (X-BurnerByte-Event-ID header) and the same body, so de-duplicate on it."
       },
       "get": {
         "tags": [
@@ -6754,9 +8223,12 @@
           },
           "409": {
             "description": "Setup already completed, or the admin email exists"
+          },
+          "422": {
+            "description": "storage_test_failed: the chosen storage provider failed its connection test; setup is not completed"
           }
         },
-        "description": "Creates the admin, organization, SMTP and storage configuration, the first domain and optionally a team, branding and invites, in one transaction. When a team is given, the domain is assigned to it (access_level full, assigned by the admin); the assignment becomes usable once the domain's DNS is verified. The domain name, logo URLs and invites are validated with the rules of the normal endpoints; any invalid invite (format, unknown role, duplicate, the admin's own address) fails the request with 400."
+        "description": "Creates the admin, organization, SMTP and storage configuration, the first domain and optionally a team, branding and invites, in one transaction. When a team is given, the domain is assigned to it (access_level full, assigned by the admin); the assignment becomes usable once the domain's DNS is verified. The domain name, logo URLs and invites are validated with the rules of the normal endpoints; any invalid invite (format, unknown role, duplicate, the admin's own address) fails the request with 400. The storage step (SetupStorageInput, field storage) picks the first provider: it is tested before anything is written (422 storage_test_failed, 400 private_address). The account created here becomes the platform owner."
       }
     },
     "/setup/status": {
@@ -6795,13 +8267,33 @@
         "tags": [
           "Setup"
         ],
-        "summary": "Test storage",
-        "responses": {
-          "200": {
-            "description": "OK"
+        "summary": "Test storage during setup",
+        "security": [],
+        "description": "Runs the real connection test (bucket, put, get, list, delete) for the settings given, or for the bundled storage. Only while setup is open.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupStorageInput"
+              }
+            }
           }
         },
-        "security": []
+        "responses": {
+          "200": {
+            "description": "{ success, message, kind, steps, response_time }"
+          },
+          "400": {
+            "description": "Invalid settings, or code private_address for an endpoint on a private or internal network"
+          },
+          "403": {
+            "description": "Setup already completed"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        }
       }
     },
     "/try/inbox": {
@@ -7066,7 +8558,9 @@
                     "type": "string",
                     "enum": [
                       "/profile/delete",
-                      "/settings"
+                      "/settings",
+                      "/settings/storage",
+                      "/settings?section=files"
                     ],
                     "default": "/profile/delete",
                     "description": "App page to return to after the provider."
@@ -7321,6 +8815,1967 @@
             }
           }
         ]
+      }
+    },
+    "/admin/storage/providers": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "List storage providers",
+        "description": "Every system admin can read. Secrets are never returned.",
+        "responses": {
+          "200": {
+            "description": "Providers, the active one first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageProvider"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Add a storage provider (platform owner)",
+        "description": "Re-verifies the owner's password, checks every endpoint against the SSRF guard, runs a real connection test and saves the provider inactive only if the test passes. Audited (admin.storage_provider_created) and the owner is emailed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageProviderCreateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "$ref": "#/components/schemas/StorageProvider"
+                    },
+                    "test": {
+                      "$ref": "#/components/schemas/StorageProbeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required, invalid_settings, endpoint_blocked or encryption_key_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "storage_test_failed: the connection test failed; nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/providers/test": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Test unsaved provider settings (platform owner)",
+        "description": "Runs the connection test without saving. With provider_id, secret fields left empty take that saved provider's stored values, as an update would, so an edit can be tested before it is saved without typing the credential again. Rate-limited (rate_limit.storage_test per minute).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageProviderTestInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Test result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageProbeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_settings or endpoint_blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many tests"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "provider_id names no provider"
+          }
+        }
+      }
+    },
+    "/admin/storage/providers/{providerId}": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Get a storage provider",
+        "description": "Every system admin can read.",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageProvider"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Update a storage provider (platform owner)",
+        "description": "Renames the provider or changes its settings. Changed settings must pass a connection test. Audited and the owner is emailed.",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageProviderUpdateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated; test is present when settings changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "$ref": "#/components/schemas/StorageProvider"
+                    },
+                    "test": {
+                      "$ref": "#/components/schemas/StorageProbeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required, invalid_settings or endpoint_blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "name_taken, or provider_in_use when the change would move where existing objects are looked for",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "storage_test_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Remove a storage provider (platform owner)",
+        "description": "Requires the password and the provider's name typed back. Refused for the active provider and while objects live on it or wait to be deleted from it. Audited and the owner is emailed.",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageConfirmInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "400": {
+            "description": "password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "provider_active; provider_move_in_progress (a move targets it); or provider_in_use with the counts, including source copies a move kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/providers/{providerId}/test": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Test a saved provider (platform owner)",
+        "description": "Runs the connection test with the saved settings and records the result. Rate-limited.",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Test result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageProbeResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "429": {
+            "description": "Too many tests"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/providers/{providerId}/activate": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Activate a storage provider (platform owner)",
+        "description": "New files are written to this provider from now on; existing files stay where they are and are still read from their own provider. Requires the password and the name typed back, and a passing connection test. Every process switches through the reload broadcast. Audited and the owner is emailed.",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageConfirmInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Activated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "$ref": "#/components/schemas/StorageProvider"
+                    },
+                    "test": {
+                      "$ref": "#/components/schemas/StorageProbeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "422": {
+            "description": "storage_test_failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/usage": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Storage usage per provider",
+        "description": "Object counts, bytes and pending deletions per provider, from the database.",
+        "responses": {
+          "200": {
+            "description": "Usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "allOf": [
+                          {
+                            "$ref": "#/components/schemas/StorageUsage"
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "active": {
+                                "type": "boolean"
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/kinds": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Storage provider kinds",
+        "description": "The kinds, their required and optional settings and sign-in methods.",
+        "responses": {
+          "200": {
+            "description": "Kinds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "kinds": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageKind"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/owner": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Get the platform owner",
+        "description": "Every system admin can read.",
+        "responses": {
+          "200": {
+            "description": "Owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "owner": {
+                      "$ref": "#/components/schemas/PlatformOwner"
+                    },
+                    "you_are_owner": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No owner (setup not completed)"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/owner/candidates": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "List who the owner role can be transferred to (platform owner)",
+        "description": "The system admins other than the owner, by email.",
+        "responses": {
+          "200": {
+            "description": "Candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PlatformOwnerCandidate"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/owner/transfer": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Transfer the platform owner role (platform owner)",
+        "description": "Hands the role to another system admin. Requires the password and the new owner's email typed back. Safe under concurrent transfers: one wins, the other gets owner_changed. Audited (admin.platform_owner_transferred) and both owners are emailed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformOwnerTransferInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transferred",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "owner": {
+                      "$ref": "#/components/schemas/PlatformOwner"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required, confirmation_mismatch, not_system_admin, or the caller themselves",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "owner_changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/storage/kinds": {
+      "get": {
+        "tags": [
+          "Setup"
+        ],
+        "summary": "Storage kinds offered by the setup wizard",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "{ bundled: { kind, endpoint_configured }, kinds: [...] }",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "bundled": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "minio",
+                            "local"
+                          ]
+                        },
+                        "endpoint_configured": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
+                    "kinds": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageKind"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "List stored files",
+        "description": "Every stored file (email attachments), with its organization, inbox, email and provider, and any move it is part of. Keyset paginated: pass next_cursor back as cursor with the same filter and sort. Any system admin.",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Repeat or comma-separate for several.",
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "inbox_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "pdf",
+                  "document",
+                  "spreadsheet",
+                  "archive",
+                  "text",
+                  "calendar",
+                  "audio",
+                  "video",
+                  "email",
+                  "other"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "content_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the file name."
+          },
+          {
+            "name": "older_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newer_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "min_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "created_desc",
+                "created_asc",
+                "size_desc",
+                "size_asc"
+              ],
+              "default": "created_desc"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StoredFile"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "description": "Absent on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed filter or cursor (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/totals": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Count stored files",
+        "description": "How many stored files match the filter and their total size, in all and per provider. Any system admin.",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Repeat or comma-separate for several.",
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "inbox_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "pdf",
+                  "document",
+                  "spreadsheet",
+                  "archive",
+                  "text",
+                  "calendar",
+                  "audio",
+                  "video",
+                  "email",
+                  "other"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "content_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the file name."
+          },
+          {
+            "name": "older_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newer_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "min_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredFileTotals"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed filter (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/orgs": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Organizations and file types for the stored-file filters",
+        "responses": {
+          "200": {
+            "description": "Choices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "orgs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "type_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "image",
+                          "pdf",
+                          "document",
+                          "spreadsheet",
+                          "archive",
+                          "text",
+                          "calendar",
+                          "audio",
+                          "video",
+                          "email",
+                          "other"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/inboxes": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Find inboxes for the stored-file filter",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the address."
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 20 inboxes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "inboxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "address": {
+                            "type": "string"
+                          },
+                          "org_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed org_id"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Move history",
+        "description": "Moves, newest first, and the one that is active now. Any system admin.",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Return moves older than this one."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "History",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migrations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageMigration"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "active": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "default_concurrency": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed before or limit"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Start a move (platform owner)",
+        "description": "Moves the selected files to the target provider in the background, or, in mode new_files_only, makes the target the active provider and moves nothing. The target's saved settings are tested first. Each file is copied, read back and checked (size and SHA-256), then switched over; downloads keep working throughout. Only one move runs at a time. Requires the password (or a fresh SSO re-verification) and the target's name typed back. Audited and the owner is emailed; new_files_only is audited (admin.storage_provider_activated) and emailed exactly as POST /admin/storage/providers/{providerId}/activate, with its own entry in the move history. Rate limited like connection tests.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageMigrationCreateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migration": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "test": {
+                      "$ref": "#/components/schemas/StorageProbeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_migration, password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target provider not found"
+          },
+          "409": {
+            "description": "migration_active: another move is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "storage_test_failed: the target did not pass its connection test",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Move progress",
+        "description": "A move with live progress: counts, bytes, rate over the last minute and estimated time left. Poll it with If-None-Match; an unchanged answer is 304. Any system admin.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageMigrationProgress"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the ETag sent"
+          },
+          "400": {
+            "description": "Malformed ID"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}/items": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Files in a move, by state",
+        "description": "state=failed (the default) is the failure report, with each file's last error and attempts.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "copying",
+                "moved",
+                "skipped",
+                "failed",
+                "cancelled"
+              ],
+              "default": "failed"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Return files after this item id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageMigrationItem"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed parameters, or an unknown state (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}/{action}": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Control a move (platform owner)",
+        "description": "pause, resume or cancel a move; retry its failed files; or release-sources to delete the source copies a finished move kept. Cancelling stops new copies; files already moved stay on the target and keep working. Requires the password (or a fresh SSO re-verification) and the action's word typed back. Audited and the owner is emailed.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pause",
+                "resume",
+                "cancel",
+                "retry",
+                "release-sources"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageMigrationControlInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migration": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "format": "int64",
+                      "description": "retry: files queued again; release-sources: copies queued for deletion."
+                    },
+                    "moved_files_stay_moved": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or an unknown action"
+          },
+          "409": {
+            "description": "migration_state: the action does not apply in the move's current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/outbox": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Event outbox backlog (system admin)",
+        "description": "How many stored-email events are pending, overdue and dead-lettered. The same counts are in GET /admin/health as event_outbox.",
+        "responses": {
+          "200": {
+            "description": "Counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxCounts"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a system administrator"
+          }
+        }
+      }
+    },
+    "/admin/outbox/dead": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "List dead-lettered events (system admin)",
+        "description": "Events whose effects kept failing for longer than workers.outbox_max_age, newest first.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/perPage"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of dead-lettered events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/OutboxDeadEvent"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a system administrator"
+          }
+        }
+      }
+    },
+    "/admin/outbox/{eventId}/retry": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Retry a dead-lettered event (system admin)",
+        "description": "Makes the event pending again and due now, with its attempts reset and a fresh max age; the smtpd outbox worker performs its remaining effects on its next pass. Webhook redeliveries keep the event's id. Audited as admin.outbox_event_retried.",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event, pending again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event id"
+          },
+          "403": {
+            "description": "Not a system administrator"
+          },
+          "404": {
+            "description": "No such event"
+          },
+          "409": {
+            "description": "The event is not dead-lettered"
+          }
+        }
+      }
+    },
+    "/admin/outbox/{eventId}": {
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Discard a dead-lettered event (system admin)",
+        "description": "Deletes the event; its remaining effects are given up. Audited as admin.outbox_event_discarded.",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Discarded"
+          },
+          "400": {
+            "description": "Invalid event id"
+          },
+          "403": {
+            "description": "Not a system administrator"
+          },
+          "404": {
+            "description": "No such event"
+          },
+          "409": {
+            "description": "The event is not dead-lettered"
+          }
+        }
       }
     }
   }

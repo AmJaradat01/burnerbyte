@@ -109,6 +109,106 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
 
+  storage-providers:
+    name: Storage providers (MinIO, R2-style S3, Azurite, fake-gcs-server)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:19-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+        env:
+          POSTGRES_USER: burnerbyte
+          POSTGRES_PASSWORD: burnerbyte
+          POSTGRES_DB: burnerbyte_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U burnerbyte"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://burnerbyte:burnerbyte@localhost:5432/burnerbyte_test?sslmode=disable
+      # The provider contract suite (internal/storage/contract_test.go) runs
+      # against each emulator; every case skips without its variable.
+      TEST_STORAGE_S3_ENDPOINT: 127.0.0.1:9000
+      TEST_STORAGE_S3_ACCESS_KEY: bbcistorage
+      TEST_STORAGE_S3_SECRET_KEY: bbcistorage-secret
+      TEST_STORAGE_AZURITE_ENDPOINT: http://127.0.0.1:10000/devstoreaccount1
+      TEST_STORAGE_GCS_ENDPOINT: http://127.0.0.1:4443
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The MinIO the bundled stack ships, built from source by
+      # deploy/minio/build.sh. It also serves the R2 case, signed for region
+      # auto with an account endpoint override, as R2 is.
+      - name: Build and start MinIO
+        run: |
+          docker build --target minio -t bb-ci-minio deploy/minio
+          docker run -d --name bb-ci-minio -p 127.0.0.1:9000:9000 \
+            -e MINIO_ROOT_USER="$TEST_STORAGE_S3_ACCESS_KEY" \
+            -e MINIO_ROOT_PASSWORD="$TEST_STORAGE_S3_SECRET_KEY" \
+            bb-ci-minio server /data
+      - name: Start Azurite and fake-gcs-server
+        run: |
+          docker run -d --name bb-ci-azurite -p 127.0.0.1:10000:10000 \
+            mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
+            azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose
+          docker run -d --name bb-ci-gcs -p 127.0.0.1:4443:4443 \
+            fsouza/fake-gcs-server@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef \
+            -scheme http -port 4443 -public-host 127.0.0.1:4443
+      - name: Wait for the emulators
+        run: |
+          for url in http://127.0.0.1:9000/minio/health/live \
+                     http://127.0.0.1:4443/storage/v1/b \
+                     "http://127.0.0.1:10000/devstoreaccount1?comp=list"; do
+            for _ in $(seq 60); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' "$url" || true)
+              [ "$code" != 000 ] && break
+              sleep 1
+            done
+            [ "$code" != 000 ] || { echo "$url did not start"; exit 1; }
+          done
+
+      - name: Install golang-migrate
+        run: |
+          curl -fsSLo /tmp/migrate.tar.gz \
+            "https://github.com/golang-migrate/migrate/releases/download/${GOLANG_MIGRATE_VERSION}/migrate.linux-amd64.tar.gz"
+          echo "${GOLANG_MIGRATE_SHA256}  /tmp/migrate.tar.gz" | sha256sum -c -
+          sudo tar xzf /tmp/migrate.tar.gz -C /usr/local/bin migrate
+      - name: Apply migrations
+        run: migrate -path migrations -database "$TEST_DATABASE_URL" up
+
+      # -v so the log shows every provider case ran rather than skipped.
+      - name: Provider contract suite
+        shell: bash
+        run: go test -race -count=1 -v ./internal/storage/... 2>&1 | tee storage-test.log
+      - name: Every provider case ran
+        run: |
+          for c in local minio s3 r2 azure-shared-key azure-connection-string gcs; do
+            grep -q -- "--- PASS: TestProviderContract/$c " storage-test.log || { echo "contract case $c did not pass"; exit 1; }
+          done
+      - name: Owner flow against MinIO
+        run: go test -race -count=1 -v -run 'TestIntegration_StorageAdmin_EndToEndOnS3' ./internal/handler/
+      # Moving stored files between real providers, in both directions, with
+      # crash recovery, pause/cancel, checksum failures and live downloads.
+      - name: Moves between providers
+        shell: bash
+        run: go test -race -count=1 -v -run 'TestIntegration_StorageMove' ./internal/worker/ 2>&1 | tee storage-move.log
+      - name: Every move direction ran
+        run: |
+          for p in local-to-local local-to-minio minio-to-local minio-to-azure azure-to-minio local-to-azure; do
+            grep -q -- "--- PASS: TestIntegration_StorageMove_BetweenProviders/$p " storage-move.log || { echo "move $p did not pass"; exit 1; }
+          done
+      - name: Emulator logs
+        if: failure()
+        run: |
+          for c in bb-ci-minio bb-ci-azurite bb-ci-gcs; do echo "== $c"; docker logs "$c" 2>&1 | tail -50; done
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

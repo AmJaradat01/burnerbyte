@@ -35,6 +35,19 @@ interface PendingLeave {
 }
 
 const UnsavedChangesContext = createContext<UnsavedChangesContextValue | null>(null);
+// Whether the "Discard unsaved changes?" question is on screen. Kept apart
+// from the guard's context so opening it re-renders only the forms that ask.
+const AskingContext = createContext(false);
+
+/**
+ * Whether the page is asking the user to keep or discard their unsaved
+ * changes. A form that saves by itself (autosave) holds its save meanwhile:
+ * the user is being asked about exactly those changes, and saving them
+ * behind the question would make "Discard changes" discard nothing.
+ */
+export function useLeaveQuestionOpen(): boolean {
+  return useContext(AskingContext);
+}
 
 /**
  * Registers a form's dirty state with the nearest UnsavedChangesProvider.
@@ -57,6 +70,11 @@ export function useUnsavedChangesGuard(): UnsavedChangesContextValue {
   const ctx = useContext(UnsavedChangesContext);
   if (!ctx) throw new Error("useUnsavedChangesGuard must be used inside UnsavedChangesProvider");
   return ctx;
+}
+
+/** The guard when inside an UnsavedChangesProvider, otherwise null (a dialog used on any page). */
+export function useOptionalUnsavedChangesGuard(): UnsavedChangesContextValue | null {
+  return useContext(UnsavedChangesContext);
 }
 
 /** Whether a click on this anchor would navigate away from the current page. */
@@ -190,7 +208,7 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
 
   return (
     <UnsavedChangesContext.Provider value={value}>
-      {children}
+      <AskingContext.Provider value={pending !== null}>{children}</AskingContext.Provider>
       <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) stay(); }}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -22,9 +22,9 @@ func NewAttachmentRepo(db database.DBTX) *AttachmentRepo {
 
 func (r *AttachmentRepo) Create(ctx context.Context, a *domain.Attachment) error {
 	_, err := r.db.Exec(ctx,
-		`INSERT INTO attachments (id, email_id, filename, content_type, size_bytes, storage_key)
-		 VALUES ($1, $2, $3, $4, $5, $6)`,
-		a.ID, a.EmailID, a.Filename, a.ContentType, a.SizeBytes, a.StorageKey)
+		`INSERT INTO attachments (id, email_id, filename, content_type, size_bytes, storage_key, provider_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		a.ID, a.EmailID, a.Filename, a.ContentType, a.SizeBytes, a.StorageKey, a.ProviderID)
 	if err != nil {
 		return fmt.Errorf("create attachment: %w", err)
 	}
@@ -34,9 +34,9 @@ func (r *AttachmentRepo) Create(ctx context.Context, a *domain.Attachment) error
 func (r *AttachmentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Attachment, error) {
 	var a domain.Attachment
 	err := r.db.QueryRow(ctx,
-		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, created_at
+		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, provider_id, created_at
 		 FROM attachments WHERE id = $1`, id).
-		Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.CreatedAt)
+		Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.ProviderID, &a.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -52,9 +52,9 @@ func (r *AttachmentRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Att
 func (r *AttachmentRepo) GetByStorageKey(ctx context.Context, storageKey string) (*domain.Attachment, error) {
 	var a domain.Attachment
 	err := r.db.QueryRow(ctx,
-		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, created_at
+		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, provider_id, created_at
 		 FROM attachments WHERE storage_key = $1`, storageKey).
-		Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.CreatedAt)
+		Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.ProviderID, &a.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -66,7 +66,7 @@ func (r *AttachmentRepo) GetByStorageKey(ctx context.Context, storageKey string)
 
 func (r *AttachmentRepo) ListByEmail(ctx context.Context, emailID uuid.UUID) ([]domain.Attachment, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, created_at
+		`SELECT id, email_id, filename, content_type, size_bytes, storage_key, provider_id, created_at
 		 FROM attachments WHERE email_id = $1 ORDER BY filename`, emailID)
 	if err != nil {
 		return nil, err
@@ -76,7 +76,7 @@ func (r *AttachmentRepo) ListByEmail(ctx context.Context, emailID uuid.UUID) ([]
 	var attachments []domain.Attachment
 	for rows.Next() {
 		var a domain.Attachment
-		if err := rows.Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.EmailID, &a.Filename, &a.ContentType, &a.SizeBytes, &a.StorageKey, &a.ProviderID, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		attachments = append(attachments, a)
@@ -84,22 +84,29 @@ func (r *AttachmentRepo) ListByEmail(ctx context.Context, emailID uuid.UUID) ([]
 	return attachments, nil
 }
 
-func (r *AttachmentRepo) DeleteByEmail(ctx context.Context, emailID uuid.UUID) ([]string, error) {
-	rows, err := r.db.Query(ctx, `SELECT storage_key FROM attachments WHERE email_id = $1`, emailID)
+// StoredObject is one object an attachment row referenced.
+type StoredObject struct {
+	ProviderID uuid.UUID
+	StorageKey string
+}
+
+// DeleteByEmail deletes an email's attachment rows and returns the objects
+// they referenced. The AFTER DELETE trigger queues the same objects in
+// storage_deletion_queue.
+func (r *AttachmentRepo) DeleteByEmail(ctx context.Context, emailID uuid.UUID) ([]StoredObject, error) {
+	rows, err := r.db.Query(ctx,
+		`DELETE FROM attachments WHERE email_id = $1 RETURNING provider_id, storage_key`, emailID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	var keys []string
+	var out []StoredObject
 	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
+		var o StoredObject
+		if err := rows.Scan(&o.ProviderID, &o.StorageKey); err != nil {
 			return nil, err
 		}
-		keys = append(keys, key)
+		out = append(out, o)
 	}
-
-	_, err = r.db.Exec(ctx, `DELETE FROM attachments WHERE email_id = $1`, emailID)
-	return keys, err
+	return out, rows.Err()
 }

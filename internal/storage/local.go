@@ -1,100 +1,172 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
+	"mime"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/minio/minio-go/v7"
 )
 
-// LocalFS implements the subset of minio.Client methods used by AttachmentService,
-// storing files on the local filesystem. Use for development/testing without MinIO.
-type LocalFS struct {
-	basePath string
-	baseURL  string // e.g. "http://localhost:8080/api/v1/files"
+// Local stores objects as files under a directory on this host. api and
+// smtpd must share the directory (the same host, or a shared volume) for
+// attachments received by one to be readable by the other. It has no signed
+// links: downloads are streamed through the API.
+type Local struct {
+	root string // absolute
 }
 
-// NewLocalFS creates a local filesystem storage backend.
-// basePath is where files are stored on disk.
-// baseURL is the public URL prefix for serving files (the API will serve them).
-func NewLocalFS(basePath, baseURL string) (*LocalFS, error) {
-	if err := os.MkdirAll(basePath, 0755); err != nil {
-		return nil, fmt.Errorf("create storage dir: %w", err)
-	}
-	return &LocalFS{basePath: basePath, baseURL: baseURL}, nil
-}
-
-// PutObject stores a file on the local filesystem.
-func (l *LocalFS) PutObject(_ context.Context, bucket, key string, reader io.Reader, _ int64, _ minio.PutObjectOptions) (minio.UploadInfo, error) {
-	fullPath := filepath.Join(l.basePath, bucket, key)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
-		return minio.UploadInfo{}, err
-	}
-	data, err := io.ReadAll(reader)
+// NewLocal creates (if needed) and opens the directory root.
+func NewLocal(root string) (*Local, error) {
+	abs, err := filepath.Abs(root)
 	if err != nil {
-		return minio.UploadInfo{}, err
+		return nil, fmt.Errorf("storage path: %w", err)
 	}
-	if err := os.WriteFile(fullPath, data, 0644); err != nil {
-		return minio.UploadInfo{}, err
-	}
-	return minio.UploadInfo{Key: key, Size: int64(len(data))}, nil
+	return &Local{root: abs}, nil
 }
 
-// RemoveObject deletes a file from the local filesystem. Like S3, removing a
-// key that does not exist succeeds, so deletion is idempotent and safe to
-// retry. Directories left empty by the removal are pruned up to (not
-// including) the bucket directory, so per-email directories do not pile up.
-func (l *LocalFS) RemoveObject(_ context.Context, bucket, key string, _ minio.RemoveObjectOptions) error {
-	root, fullPath, err := l.resolve(bucket, key)
+// Root is the absolute directory objects are stored in.
+func (l *Local) Root() string { return l.root }
+
+func (l *Local) Kind() string { return KindLocal }
+
+// resolve maps key to a path inside the root, refusing keys that escape it.
+func (l *Local) resolve(key string) (string, error) {
+	full := filepath.Join(l.root, filepath.Clean("/"+key))
+	if full == l.root || !strings.HasPrefix(full, l.root+string(filepath.Separator)) {
+		return "", fmt.Errorf("storage key escapes the storage directory")
+	}
+	return full, nil
+}
+
+// Put writes the object to a temporary file and renames it into place, so a
+// reader never sees a partial file and an interrupted write leaves nothing
+// under the key.
+func (l *Local) Put(ctx context.Context, key string, r io.Reader, size int64, _ string) error {
+	full, err := l.resolve(key)
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(fullPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	for dir := filepath.Dir(fullPath); dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
+	tmp, err := os.CreateTemp(filepath.Dir(full), ".upload-*")
+	if err != nil {
+		return err
+	}
+	err = func() error {
+		n, err := io.Copy(tmp, readerWithContext(ctx, r))
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		if size >= 0 && n != size {
+			return fmt.Errorf("short write: %d of %d bytes", n, size)
+		}
+		if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+			return err
+		}
+		return os.Rename(tmp.Name(), full)
+	}()
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		l.prune(filepath.Dir(full))
+	}
+	return err
+}
+
+// prune removes dir and its parents while they are empty, up to (not
+// including) the root.
+func (l *Local) prune(dir string) {
+	for ; dir != l.root && strings.HasPrefix(dir, l.root+string(filepath.Separator)); dir = filepath.Dir(dir) {
 		if os.Remove(dir) != nil { // fails (harmlessly) once a directory is not empty
-			break
+			return
 		}
 	}
+}
+
+func (l *Local) Get(_ context.Context, key string) (io.ReadCloser, ObjectInfo, error) {
+	full, err := l.resolve(key)
+	if err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		return nil, ObjectInfo{}, localErr(err)
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		if err == nil {
+			err = fmt.Errorf("%w: %s is not a file", ErrNotFound, key)
+		}
+		return nil, ObjectInfo{}, localErr(err)
+	}
+	return f, l.info(key, st), nil
+}
+
+func (l *Local) info(key string, st fs.FileInfo) ObjectInfo {
+	return ObjectInfo{Key: key, Size: st.Size(), LastModified: st.ModTime(),
+		ContentType: mime.TypeByExtension(filepath.Ext(key))}
+}
+
+func (l *Local) Stat(_ context.Context, key string) (ObjectInfo, error) {
+	full, err := l.resolve(key)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	st, err := os.Stat(full)
+	if err != nil {
+		return ObjectInfo{}, localErr(err)
+	}
+	if !st.Mode().IsRegular() {
+		return ObjectInfo{}, fmt.Errorf("%w: %s is not a file", ErrNotFound, key)
+	}
+	return l.info(key, st), nil
+}
+
+func localErr(err error) error {
+	if errors.Is(err, fs.ErrNotExist) && !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
+}
+
+// Delete removes the file. Directories left empty by the removal are pruned
+// up to (not including) the root, so per-email directories do not pile up.
+func (l *Local) Delete(_ context.Context, key string) error {
+	full, err := l.resolve(key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	l.prune(filepath.Dir(full))
 	return nil
 }
 
-// resolve maps bucket/key to a path, refusing keys that escape the bucket.
-func (l *LocalFS) resolve(bucket, key string) (root, full string, err error) {
-	base, err := filepath.Abs(l.basePath)
-	if err != nil {
-		return "", "", err
-	}
-	root = filepath.Join(base, filepath.Clean("/"+bucket))
-	full = filepath.Join(root, filepath.Clean("/"+key))
-	if full == root || !strings.HasPrefix(full, root+string(filepath.Separator)) {
-		return "", "", fmt.Errorf("storage key escapes the bucket")
-	}
-	return root, full, nil
+func (l *Local) DeleteMany(ctx context.Context, keys []string) []KeyError {
+	return deleteEach(ctx, l, keys)
 }
 
-// ListObjectsPage lists up to limit files under prefix whose keys sort after
-// startAfter, in key order. Directories entirely before startAfter are
-// skipped without being read.
-func (l *LocalFS) ListObjectsPage(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]ObjectInfo, error) {
-	base, err := filepath.Abs(l.basePath)
-	if err != nil {
-		return nil, err
+// List lists files under prefix in key order after the key token names.
+// Directories entirely before the token are skipped without being read.
+// Temporary upload files are not listed.
+func (l *Local) List(ctx context.Context, prefix, token string, limit int) ([]ObjectInfo, string, error) {
+	if limit <= 0 {
+		return nil, "", nil
 	}
-	root := filepath.Join(base, filepath.Clean("/"+bucket))
 	var out []ObjectInfo
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
+	err := filepath.WalkDir(l.root, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			if errors.Is(werr, fs.ErrNotExist) {
 				return nil
@@ -104,17 +176,14 @@ func (l *LocalFS) ListObjectsPage(ctx context.Context, bucket, prefix, startAfte
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
+		rel, err := filepath.Rel(l.root, path)
 		if err != nil || rel == "." {
 			return nil
 		}
 		key := filepath.ToSlash(rel)
 		if d.IsDir() {
 			dirPrefix := key + "/"
-			// Every key below this directory starts with dirPrefix; if the
-			// cursor is past all of them, or the directory cannot contain the
-			// prefix, skip it entirely.
-			if startAfter > dirPrefix && !strings.HasPrefix(startAfter, dirPrefix) {
+			if token > dirPrefix && !strings.HasPrefix(token, dirPrefix) {
 				return filepath.SkipDir
 			}
 			if !strings.HasPrefix(dirPrefix, prefix) && !strings.HasPrefix(prefix, dirPrefix) {
@@ -122,103 +191,67 @@ func (l *LocalFS) ListObjectsPage(ctx context.Context, bucket, prefix, startAfte
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !strings.HasPrefix(key, prefix) || key <= startAfter {
+		if !d.Type().IsRegular() || !strings.HasPrefix(key, prefix) || key <= token ||
+			strings.HasPrefix(d.Name(), ".upload-") {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
 			return nil
 		}
-		out = append(out, ObjectInfo{Key: key, Size: info.Size(), LastModified: info.ModTime()})
+		out = append(out, l.info(key, info))
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	if len(out) > limit {
 		out = out[:limit]
+		return out, out[limit-1].Key, nil
 	}
-	return out, nil
+	return out, "", nil
 }
 
-// PresignedGetObject returns a URL to download the file.
-// For local storage, this returns a direct URL to the API file-serving endpoint.
-func (l *LocalFS) PresignedGetObject(_ context.Context, bucket, key string, _ time.Duration, _ url.Values) (*url.URL, error) {
-	// Serve via the API's /files endpoint with the storage key as a query param
-	u, err := url.Parse(l.baseURL)
-	if err != nil {
-		return nil, err
-	}
-	q := u.Query()
-	q.Set("key", filepath.Join(bucket, key))
-	u.RawQuery = q.Encode()
-	return u, nil
+// SignedURL: local files have no signed links; the API streams them.
+func (l *Local) SignedURL(context.Context, string, time.Duration, string) (string, error) {
+	return "", ErrSignedURLUnsupported
 }
 
-// BucketExists always returns true for local storage.
-func (l *LocalFS) BucketExists(_ context.Context, _ string) (bool, error) {
-	return true, nil
+// ValidateBucket creates the directory and checks it is a writable
+// directory.
+func (l *Local) ValidateBucket(context.Context) error {
+	if err := os.MkdirAll(l.root, 0o755); err != nil {
+		return fmt.Errorf("create storage directory: %w", err)
+	}
+	st, err := os.Stat(l.root)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return fmt.Errorf("%s is not a directory", l.root)
+	}
+	f, err := os.CreateTemp(l.root, ".upload-check-*")
+	if err != nil {
+		return fmt.Errorf("storage directory is not writable: %w", err)
+	}
+	_ = f.Close()
+	return os.Remove(f.Name())
 }
 
-// MakeBucket is a no-op for local storage.
-func (l *LocalFS) MakeBucket(_ context.Context, _ string, _ minio.MakeBucketOptions) error {
-	return nil
+// readerWithContext stops a copy once ctx is done.
+func readerWithContext(ctx context.Context, r io.Reader) io.Reader {
+	return ctxReader{ctx: ctx, r: r}
 }
 
-// GetObject reads a file from local storage.
-func (l *LocalFS) GetObject(_ context.Context, bucket, key string, _ minio.GetObjectOptions) (io.ReadCloser, error) {
-	fullPath := filepath.Join(l.basePath, bucket, key)
-	data, err := os.ReadFile(fullPath)
-	if err != nil {
-		return nil, err
-	}
-	return io.NopCloser(bytes.NewReader(data)), nil
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
 }
 
-// OpenObject opens a stored file for streaming and returns its size. The
-// key comes from the database, never from a request, but is still kept
-// inside the storage root.
-func (l *LocalFS) OpenObject(bucket, key string) (io.ReadCloser, int64, error) {
-	base, err := filepath.Abs(l.basePath)
-	if err != nil {
-		return nil, 0, err
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
 	}
-	resolved, err := filepath.Abs(filepath.Join(base, bucket, filepath.Clean("/"+key)))
-	if err != nil {
-		return nil, 0, err
-	}
-	if !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
-		return nil, 0, fmt.Errorf("invalid key")
-	}
-	f, err := os.Open(resolved)
-	if err != nil {
-		return nil, 0, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, 0, err
-	}
-	return f, info.Size(), nil
-}
-
-// ServeFile reads the file bytes for a given key, refusing any key that
-// escapes the storage root. It previously joined the key onto basePath with
-// no containment check, so "../../etc/passwd" read whatever it liked. It had
-// no callers — the /files route builds its own check — but it read like a
-// supported helper, which is how that kind of hole gets reintroduced.
-func (l *LocalFS) ServeFile(key string) ([]byte, error) {
-	base, err := filepath.Abs(l.basePath)
-	if err != nil {
-		return nil, err
-	}
-	resolved, err := filepath.Abs(filepath.Join(base, filepath.Clean("/"+key)))
-	if err != nil {
-		return nil, err
-	}
-	if resolved != base && !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
-		return nil, fmt.Errorf("storage key escapes the storage root")
-	}
-	return os.ReadFile(resolved)
+	return c.r.Read(p)
 }

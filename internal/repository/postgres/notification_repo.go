@@ -31,10 +31,20 @@ func NewNotificationRepo(db database.DBTX) *NotificationRepo {
 	return &NotificationRepo{db: db}
 }
 
+const notificationInsertSQL = `INSERT INTO notifications (user_id, type, title, message, inbox_id) VALUES ($1,$2,$3,$4,$5)`
+
+// CreateWithEmail is the insert of a notification as a side write of an
+// email (see EmailRepo.CreateWithAttachmentsAnd): smtpd stores a received
+// email's notification with the email.
+func (r *NotificationRepo) CreateWithEmail(userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) EmailSideWrite {
+	return EmailSideWrite{
+		Query: `INSERT INTO notifications (user_id, type, title, message, inbox_id) SELECT $1::uuid, $2::text, $3::text, $4::text, $5::uuid FROM stored`,
+		Args:  []any{userID, typ, title, message, inboxID},
+	}
+}
+
 func (r *NotificationRepo) Create(ctx context.Context, userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) error {
-	_, err := r.db.Exec(ctx,
-		`INSERT INTO notifications (user_id, type, title, message, inbox_id) VALUES ($1,$2,$3,$4,$5)`,
-		userID, typ, title, message, inboxID)
+	_, err := r.db.Exec(ctx, notificationInsertSQL, userID, typ, title, message, inboxID)
 	if err != nil {
 		return fmt.Errorf("create notification: %w", err)
 	}

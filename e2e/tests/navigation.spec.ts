@@ -1,3 +1,4 @@
+import type { Route } from "@playwright/test";
 import { test, expect } from "../fixtures/test";
 
 test.describe("navigation", () => {
@@ -93,6 +94,17 @@ test.describe("navigation", () => {
       const sections = page.getByRole("navigation", { name: "Settings sections" });
       const ask = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
 
+      // General autosaves an edit two seconds after it is made, and on a slow
+      // machine that can fall between two of the steps below. The saves are
+      // held unanswered for the whole test, so the edit stays unsaved (and
+      // guarded) whatever the timing; none is sent while the page asks.
+      const held: Route[] = [];
+      const saves = /\/api\/v1\/orgs\/[^/?]+(\/settings)?(\?.*)?$/;
+      await page.route(saves, (route) => {
+        if (route.request().method() === "GET") return route.fallback();
+        held.push(route);
+      });
+
       await page.goto("/settings?section=users");
       await sections.getByRole("link", { name: /^General\b/ }).click();
       await expect(page).toHaveURL(/section=general/);
@@ -103,6 +115,11 @@ test.describe("navigation", () => {
       // Another section: "Keep editing" stays, with the edit and the URL.
       await sections.getByRole("link", { name: /^Users\b/ }).click();
       await expect(ask).toBeVisible();
+      // While asking, the edit is not saved behind the question: longer than
+      // the autosave delay passes without a save.
+      const sentBefore = held.length;
+      await page.waitForTimeout(2_500);
+      expect(held.length).toBe(sentBefore);
       await ask.getByRole("button", { name: "Keep editing" }).click();
       await expect(ask).toBeHidden();
       await expect(page).toHaveURL(/section=general/);
@@ -125,6 +142,8 @@ test.describe("navigation", () => {
       await page.goBack();
       await ask.getByRole("button", { name: "Discard changes" }).click();
       await expect(page).toHaveURL(/section=users/);
+      await page.unroute(saves);
+      for (const route of held) await route.abort();
       await sections.getByRole("link", { name: /^General\b/ }).click();
       await expect(page.getByLabel("Name", { exact: true })).toHaveValue(original);
     });

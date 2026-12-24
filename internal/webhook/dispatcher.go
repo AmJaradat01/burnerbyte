@@ -5,8 +5,13 @@
 //
 //   - POST with Content-Type application/json; body is an EventPayload.
 //   - X-BurnerByte-Event:        event name.
-//   - X-BurnerByte-Delivery-ID:  identical for every attempt of one delivery
-//     (use it to de-duplicate retries).
+//   - X-BurnerByte-Event-ID:     the event's id, also the body's "id". An
+//     event can reach an endpoint more than once (delivery is at least once:
+//     smtpd re-sends an email.received event whose delivery a crash or a
+//     restart cut short); every copy carries the same id and the same body,
+//     so receivers de-duplicate on it.
+//   - X-BurnerByte-Delivery-ID:  "<event id>:<webhook id>", identical for
+//     every attempt and every redelivery of one event to one webhook.
 //   - X-BurnerByte-Timestamp:    Unix seconds at which this attempt was signed.
 //   - X-BurnerByte-Signature-V1: "v1=" + hex(HMAC-SHA256(secret, timestamp + "." + body)).
 //     Verify it with a constant-time compare and reject timestamps outside a
@@ -71,6 +76,7 @@ import (
 // Header names.
 const (
 	HeaderEvent       = "X-BurnerByte-Event"
+	HeaderEventID     = "X-BurnerByte-Event-ID"
 	HeaderDeliveryID  = "X-BurnerByte-Delivery-ID"
 	HeaderTimestamp   = "X-BurnerByte-Timestamp"
 	HeaderSignature   = "X-BurnerByte-Signature"
@@ -124,9 +130,15 @@ type Dispatcher struct {
 
 // delivery is one event for one webhook, waiting for a worker.
 type delivery struct {
-	wh    domain.Webhook
-	event string
-	body  []byte
+	wh      domain.Webhook
+	event   string
+	eventID uuid.UUID
+	body    []byte
+	// done, when set, is called once the delivery has run to its end (true:
+	// delivered, or every attempt failed and the failure is recorded) or
+	// has been given up without finishing (false: dropped from a full
+	// queue, cut short by shutdown, or panicked).
+	done func(finished bool)
 }
 
 // Option customises a Dispatcher.
@@ -232,7 +244,11 @@ func newDispatcher(s store, client *http.Client, timeout time.Duration, maxRetri
 	return d
 }
 
+// EventPayload is the body of every delivery. ID identifies the event: every
+// delivery of one event, to any webhook and however often it is repeated,
+// carries the same ID (also sent as X-BurnerByte-Event-ID).
 type EventPayload struct {
+	ID        uuid.UUID `json:"id"`
 	Event     string    `json:"event"`
 	Timestamp time.Time `json:"timestamp"`
 	Data      any       `json:"data"`
@@ -240,13 +256,72 @@ type EventPayload struct {
 
 // Dispatch sends an event to all active webhooks for the team.
 func (d *Dispatcher) Dispatch(ctx context.Context, teamID uuid.UUID, event string, data any) {
-	webhooks, body, err := d.prepare(ctx, teamID, event, data)
+	eventID := uuid.New()
+	webhooks, body, err := d.prepare(ctx, teamID, eventID, event, d.now(), data)
 	if err != nil {
 		return
 	}
 	for _, wh := range webhooks {
-		d.enqueue(delivery{wh: wh, event: event, body: body})
+		d.enqueue(delivery{wh: wh, event: event, eventID: eventID, body: body})
 	}
+}
+
+// DispatchEvent queues an event that has an ID of its own (an outbox event)
+// for every active webhook of the team, without blocking. The body (with
+// occurredAt as its timestamp) and the delivery IDs depend only on the
+// arguments, so calling it again for the same event, after a crash or a
+// failure, sends receivers an identical copy they can de-duplicate.
+//
+// The returned channel receives one value once every queued delivery has
+// run to its end: nil when each was delivered or exhausted its attempts
+// (that failure is recorded against the webhook, as for any delivery), or
+// an error when one was given up without finishing (shutdown cut it short),
+// which the caller retries. A nil channel means nothing was queued (the
+// team has no webhook for the event). An error means the deliveries could
+// not all be queued (listing the webhooks failed, or the queue is full);
+// those that were queued still run.
+func (d *Dispatcher) DispatchEvent(ctx context.Context, teamID, eventID uuid.UUID, event string, occurredAt time.Time, data any) (<-chan error, error) {
+	webhooks, body, err := d.prepare(ctx, teamID, eventID, event, occurredAt, data)
+	if err != nil {
+		return nil, err
+	}
+	if len(webhooks) == 0 {
+		return nil, nil
+	}
+	result := make(chan error, 1)
+	var mu sync.Mutex
+	left, abandoned := len(webhooks), 0
+	done := func(finished bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		left--
+		if !finished {
+			abandoned++
+		}
+		if left == 0 {
+			if abandoned > 0 {
+				result <- fmt.Errorf("%d of %d deliveries of %s %s did not finish", abandoned, len(webhooks), event, eventID)
+			} else {
+				result <- nil
+			}
+		}
+	}
+	dropped := 0
+	for _, wh := range webhooks {
+		if !d.enqueue(delivery{wh: wh, event: event, eventID: eventID, body: body, done: done}) {
+			dropped++
+		}
+	}
+	if dropped > 0 {
+		return nil, fmt.Errorf("%w: %d of %d deliveries of %s %s dropped", ErrQueueFull, dropped, len(webhooks), event, eventID)
+	}
+	return result, nil
+}
+
+// DeliveryID is the X-BurnerByte-Delivery-ID of an event's delivery to a
+// webhook.
+func DeliveryID(eventID, webhookID uuid.UUID) string {
+	return eventID.String() + ":" + webhookID.String()
 }
 
 // ErrQueueFull is returned by DispatchWait when deliveries could not be
@@ -264,7 +339,8 @@ var ErrQueueFull = errors.New("webhook delivery queue is full")
 // stop producing more. maxWait <= 0 waits for nothing (like Dispatch, but
 // reporting drops). A failure to list the team's webhooks is returned too.
 func (d *Dispatcher) DispatchWait(ctx context.Context, teamID uuid.UUID, event string, data any, maxWait time.Duration) error {
-	webhooks, body, err := d.prepare(ctx, teamID, event, data)
+	eventID := uuid.New()
+	webhooks, body, err := d.prepare(ctx, teamID, eventID, event, d.now(), data)
 	if err != nil {
 		return err
 	}
@@ -275,7 +351,7 @@ func (d *Dispatcher) DispatchWait(ctx context.Context, teamID uuid.UUID, event s
 	defer cancel()
 	dropped := 0
 	for _, wh := range webhooks {
-		if !d.enqueueWait(waitCtx, delivery{wh: wh, event: event, body: body}) {
+		if !d.enqueueWait(waitCtx, delivery{wh: wh, event: event, eventID: eventID, body: body}) {
 			dropped++
 		}
 	}
@@ -287,7 +363,7 @@ func (d *Dispatcher) DispatchWait(ctx context.Context, teamID uuid.UUID, event s
 
 // prepare lists the team's active webhooks for event and encodes the payload.
 // Errors are logged here; a nil store yields no webhooks.
-func (d *Dispatcher) prepare(ctx context.Context, teamID uuid.UUID, event string, data any) ([]domain.Webhook, []byte, error) {
+func (d *Dispatcher) prepare(ctx context.Context, teamID, eventID uuid.UUID, event string, at time.Time, data any) ([]domain.Webhook, []byte, error) {
 	if d.store == nil {
 		return nil, nil, nil
 	}
@@ -299,7 +375,7 @@ func (d *Dispatcher) prepare(ctx context.Context, teamID uuid.UUID, event string
 	if len(webhooks) == 0 {
 		return nil, nil, nil
 	}
-	payload := EventPayload{Event: event, Timestamp: d.now().UTC(), Data: data}
+	payload := EventPayload{ID: eventID, Event: event, Timestamp: at.UTC(), Data: data}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		slog.Error("webhook: failed to marshal payload", "event", event, "error", err)
@@ -323,15 +399,16 @@ func (d *Dispatcher) Dropped() int64 { return d.dropped.Load() }
 // enqueue queues a delivery without blocking the caller (an HTTP or SMTP
 // request) and makes sure a worker will pick it up. A full queue drops the
 // delivery: the alternative, blocking the request, would turn a slow endpoint
-// into slow mail acceptance.
-func (d *Dispatcher) enqueue(job delivery) {
+// into slow mail acceptance. It reports whether the delivery was queued.
+func (d *Dispatcher) enqueue(job delivery) bool {
 	select {
 	case d.queue <- job:
 	default:
 		d.drop(job)
-		return
+		return false
 	}
 	d.ensureWorker()
+	return true
 }
 
 // enqueueWait queues a delivery, waiting for a free slot until ctx is done.
@@ -353,6 +430,9 @@ func (d *Dispatcher) enqueueWait(ctx context.Context, job delivery) bool {
 }
 
 func (d *Dispatcher) drop(job delivery) {
+	if job.done != nil {
+		job.done(false)
+	}
 	n := d.dropped.Add(1)
 	slog.Warn("webhook delivery dropped: delivery queue is full",
 		"webhook_id", job.wh.ID, "team_id", job.wh.TeamID, "event", job.event,
@@ -378,12 +458,16 @@ func (d *Dispatcher) ensureWorker() {
 // safeDeliver contains a panic in one delivery, so the worker keeps its slot
 // accounted for and goes on with the queue.
 func (d *Dispatcher) safeDeliver(ctx context.Context, job delivery) {
+	finished := false
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("webhook delivery panicked", "webhook_id", job.wh.ID, "event", job.event, "panic", r)
 		}
+		if job.done != nil {
+			job.done(finished)
+		}
 	}()
-	d.deliver(ctx, job.wh, job.event, job.body)
+	finished = d.deliver(ctx, job.wh, job.event, job.eventID, job.body)
 }
 
 // work delivers queued jobs until the queue is empty, then exits.
@@ -419,6 +503,11 @@ func (d *Dispatcher) backoff(n int) time.Duration {
 // plus every backoff, plus slack for logging. The previous budget was
 // timeout*(retries+1) with no room for the backoffs, so the context expired
 // during the final backoff and the last attempt never ran.
+// Budget is the longest one delivery can take, every attempt and backoff
+// included. A caller waiting for DispatchEvent's result waits at most about
+// this long, plus the time the delivery spends in the queue.
+func (d *Dispatcher) Budget() time.Duration { return d.budget() }
+
 func (d *Dispatcher) budget() time.Duration {
 	total := time.Duration(d.maxRetries+1) * d.timeout
 	for n := 1; n <= d.maxRetries; n++ {
@@ -430,11 +519,12 @@ func (d *Dispatcher) budget() time.Duration {
 // deliver runs one event's delivery with retries. parent is the background
 // task's context: not tied to the HTTP/SMTP request that triggered the event
 // (delivery must outlive it), and cancelled only when shutdown stops waiting.
-func (d *Dispatcher) deliver(parent context.Context, wh domain.Webhook, event string, body []byte) {
+// It reports false when shutdown cut the delivery short.
+func (d *Dispatcher) deliver(parent context.Context, wh domain.Webhook, event string, eventID uuid.UUID, body []byte) bool {
 	ctx, cancel := context.WithTimeout(parent, d.budget())
 	defer cancel()
 
-	deliveryID := fmt.Sprintf("%s:%s", uuid.New(), wh.ID)
+	deliveryID := DeliveryID(eventID, wh.ID)
 	attempts := d.maxRetries + 1
 	lastStatus := 0
 	lastErr := ""
@@ -450,7 +540,7 @@ attempts:
 			}
 		}
 
-		status, respBody, elapsed, err := d.attempt(ctx, wh, event, deliveryID, body)
+		status, respBody, elapsed, err := d.attempt(ctx, wh, event, eventID, deliveryID, body)
 		log := &domain.WebhookDeliveryLog{
 			ID:             uuid.New(),
 			WebhookID:      wh.ID,
@@ -480,7 +570,7 @@ attempts:
 			if uerr := d.store.RecordDeliverySuccess(ctx, wh.ID, status); uerr != nil {
 				slog.Error("webhook: failed to update delivery status", "webhook_id", wh.ID, "error", uerr)
 			}
-			return
+			return true
 		}
 	}
 
@@ -488,7 +578,7 @@ attempts:
 	// so it must not count towards auto-disabling it.
 	if parent.Err() != nil {
 		slog.Warn("webhook delivery abandoned at shutdown", "webhook_id", wh.ID, "event", event, "last_error", lastErr)
-		return
+		return false
 	}
 
 	// Every attempt failed. Use a fresh context: the delivery budget may be
@@ -505,10 +595,11 @@ attempts:
 	if disabled {
 		slog.Warn("webhook automatically disabled", "webhook_id", wh.ID, "team_id", wh.TeamID, "reason", reason)
 	}
+	return true
 }
 
 // attempt performs one signed POST bounded by the per-attempt timeout.
-func (d *Dispatcher) attempt(ctx context.Context, wh domain.Webhook, event, deliveryID string, body []byte) (int, string, int, error) {
+func (d *Dispatcher) attempt(ctx context.Context, wh domain.Webhook, event string, eventID uuid.UUID, deliveryID string, body []byte) (int, string, int, error) {
 	actx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
 
@@ -526,6 +617,7 @@ func (d *Dispatcher) attempt(ctx context.Context, wh domain.Webhook, event, deli
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "BurnerByte-Webhook/1")
 	req.Header.Set(HeaderEvent, event)
+	req.Header.Set(HeaderEventID, eventID.String())
 	req.Header.Set(HeaderDeliveryID, deliveryID)
 	req.Header.Set(HeaderTimestamp, ts)
 	req.Header.Set(HeaderSignature, sign(body, wh.Secret))

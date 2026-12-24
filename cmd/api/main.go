@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -171,51 +172,23 @@ func main() {
 	ml.Reconfigure(cfg.Mailer)
 
 	// Services
-	// Object storage with a hot-swappable backend (Manager) so the admin storage
-	// editor can reload S3 credentials at runtime. Falls back to the local
-	// filesystem when MinIO is unavailable at boot.
-	var storageBackend storage.Backend
-	s3Client, err := storage.NewS3(ctx, cfg.MinIO)
+	// Object storage: every provider in storage_providers, with the active
+	// one receiving new files. Reloaded live in every process when the
+	// platform owner changes a provider.
+	storageProviderRepo := postgres.NewStorageProviderRepo(pool, enc)
+	platformOwnerRepo := postgres.NewPlatformOwnerRepo(pool)
+	storageRT, err := service.StartStorage(ctx, cfg, storageProviderRepo, rdb)
 	if err != nil {
-		slog.Warn("minio unavailable, using local filesystem for attachments", "error", err)
-		localFS, fsErr := storage.NewLocalFS("./data/attachments", cfg.Server.BaseURL+"/api/v1/files")
-		if fsErr != nil {
-			slog.Error("failed to create local storage", "error", fsErr)
-		} else {
-			storageBackend = localFS
-			slog.Info("attachments enabled via local filesystem", "path", "./data/attachments")
-		}
-	} else {
-		storageBackend = s3Client
+		slog.Error("storage", "error", err)
+		os.Exit(1)
 	}
-	var attachmentSvc *service.AttachmentService
-	var storageMgr *storage.Manager
+	storageMgr := storageRT.Manager
 	storageDeletionRepo := postgres.NewStorageDeletionRepo(pool)
-	if storageBackend != nil {
-		storageMgr = storage.NewManager(storageBackend)
-		storageMgr.SetBucket(cfg.MinIO.Bucket)
-		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepo, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
-		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
-		attachmentSvc.SetDeletionQueue(storageDeletionRepo)
-		// Apply runtime storage-config changes (published by the admin editor in
-		// this or another process) without a restart. Idempotent: the publisher
-		// receives its own message too.
-		cfgsync.Subscribe(ctx, rdb, func(key string) {
-			if key != "storage" {
-				return
-			}
-			var sc config.MinIOConfig
-			if err := sysConfigRepo.Get(ctx, "storage", &sc); err != nil {
-				slog.Error("storage reload: failed to load config", "error", err)
-				return
-			}
-			if err := storageMgr.Reload(ctx, sc); err != nil {
-				slog.Error("storage reload failed", "error", err)
-				return
-			}
-			slog.Info("storage backend reloaded", "endpoint", sc.Endpoint, "bucket", sc.Bucket)
-		})
-	}
+	attachmentSvc := service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepo, storageMgr, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+	attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
+	attachmentSvc.SetDeletionQueue(storageDeletionRepo)
+	attachmentSvc.SetDownloadLinks(cfg.Server.BaseURL, cfg.Storage.SignedLinks)
+	storageAdminSvc := service.NewStorageAdminService(storageProviderRepo, platformOwnerRepo, userRepo, storageRT.Source, storageRT.Guard, storageRT.Reload, ml)
 	sessionRevCache := auth.NewSessionRevocationCache(rdb, cfg.JWT.AccessTTL)
 	// Live sockets (/ws/*) re-validate when access is withdrawn: every
 	// revocation and membership or role change is announced to this
@@ -244,13 +217,9 @@ func main() {
 	teamSvc.SetAccessNotifier(accessPublisher)
 	assignmentSvc.SetAccessNotifier(accessPublisher)
 	inboxSvc.SetAccessNotifier(accessPublisher)
-	// Pass explicit nil interface when attachments are disabled to avoid
-	// Go's nil-concrete-pointer-in-interface trap causing a panic on delete.
-	var emailAttachmentCleaner service.AttachmentCleaner
-	if attachmentSvc != nil {
-		emailAttachmentCleaner = attachmentSvc
-	}
-	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
+	// The attachment service always exists now (it reports a missing
+	// provider per call), so the email service always gets a cleaner.
+	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, attachmentSvc)
 	webhookSvc := service.NewWebhookService(webhookRepo)
 	webhookSvc.SetDisableAfter(cfg.Defaults.WebhookDisableAfter)
 	webhookGuard, err := netguard.NewGuard(cfg.Security.WebhookAllowedCIDRs)
@@ -318,9 +287,7 @@ func main() {
 	// as a direct team role grant.
 	orgSvc.SetTeamRoleGrantChecker(rbacChecker)
 	orgSvc.SetInviteMXCheck(func() string { return cfg.RuntimeDefaults().InviteMXCheck })
-	if attachmentSvc != nil {
-		attachmentSvc.SetTeamPermissionChecker(rbacChecker)
-	}
+	attachmentSvc.SetTeamPermissionChecker(rbacChecker)
 	auditRecorder := audit.NewRecorder(auditSvc)
 	handler.InitAudit(auditRecorder)
 	handler.InitWebhookDispatch(webhookDispatcher)
@@ -357,6 +324,14 @@ func main() {
 	// /auth/sso-status answers enforce_sso for the signed-in caller.
 	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
 	orgHandler := handler.NewOrgHandler(orgSvc, authSvc, cfg.Security.ReauthWindow())
+	storageAdminHandler := handler.NewStorageAdminHandler(storageAdminSvc, userRepo, authSvc, cfg.Security.ReauthWindow())
+	// Moving stored files between providers: the inventory, the moves and
+	// the worker that copies them (every API process runs one).
+	storageMigrationRepo := postgres.NewStorageMigrationRepo(pool)
+	storageMigrationSvc := service.NewStorageMigrationService(storageMigrationRepo, postgres.NewStorageInventoryRepo(pool),
+		storageAdminSvc, storageMgr, cfg.Storage.MoveConcurrency)
+	storageMigrationSvc.SetAuditor(auditRecorder)
+	storageMigrationHandler := handler.NewStorageMigrationHandler(storageMigrationSvc, storageAdminHandler)
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)
@@ -368,8 +343,10 @@ func main() {
 	apikeyHandler := handler.NewAPIKeyHandler(apikeySvc)
 	auditHandler := handler.NewAuditHandler(auditSvc)
 	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays, func() time.Duration { return cfg.Workers.AnalyticsActivityRetention })
-	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
+	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, ml)
+	adminHandler.SetStorageAdmin(storageAdminSvc)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
+	setupHandler.SetStorageAdmin(storageAdminSvc)
 	// Every open socket re-checks its session or API key and its stream's
 	// permission with the same rules as the auth middleware, on a timer and
 	// whenever an access change selects it.
@@ -623,8 +600,16 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Patch("/admin/users/{userId}", adminHandler.UpdateUser)
 			r.With(auth.RequireSystemAdmin).Post("/admin/users/{userId}/migrate-auth", adminHandler.MigrateAuth)
 			r.With(auth.RequireSystemAdmin).Get("/admin/health", adminHandler.Health)
+			handler.NewOutboxHandler(postgres.NewOutboxRepo(pool)).Routes(r.With(auth.RequireSystemAdmin))
 			r.With(auth.RequireSystemAdmin).Post("/admin/infra/test-smtp", adminHandler.TestSMTP)
 			r.With(auth.RequireSystemAdmin).Post("/admin/infra/test-storage", adminHandler.TestStorage)
+			// Storage providers and the platform owner: system admins read,
+			// only the platform owner changes anything.
+			r.Group(func(r chi.Router) {
+				r.Use(auth.RequireSystemAdmin)
+				storageAdminHandler.Routes(r, rateLimiter)
+				storageMigrationHandler.Routes(r, rateLimiter)
+			})
 			r.With(auth.RequireSystemAdmin).Get("/admin/config/mailer", adminHandler.GetMailerConfig)
 			r.With(auth.RequireSystemAdmin).Put("/admin/config/mailer", adminHandler.UpdateMailerConfig)
 			r.With(auth.RequireSystemAdmin).Get("/admin/config/storage", adminHandler.GetStorageConfig)
@@ -942,7 +927,11 @@ func main() {
 				w.WriteHeader(http.StatusNoContent)
 			})
 
-			// File serving for local attachment storage.
+			// Download links issued for local-disk attachments before 1.30
+			// (/files?key={bucket}/{storage_key}). The caller is authorized
+			// exactly as for any download, and the file is streamed from the
+			// provider that holds it. 404 on any failure, so the endpoint does
+			// not disclose which keys exist.
 			r.Get("/files", func(w http.ResponseWriter, r *http.Request) {
 				uc := auth.GetUser(r.Context())
 				if uc == nil {
@@ -954,29 +943,19 @@ func main() {
 					http.Error(w, "missing key", http.StatusBadRequest)
 					return
 				}
-				base, _ := filepath.Abs("./data/attachments")
-				resolved, _ := filepath.Abs(filepath.Join(base, filepath.Clean(key)))
-				if !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
-					http.Error(w, "invalid path", http.StatusBadRequest)
-					return
-				}
-				// Authorize: this endpoint has no URL signature or expiry, so the
-				// key alone is not a capability. Confirm the caller owns the
-				// attachment before serving, or any logged-in user could read any
-				// file by key (IDOR). Respond 404 on failure to avoid disclosing
-				// which keys exist.
-				if attachmentSvc == nil || attachmentSvc.AuthorizeKeyAccess(r.Context(), key, uc.UserID) != nil {
-					http.Error(w, "not found", http.StatusNotFound)
-					return
-				}
-				data, err := os.ReadFile(resolved)
+				att, body, size, err := attachmentSvc.OpenByLegacyKey(r.Context(), key, uc.UserID)
 				if err != nil {
 					http.Error(w, "not found", http.StatusNotFound)
 					return
 				}
-				w.Header().Set("Content-Disposition", "attachment")
+				defer body.Close()
+				w.Header().Set("Content-Disposition", storage.ContentDisposition(att.Filename))
 				w.Header().Set("Content-Type", "application/octet-stream")
-				w.Write(data)
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				if size >= 0 {
+					w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+				}
+				_, _ = io.Copy(w, body)
 			})
 
 			// WebSocket ticket endpoint: a short-lived, single-use ticket a
@@ -1032,16 +1011,29 @@ func main() {
 				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
 				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
 				ActivityBuckets:   service.EffectiveActivityRetention(cfg.Workers.AnalyticsActivityRetention),
+				OutboxEvents:      cfg.Workers.OutboxRetention,
 			}
-		}, worker.WithActivityPurge(counterRepo)))
+		}, worker.WithActivityPurge(counterRepo), worker.WithOutboxPurge(postgres.NewOutboxRepo(pool))))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
 	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
+	safety := cfg.Storage.MoveSourceSafetyWindow
+	if minSafety := cfg.Defaults.PresignedURLTTL + time.Minute; safety < minSafety {
+		safety = minSafety
+	}
+	mover := worker.NewStorageMigrationRunner(storageMigrationRepo, storageMgr, storageMigrationSvc,
+		worker.StorageMigrationConfig{SafetyWindow: safety})
 	workersDone := make(chan struct{})
 	go func() {
 		defer close(workersDone)
+		moverDone := make(chan struct{})
+		go func() {
+			defer close(moverDone)
+			mover.Run(workerCtx)
+		}()
 		wm.Start(workerCtx)
+		<-moverDone
 	}()
 
 	go func() {
@@ -1212,16 +1204,13 @@ func (a *roleRepoAdapter) ListRoles(ctx context.Context, scope string) ([]rbac.R
 }
 
 // addStorageDeletionJobs registers the jobs that remove attachment objects
-// from storage: the queue drain (fed by the attachments AFTER DELETE trigger)
-// and the orphan sweeper. They read the bucket from the storage manager on
-// every run so a storage hot-reload is followed.
+// from storage: the queue drain (fed by the attachments AFTER DELETE trigger),
+// which deletes each object from the provider that holds it, and the orphan
+// sweeper, which covers every provider. Both look providers up in the
+// registry on every run, so a reload is followed.
 func addStorageDeletionJobs(wm *worker.Manager, cfg *config.Config, storageMgr *storage.Manager, queue *postgres.StorageDeletionRepo) {
-	if storageMgr == nil {
-		slog.Warn("object storage unavailable; attachment deletion queue will accumulate until storage is configured")
-		return
-	}
 	wm.Add("storage_deletion", cfg.Workers.StorageDeletionInterval,
-		worker.StorageDeletionJob(queue, storageMgr, storageMgr.Bucket, worker.StorageDeletionConfig{}))
+		worker.StorageDeletionJob(queue, storageMgr, worker.StorageDeletionConfig{}))
 	wm.Add("storage_orphan_sweep", cfg.Workers.StorageOrphanSweepInterval,
-		worker.OrphanSweepJob(storageMgr, queue, storageMgr.Bucket, worker.OrphanSweepConfig{MinAge: cfg.Workers.StorageOrphanMinAge}))
+		worker.OrphanSweepJob(storageMgr, queue, worker.OrphanSweepConfig{MinAge: cfg.Workers.StorageOrphanMinAge}))
 }

@@ -21,8 +21,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/minio/minio-go/v7"
-	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
@@ -33,6 +31,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/storage"
 )
 
 // Thin wrappers for testability
@@ -64,17 +63,6 @@ var (
 		return tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{ServerName: host})
 	}
 	smtpNewClient = func(conn net.Conn, host string) (*smtp.Client, error) { return smtp.NewClient(conn, host) }
-	minioNew      = func(endpoint, accessKey, secretKey string, useSSL bool) (*minio.Client, error) {
-		// The unauthenticated setup endpoint reaches this with an
-		// operator-supplied host, so the transport validates every dial
-		// rather than trusting a lookup done earlier in the request.
-		transport := &http.Transport{DialContext: netguard.DialContext(10 * time.Second)}
-		return minio.New(endpoint, &minio.Options{
-			Creds:     credentials.NewStaticV4(accessKey, secretKey, ""),
-			Secure:    useSSL,
-			Transport: transport,
-		})
-	}
 )
 
 // smtpDialTest opens an SMTP connection (authenticating if a username is given),
@@ -148,7 +136,12 @@ type SetupHandler struct {
 	tokens        *auth.TokenManager
 	mailer        *mailer.Mailer
 	cfg           *config.Config
+	storageAdmin  *service.StorageAdminService
 }
+
+// SetStorageAdmin installs the storage provider service the wizard's storage
+// step uses to test and save the chosen provider.
+func (h *SetupHandler) SetStorageAdmin(s *service.StorageAdminService) { h.storageAdmin = s }
 
 func NewSetupHandler(
 	pool *pgxpool.Pool,
@@ -179,6 +172,7 @@ func (h *SetupHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
 		r.With(rl.LoginLimiter).Post("/complete", h.Complete)
 		r.With(rl.LoginLimiter).Post("/test-smtp", h.TestSMTP)
 		r.With(rl.LoginLimiter).Post("/test-storage", h.TestStorage)
+		r.With(rl.PublicLimiter).Get("/storage/kinds", h.StorageKinds)
 	})
 }
 
@@ -211,16 +205,8 @@ type SetupInput struct {
 		FromName string `json:"from_name"`
 	} `json:"smtp"`
 
-	// Step 4: Storage (required)
-	Storage *struct {
-		Provider  string `json:"provider"` // "minio" or "s3"
-		Endpoint  string `json:"endpoint"`
-		AccessKey string `json:"access_key"`
-		SecretKey string `json:"secret_key"`
-		Bucket    string `json:"bucket"`
-		Region    string `json:"region,omitempty"`
-		UseSSL    bool   `json:"use_ssl"`
-	} `json:"storage,omitempty"`
+	// Step 4: Storage (optional; the bundled storage when absent)
+	Storage *setupStorageInput `json:"storage,omitempty"`
 
 	// Step 5: Domain (required)
 	Domain struct {
@@ -459,6 +445,28 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Storage: a provider other than the bundled one is validated and
+	// tested for real before anything is written, like a provider added by
+	// the owner later. Refused settings leave setup open.
+	var chosen *service.StorageProviderInput
+	var chosenTest storage.ProbeResult
+	if in, bundled := input.Storage.provider(); !bundled {
+		if h.storageAdmin == nil {
+			writeError(w, http.StatusServiceUnavailable, "storage providers cannot be configured here")
+			return
+		}
+		if completed, _ := h.isSetupCompleted(r.Context()); completed {
+			writeError(w, http.StatusConflict, "setup already completed")
+			return
+		}
+		prepared, res, err := h.storageAdmin.PrepareSetupProvider(r.Context(), in)
+		if err != nil {
+			writeSetupStorageError(w, err, res)
+			return
+		}
+		chosen, chosenTest = &prepared, res
+	}
+
 	// Run everything in a transaction
 	tx, err := h.pool.Begin(r.Context())
 	if err != nil {
@@ -550,10 +558,16 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Step 4: Save storage config to DB (within transaction)
-	if input.Storage != nil && input.Storage.Endpoint != "" {
-		if err := sysConfigRepoTx.Set(r.Context(), "storage", input.Storage); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to save storage config")
+	// Step 4: Storage. The chosen provider becomes the active one; without
+	// one the bootstrap provider (bundled MinIO or local disk, from the
+	// configuration) stays active.
+	if chosen != nil {
+		if _, err := h.storageAdmin.SaveSetupProvider(r.Context(), tx, *chosen, chosenTest, adminUser.ID); err != nil {
+			if errors.Is(err, postgres.ErrSecretNeedsKey) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "failed to save the storage provider")
 			return
 		}
 	}
@@ -655,6 +669,13 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		inviteRecords = append(inviteRecords, inviteWithToken{Email: inv.Email, Role: inv.Role, Token: token})
 	}
 
+	// The account that completes setup is the platform owner: the one
+	// account that can change storage and hand the role on.
+	if err := postgres.NewPlatformOwnerRepo(tx).Assign(r.Context(), adminUser.ID, "setup"); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to record the platform owner")
+		return
+	}
+
 	// Mark setup as completed
 	_, err = tx.Exec(r.Context(),
 		"UPDATE setup_state SET completed = TRUE, completed_at = $1, completed_by = $2 WHERE id = TRUE",
@@ -697,14 +718,9 @@ func (h *SetupHandler) Complete(w http.ResponseWriter, r *http.Request) {
 	// Apply in-memory config changes after successful commit
 	h.cfg.Mailer = smtpConfig
 	h.mailer.Reconfigure(smtpConfig)
-	if input.Storage != nil && input.Storage.Endpoint != "" {
-		h.cfg.MinIO = config.MinIOConfig{
-			Endpoint:  input.Storage.Endpoint,
-			AccessKey: input.Storage.AccessKey,
-			SecretKey: input.Storage.SecretKey,
-			Bucket:    input.Storage.Bucket,
-			UseSSL:    input.Storage.UseSSL,
-		}
+	if chosen != nil {
+		// Every process (api and smtpd) loads the new provider.
+		h.storageAdmin.Broadcast(r.Context())
 	}
 
 	// Send invites asynchronously after commit
@@ -884,91 +900,146 @@ func (h *SetupHandler) TestSMTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// TestStorage tests S3/MinIO connectivity with the provided credentials.
-// This is an unauthenticated endpoint available during setup.
+// setupStorageInput is the wizard's storage step. kind "bundled" (or no
+// storage step at all) keeps the storage configured in config.yaml /
+// BB_MINIO_* (the bundled MinIO, or the local directory). Any other kind is
+// a provider with its settings in config and secret, as the admin API takes
+// them. The 1.29 wizard's flat fields (provider, endpoint, access_key,
+// secret_key, bucket, region, use_ssl) are still accepted and mean a MinIO
+// or S3-compatible endpoint.
+type setupStorageInput struct {
+	Kind   string                 `json:"kind,omitempty"`
+	Name   string                 `json:"name,omitempty"`
+	Config storage.ProviderConfig `json:"config"`
+	Secret storage.ProviderSecret `json:"secret"`
+
+	Provider  string `json:"provider,omitempty"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	AccessKey string `json:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty"`
+	Bucket    string `json:"bucket,omitempty"`
+	Region    string `json:"region,omitempty"`
+	UseSSL    bool   `json:"use_ssl,omitempty"`
+}
+
+// setupKindBundled is the wizard's name for the configured storage.
+const setupKindBundled = "bundled"
+
+// provider maps the step to a provider, or reports the bundled storage.
+func (in *setupStorageInput) provider() (service.StorageProviderInput, bool) {
+	if in == nil {
+		return service.StorageProviderInput{}, true
+	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind == setupKindBundled {
+		return service.StorageProviderInput{}, true
+	}
+	if kind == "" {
+		if strings.TrimSpace(in.Endpoint) == "" {
+			return service.StorageProviderInput{}, true
+		}
+		cfg := storage.ProviderConfig{
+			Endpoint: in.Endpoint, Bucket: in.Bucket, UseSSL: in.UseSSL,
+			AuthMode: storage.AuthAccessKey, AccessKeyID: in.AccessKey, CreateBucket: true,
+		}
+		if cfg.Bucket == "" {
+			cfg.Bucket = "burnerbyte"
+		}
+		kind = storage.KindMinIO
+		if in.Provider == storage.KindS3 {
+			kind = storage.KindS3
+			cfg.Region = in.Region
+			if cfg.Region == "" {
+				cfg.Region = "us-east-1"
+			}
+		}
+		return service.StorageProviderInput{Kind: kind, Name: in.Name, Config: cfg,
+			Secret: storage.ProviderSecret{SecretAccessKey: in.SecretKey}}, false
+	}
+	return service.StorageProviderInput{Kind: kind, Name: in.Name, Config: in.Config, Secret: in.Secret}, false
+}
+
+// storagePrivateAddressMessage explains why the wizard refuses a storage
+// endpoint on a private network. Unlike the mail relay, storage settings the
+// wizard cannot test are not saved: a provider is only ever saved after a
+// passing connection test.
+const storagePrivateAddressMessage = "This storage endpoint is on a private network, so the setup wizard cannot use it. " +
+	"Choose the bundled storage, or allow the network with security.storage_allowed_cidrs (BB_SECURITY_STORAGE_ALLOWED_CIDRS) and try again."
+
+// writeSetupStorageError answers a refused storage step.
+func writeSetupStorageError(w http.ResponseWriter, err error, res storage.ProbeResult) {
+	var pf *service.ProbeFailedError
+	switch {
+	case errors.Is(err, service.ErrEndpointBlocked):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": storagePrivateAddressMessage, "code": "private_address"})
+	case storage.IsValidationError(err):
+		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.As(err, &pf):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error": "the storage connection test failed: " + res.Message, "code": "storage_test_failed", "test": res,
+		})
+	default:
+		slog.Error("setup storage step", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to check the storage settings")
+	}
+}
+
+// StorageKinds lists the storage providers the wizard can choose from, with
+// the settings and sign-in methods each takes. "bundled" is the storage
+// configured for this install.
+func (h *SetupHandler) StorageKinds(w http.ResponseWriter, r *http.Request) {
+	bundled := "local"
+	if h.cfg.MinIO.Endpoint != "" {
+		bundled = storage.KindMinIO
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bundled": map[string]any{"kind": bundled, "endpoint_configured": h.cfg.MinIO.Endpoint != ""},
+		"kinds":   storage.KindCatalog(),
+	})
+}
+
+// TestStorage tests storage settings before setup: a real write, read, list
+// and delete of a probe object. kind "bundled" tests the configured storage;
+// any other kind is checked against the SSRF guard first. Unauthenticated
+// until setup completes.
 func (h *SetupHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
 	completed, _ := h.isSetupCompleted(r.Context())
 	if completed {
 		writeError(w, http.StatusForbidden, "setup already completed")
 		return
 	}
-
-	var input struct {
-		Endpoint  string `json:"endpoint"`
-		AccessKey string `json:"access_key"`
-		SecretKey string `json:"secret_key"`
-		Bucket    string `json:"bucket"`
-		UseSSL    bool   `json:"use_ssl"`
+	if h.storageAdmin == nil {
+		writeError(w, http.StatusServiceUnavailable, "storage providers cannot be tested here")
+		return
 	}
+	var input setupStorageInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if input.Endpoint == "" {
-		writeError(w, http.StatusBadRequest, "endpoint is required")
-		return
-	}
-
-	// Up-front check for a clear error message. The real guarantee is the
-	// validating dialer handed to the client below, which re-resolves and
-	// pins the connection at dial time.
-	resolveHost := input.Endpoint
-	if h2, _, err := net.SplitHostPort(resolveHost); err == nil {
-		resolveHost = h2
-	}
-	if _, err := netguard.ResolveSafe(r.Context(), resolveHost); err != nil {
-		var blocked *netguard.ErrBlocked
-		if errors.As(err, &blocked) {
-			writePrivateAddressRefused(w)
+	start := time.Now()
+	in, bundled := input.provider()
+	var res storage.ProbeResult
+	kind := in.Kind
+	if bundled {
+		var err error
+		if res, kind, err = h.storageAdmin.TestBootstrap(r.Context()); err != nil {
+			writeInternalError(w, err)
 			return
 		}
-		writeError(w, http.StatusBadRequest, "cannot resolve host")
-		return
-	}
-
-	start := time.Now()
-
-	client, err := minioNew(input.Endpoint, input.AccessKey, input.SecretKey, input.UseSSL)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success":       false,
-			"message":       fmt.Sprintf("Failed to create client: %s", err.Error()),
-			"response_time": time.Since(start).String(),
-		})
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-
-	bucket := input.Bucket
-	if bucket == "" {
-		bucket = "burnerbyte"
-	}
-
-	exists, err := client.BucketExists(ctx, bucket)
-	elapsed := time.Since(start)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success":       false,
-			"message":       fmt.Sprintf("Connection failed: %s", err.Error()),
-			"response_time": elapsed.String(),
-		})
-		return
-	}
-
-	msg := fmt.Sprintf("Connected to %s successfully", input.Endpoint)
-	if exists {
-		msg += fmt.Sprintf(" (bucket '%s' exists)", bucket)
 	} else {
-		msg += fmt.Sprintf(" (bucket '%s' does not exist — will be created on setup)", bucket)
+		var err error
+		if res, err = h.storageAdmin.TestUnsaved(r.Context(), in); err != nil {
+			writeSetupStorageError(w, err, res)
+			return
+		}
 	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"success":       true,
-		"message":       msg,
-		"bucket_exists": exists,
-		"response_time": elapsed.String(),
+		"success":       res.OK,
+		"message":       res.Message,
+		"kind":          kind,
+		"steps":         res.Steps,
+		"response_time": time.Since(start).String(),
 	})
 }
 

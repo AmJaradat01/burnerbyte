@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+  <h2>Stored files move {{.Action}}</h2>
+  <p>A move of stored files on your BurnerByte platform was <strong>{{.Action}}</strong>.</p>
+  <p>{{.Summary}}</p>
+  {{if .Extra}}<p>{{.Extra}}</p>{{end}}
+  <table style="border-collapse: collapse; font-size: 14px;">
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">Target provider</td><td style="padding: 4px 0;">{{.Target}}</td></tr>
+    {{if eq .Mode "move"}}<tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">Source copies</td><td style="padding: 4px 0;">{{.Sources}}</td></tr>{{end}}
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">Move</td><td style="padding: 4px 0; font-family: monospace;">{{.JobID}}</td></tr>
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">By</td><td style="padding: 4px 0;">{{.Actor}}</td></tr>
+    {{if .IP}}<tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">From IP</td><td style="padding: 4px 0;">{{.IP}}</td></tr>{{end}}
+    <tr><td style="padding: 4px 12px 4px 0; color: #6b7280;">When</td><td style="padding: 4px 0;">{{.When}}</td></tr>
+  </table>
+  <p style="color: #6b7280; font-size: 14px;">You receive this because you are the platform owner, the only account that can move stored files. If you did not do this, sign in, review the moves under Settings, Stored files, and the audit log, and change your password.</p>
+</body>
+</html>

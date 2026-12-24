@@ -19,18 +19,24 @@ import (
 // a system admin.
 var ErrLastSystemAdmin = errors.New("cannot remove the last system admin")
 
+// ErrPlatformOwner refuses removing the platform owner's system-admin role:
+// the owner role must be transferred to another system admin first.
+var ErrPlatformOwner = errors.New("this user is the platform owner: transfer the owner role to another system admin first")
+
 // AccountDeletionBlockers lists what must be handed over before an account
 // can be deleted: organizations it is the last owner of, teams it is the
-// last lead of, and whether it is the last system admin.
+// last lead of, whether it is the last system admin, and whether it is the
+// platform owner.
 type AccountDeletionBlockers struct {
 	Orgs            []postgres.AccountOrgRef  `json:"orgs"`
 	Teams           []postgres.AccountTeamRef `json:"teams"`
 	LastSystemAdmin bool                      `json:"last_system_admin"`
+	PlatformOwner   bool                      `json:"platform_owner"`
 }
 
 // Empty reports whether nothing blocks the deletion.
 func (b AccountDeletionBlockers) Empty() bool {
-	return len(b.Orgs) == 0 && len(b.Teams) == 0 && !b.LastSystemAdmin
+	return len(b.Orgs) == 0 && len(b.Teams) == 0 && !b.LastSystemAdmin && !b.PlatformOwner
 }
 
 // AccountDeletionBlockedError refuses an account deletion that would leave
@@ -61,6 +67,9 @@ func (e *AccountDeletionBlockedError) Error() string {
 	}
 	if e.Blockers.LastSystemAdmin {
 		parts = append(parts, "make another user a system admin")
+	}
+	if e.Blockers.PlatformOwner {
+		parts = append(parts, "transfer the platform owner role to another system admin")
 	}
 	return "this account cannot be deleted yet: " + strings.Join(parts, "; ") + " first"
 }
@@ -244,6 +253,11 @@ func (s *AuthService) deleteUserAccountTx(ctx context.Context, userID uuid.UUID)
 				return err
 			}
 			blockers.LastSystemAdmin = n <= 1
+			// Under the system-admin lock, which ownership transfers take
+			// too.
+			if blockers.PlatformOwner, err = postgres.NewPlatformOwnerRepo(tx).IsOwner(ctx, userID); err != nil {
+				return err
+			}
 		}
 		if !blockers.Empty() {
 			return &AccountDeletionBlockedError{Blockers: blockers}
@@ -258,7 +272,8 @@ func (s *AuthService) deleteUserAccountTx(ctx context.Context, userID uuid.UUID)
 }
 
 // guardSystemAdminRemoval takes the system-admin lock inside tx and returns
-// ErrLastSystemAdmin when user is the only system admin. Called before a
+// ErrLastSystemAdmin when user is the only system admin, or ErrPlatformOwner
+// when user is the platform owner (the database refuses that too). Called before a
 // change that clears the flag, under the lock deleteUserAccount takes.
 func (s *AuthService) guardSystemAdminRemoval(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 	if err := postgres.AdvisoryXactLockKey(ctx, tx, postgres.LockSystemAdmins, "all"); err != nil {
@@ -278,6 +293,13 @@ func (s *AuthService) guardSystemAdminRemoval(ctx context.Context, tx pgx.Tx, us
 	}
 	if n <= 1 {
 		return ErrLastSystemAdmin
+	}
+	owner, err := postgres.NewPlatformOwnerRepo(tx).IsOwner(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if owner {
+		return ErrPlatformOwner
 	}
 	return nil
 }

@@ -3,10 +3,11 @@ package worker
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/minio/minio-go/v7"
+	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
@@ -16,20 +17,17 @@ import (
 // implements it.
 type deletionQueue interface {
 	Claim(ctx context.Context, limit int, lease time.Duration) ([]postgres.StorageDeletionItem, error)
-	Complete(ctx context.Context, keys []string) error
-	Fail(ctx context.Context, key, lastError string, retryAt time.Time) error
-	Enqueue(ctx context.Context, keys []string) (int, error)
-	FilterOrphans(ctx context.Context, keys []string) ([]string, error)
+	Complete(ctx context.Context, provider uuid.UUID, keys []string) error
+	Fail(ctx context.Context, provider uuid.UUID, key, lastError string, retryAt time.Time) error
+	Enqueue(ctx context.Context, provider uuid.UUID, keys []string) (int, error)
+	FilterOrphans(ctx context.Context, provider uuid.UUID, keys []string) ([]string, error)
 }
 
-// objectRemover removes one object; *storage.Manager implements it.
-type objectRemover interface {
-	RemoveObject(ctx context.Context, bucket, key string, opts minio.RemoveObjectOptions) error
-}
-
-// objectLister pages through stored objects; *storage.Manager implements it.
-type objectLister interface {
-	ListObjects(ctx context.Context, bucket, prefix, startAfter string, limit int) ([]storage.ObjectInfo, error)
+// providerSet is the registry of connected storage providers;
+// *storage.Manager implements it.
+type providerSet interface {
+	Provider(id uuid.UUID) (storage.Provider, error)
+	IDs() []uuid.UUID
 }
 
 // StorageDeletionConfig tunes the deletion-queue drain.
@@ -76,20 +74,15 @@ func deletionBackoff(attempts int, base, maxDelay time.Duration) time.Duration {
 	return d
 }
 
-// StorageDeletionJob drains storage_deletion_queue: it claims due keys in
-// batches, removes each object from the current storage backend (MinIO or
-// local filesystem, whichever the Manager holds), deletes the queue rows of
-// objects that are gone (an already-missing object counts as gone), and
-// reschedules failures with exponential backoff and the error recorded.
-//
-// bucket is read on every run so a storage hot-reload is followed.
-func StorageDeletionJob(queue deletionQueue, remover objectRemover, bucket func() string, cfg StorageDeletionConfig) func(ctx context.Context) error {
+// StorageDeletionJob drains storage_deletion_queue: it claims due items in
+// batches, removes each object from the provider that holds it, deletes the
+// queue rows of objects that are gone (an already-missing object counts as
+// gone), and reschedules failures with exponential backoff and the error
+// recorded. An item whose provider is unavailable (being reconfigured, or
+// unreachable) is rescheduled the same way.
+func StorageDeletionJob(queue deletionQueue, providers providerSet, cfg StorageDeletionConfig) func(ctx context.Context) error {
 	cfg.normalize()
 	return func(ctx context.Context) error {
-		b := bucket()
-		if b == "" {
-			return nil
-		}
 		processed, removed, failed := 0, 0, 0
 		for processed < cfg.MaxPerRun {
 			if err := ctx.Err(); err != nil {
@@ -102,33 +95,61 @@ func StorageDeletionJob(queue deletionQueue, remover objectRemover, bucket func(
 			if len(items) == 0 {
 				break
 			}
-			var done []string
+			byProvider := map[uuid.UUID][]postgres.StorageDeletionItem{}
+			var order []uuid.UUID
 			for _, it := range items {
-				octx, cancel := context.WithTimeout(ctx, cfg.ObjectTimeout)
-				err := remover.RemoveObject(octx, b, it.StorageKey, minio.RemoveObjectOptions{})
-				cancel()
-				if err == nil || storage.IsNotFound(err) {
-					done = append(done, it.StorageKey)
-					continue
+				if _, ok := byProvider[it.ProviderID]; !ok {
+					order = append(order, it.ProviderID)
 				}
-				failed++
-				retryAt := time.Now().Add(deletionBackoff(it.Attempts, cfg.BaseBackoff, cfg.MaxBackoff))
-				if ferr := queue.Fail(ctx, it.StorageKey, err.Error(), retryAt); ferr != nil {
-					slog.Error("storage deletion: failed to reschedule", "key", it.StorageKey, "error", ferr)
-				}
-				lvl := slog.LevelWarn
-				if it.Attempts+1 >= 10 {
-					lvl = slog.LevelError
-				}
-				slog.Log(ctx, lvl, "storage deletion: remove failed, will retry",
-					"key", it.StorageKey, "attempts", it.Attempts+1, "retry_at", retryAt, "error", err)
+				byProvider[it.ProviderID] = append(byProvider[it.ProviderID], it)
 			}
-			if err := queue.Complete(ctx, done); err != nil {
-				// The objects are gone; the rows will be claimed again after
-				// the lease and the idempotent remove will succeed.
-				slog.Error("storage deletion: failed to dequeue removed keys", "count", len(done), "error", err)
-			} else {
-				removed += len(done)
+			for _, pid := range order {
+				group := byProvider[pid]
+				errs := map[string]error{}
+				p, perr := providers.Provider(pid)
+				if perr != nil {
+					for _, it := range group {
+						errs[it.StorageKey] = perr
+					}
+				} else {
+					keys := make([]string, len(group))
+					for i, it := range group {
+						keys[i] = it.StorageKey
+					}
+					octx, cancel := context.WithTimeout(ctx, cfg.ObjectTimeout)
+					for _, ke := range p.DeleteMany(octx, keys) {
+						if !storage.IsNotFound(ke.Err) {
+							errs[ke.Key] = ke.Err
+						}
+					}
+					cancel()
+				}
+				var done []string
+				for _, it := range group {
+					err, bad := errs[it.StorageKey]
+					if !bad {
+						done = append(done, it.StorageKey)
+						continue
+					}
+					failed++
+					retryAt := time.Now().Add(deletionBackoff(it.Attempts, cfg.BaseBackoff, cfg.MaxBackoff))
+					if ferr := queue.Fail(ctx, pid, it.StorageKey, err.Error(), retryAt); ferr != nil {
+						slog.Error("storage deletion: failed to reschedule", "provider_id", pid, "key", it.StorageKey, "error", ferr)
+					}
+					lvl := slog.LevelWarn
+					if it.Attempts+1 >= 10 {
+						lvl = slog.LevelError
+					}
+					slog.Log(ctx, lvl, "storage deletion: remove failed, will retry",
+						"provider_id", pid, "key", it.StorageKey, "attempts", it.Attempts+1, "retry_at", retryAt, "error", err)
+				}
+				if err := queue.Complete(ctx, pid, done); err != nil {
+					// The objects are gone; the rows will be claimed again after
+					// the lease and the idempotent remove will succeed.
+					slog.Error("storage deletion: failed to dequeue removed keys", "provider_id", pid, "count", len(done), "error", err)
+				} else {
+					removed += len(done)
+				}
 			}
 			processed += len(items)
 			if len(items) < cfg.BatchSize {
@@ -165,58 +186,80 @@ func (c *OrphanSweepConfig) normalize() {
 	}
 }
 
-// OrphanSweepJob finds objects in storage with no attachment row — leaked
-// before the deletion queue existed, or left behind by a crash between
-// upload and insert — and enqueues them for deletion. It examines at most
-// MaxPerRun objects per run, resuming from where the previous run stopped
-// and wrapping around after a complete pass, so a very large bucket is
-// covered incrementally. Objects younger than MinAge are skipped: an
-// attachment's object is uploaded moments before its row is inserted.
-func OrphanSweepJob(lister objectLister, queue deletionQueue, bucket func() string, cfg OrphanSweepConfig) func(ctx context.Context) error {
+// OrphanSweepJob finds objects with no attachment row — left behind by a
+// crash between upload and insert, or by a delivery whose upload succeeded
+// and whose insert failed — and enqueues them for deletion from the provider
+// that holds them. Every provider is swept: each keeps its own listing
+// position, and one run examines at most MaxPerRun objects in all, shared
+// between the providers and resuming where the previous run stopped, so a
+// very large bucket is covered incrementally. Objects younger than MinAge
+// are skipped: an attachment's object is uploaded moments before its row is
+// inserted.
+func OrphanSweepJob(providers providerSet, queue deletionQueue, cfg OrphanSweepConfig) func(ctx context.Context) error {
 	cfg.normalize()
-	cursor := "" // only touched by the job goroutine; Manager runs a job serially
-	lastBucket := ""
+	// Only touched by the job goroutine; Manager runs a job serially.
+	cursors := map[uuid.UUID]string{}
+	next := 0 // the provider the next run starts with
 	return func(ctx context.Context) error {
-		b := bucket()
-		if b == "" {
+		ids := providers.IDs()
+		if len(ids) == 0 {
 			return nil
 		}
-		if b != lastBucket {
-			cursor, lastBucket = "", b
+		for id := range cursors {
+			if !slices.Contains(ids, id) {
+				delete(cursors, id)
+			}
+		}
+		budget := cfg.MaxPerRun
+		per := budget / len(ids)
+		if per < cfg.PageSize {
+			per = cfg.PageSize
 		}
 		examined, enqueued := 0, 0
 		cutoff := time.Now().Add(-cfg.MinAge)
-		for examined < cfg.MaxPerRun {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			page, err := lister.ListObjects(ctx, b, cfg.Prefix, cursor, cfg.PageSize)
+		start := next % len(ids)
+		next = start + 1
+		for i := 0; i < len(ids) && examined < budget; i++ {
+			pid := ids[(start+i)%len(ids)]
+			p, err := providers.Provider(pid)
 			if err != nil {
-				return err
+				slog.Warn("storage orphan sweep: provider unavailable, skipped", "provider_id", pid, "error", err)
+				continue
 			}
-			var candidates []string
-			for _, o := range page {
-				if o.LastModified.Before(cutoff) && strings.HasPrefix(o.Key, cfg.Prefix) {
-					candidates = append(candidates, o.Key)
-				}
-			}
-			if len(candidates) > 0 {
-				orphans, err := queue.FilterOrphans(ctx, candidates)
-				if err != nil {
+			seen := 0
+			for seen < per && examined < budget {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
-				n, err := queue.Enqueue(ctx, orphans)
+				page, token, err := p.List(ctx, cfg.Prefix, cursors[pid], cfg.PageSize)
 				if err != nil {
-					return err
+					slog.Warn("storage orphan sweep: listing failed", "provider_id", pid, "error", err)
+					break
 				}
-				enqueued += n
+				var candidates []string
+				for _, o := range page {
+					if o.LastModified.Before(cutoff) && strings.HasPrefix(o.Key, cfg.Prefix) {
+						candidates = append(candidates, o.Key)
+					}
+				}
+				if len(candidates) > 0 {
+					orphans, err := queue.FilterOrphans(ctx, pid, candidates)
+					if err != nil {
+						return err
+					}
+					n, err := queue.Enqueue(ctx, pid, orphans)
+					if err != nil {
+						return err
+					}
+					enqueued += n
+				}
+				seen += len(page)
+				examined += len(page)
+				cursors[pid] = token
+				if token == "" {
+					break // full pass of this provider complete; start over next time
+				}
 			}
-			examined += len(page)
-			if len(page) < cfg.PageSize {
-				cursor = "" // full pass complete; start over next run
-				break
-			}
-			cursor = page[len(page)-1].Key
 		}
 		if enqueued > 0 {
 			slog.Info("storage orphan sweep: orphaned objects queued for deletion", "count", enqueued, "examined", examined)

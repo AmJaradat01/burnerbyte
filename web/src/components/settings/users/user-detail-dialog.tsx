@@ -19,10 +19,12 @@ import { UserAuthMigration } from "./user-auth-migration";
  * the viewer may edit depends on who they are: a system admin edits anyone's
  * profile, anyone edits their own, and an org admin manages a member's role.
  */
-export function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole, canDeactivate, children }: {
+export function UserDetailDialog({ user: u, orgId, isYou, isPlatformOwner = false, isAdmin, canChangeRole, canDeactivate, children }: {
   user: MergedUser;
   orgId: string;
   isYou: boolean;
+  /** The platform owner: cannot be deleted or demoted until the role is handed on. */
+  isPlatformOwner?: boolean;
   isAdmin: boolean;
   canChangeRole: boolean;
   canDeactivate: boolean;
@@ -130,7 +132,7 @@ export function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole
         </DialogHeader>
 
         <div key={opening} className="space-y-6">
-          <UserProfileHeader user={u} isYou={isYou} />
+          <UserProfileHeader user={u} isYou={isYou} isPlatformOwner={isPlatformOwner} />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-6">
@@ -156,7 +158,7 @@ export function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole
             <div>
               <h3 className="text-sm font-semibold mb-3">Admin Controls</h3>
               <div className="space-y-3 bg-muted/40 rounded-lg p-4">
-                <UserAdminControls form={form} setField={setField} isYou={isYou} sessionsError={sessionsError} />
+                <UserAdminControls form={form} setField={setField} isYou={isYou} isPlatformOwner={isPlatformOwner} sessionsError={sessionsError} />
                 <div className="border-t" />
                 <UserAuthMigration user={u} onDone={() => setOpen(false)} />
               </div>
@@ -166,7 +168,7 @@ export function UserDetailDialog({ user: u, orgId, isYou, isAdmin, canChangeRole
           {/* Save and the danger zone */}
           <div className="flex items-center justify-between pt-2 border-t">
             <div className="flex gap-2">
-              {isAdmin && !isYou && <UserDangerActions user={u} onForceLogout={forceLogout} onDelete={remove} />}
+              {isAdmin && !isYou && <UserDangerActions user={u} isPlatformOwner={isPlatformOwner} onForceLogout={forceLogout} onDelete={remove} />}
             </div>
             {dirty && (
               <Button onClick={save} disabled={update.isPending || !!sessionsError} className="gap-2">

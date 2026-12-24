@@ -32,5 +32,21 @@ export const WEBHOOK_HOST = env("E2E_WEBHOOK_HOST", "");
 export const WEBHOOK_TLS_CERT = env("E2E_WEBHOOK_TLS_CERT", "");
 export const WEBHOOK_TLS_KEY = env("E2E_WEBHOOK_TLS_KEY", "");
 
+/** The stack's MinIO at the endpoint the API and smtpd are configured with
+ *  (trusted as the deployment's own storage, so no private range has to be
+ *  allowed), with credentials that may create buckets: the second storage
+ *  provider the suite adds through the settings UI. */
+export const STORAGE_ENDPOINT = env("E2E_STORAGE_ENDPOINT", "minio:9000");
+export const STORAGE_ACCESS_KEY = env("E2E_STORAGE_ACCESS_KEY", "bbe2e-root");
+export const STORAGE_SECRET_KEY = env("E2E_STORAGE_SECRET_KEY", "bbe2e-root-secret");
+
 /** One password for every account the suite creates. Meets the default policy. */
 export const PASSWORD = "E2e-Passw0rd!";
+
+/** A second bucket for moving stored files between providers, as the API
+ *  reaches it (the bundled MinIO's address, so it counts as the deployment's
+ *  own storage), with credentials allowed to write to it. */
+export const ARCHIVE_ENDPOINT = env("E2E_ARCHIVE_ENDPOINT", "minio:9000");
+export const ARCHIVE_BUCKET = env("E2E_ARCHIVE_BUCKET", "burnerbyte-archive");
+export const ARCHIVE_ACCESS_KEY = env("E2E_ARCHIVE_ACCESS_KEY", "bbe2e-archive");
+export const ARCHIVE_SECRET_KEY = env("E2E_ARCHIVE_SECRET_KEY", "bbe2e-archive-secret");

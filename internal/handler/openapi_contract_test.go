@@ -11,6 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/storage"
+	"github.com/amjaradat01/burnerbyte/internal/webhook"
 )
 
 // The path/method check in docs/openapi_sync_test.go cannot see a body that
@@ -35,6 +39,10 @@ type schemaContract struct {
 }
 
 var schemaContracts = []schemaContract{
+	{schema: "WebhookEventPayload", typ: reflect.TypeOf(webhook.EventPayload{})},
+	{schema: "OutboxCounts", typ: reflect.TypeOf(postgres.OutboxCounts{})},
+	{schema: "OutboxEvent", typ: reflect.TypeOf(postgres.OutboxEvent{})},
+	{schema: "OutboxDeadEvent", typ: reflect.TypeOf(postgres.OutboxDeadEvent{})},
 	{schema: "SSOProviderInput", typ: reflect.TypeOf(ssoProviderRequest{}),
 		notInSchema: []string{"id", "linked_user_count", "created_at", "updated_at"}},
 	{schema: "OrgSettingsUpdate", typ: reflect.TypeOf(domain.OrgSettings{})},
@@ -59,6 +67,36 @@ var schemaContracts = []schemaContract{
 	{schema: "BulkResult", typ: reflect.TypeOf(domain.BulkResult{})},
 	{schema: "BulkAssignRequest", typ: reflect.TypeOf(domain.BulkAssignRequest{})},
 	{schema: "ActivityRange", typ: reflect.TypeOf(domain.ActivityRange{})},
+	{schema: "StorageProviderConfig", typ: reflect.TypeOf(storage.ProviderConfig{})},
+	{schema: "StorageProviderSecret", typ: reflect.TypeOf(storage.ProviderSecret{})},
+	{schema: "StorageProviderInput", typ: reflect.TypeOf(service.StorageProviderInput{})},
+	{schema: "StorageProviderTestInput", typ: reflect.TypeOf(storageProviderTestRequest{})},
+	{schema: "PlatformOwnerCandidate", typ: reflect.TypeOf(postgres.OwnerCandidate{})},
+	{schema: "StorageProviderCreateInput", typ: reflect.TypeOf(storageProviderCreateRequest{})},
+	{schema: "StorageProviderUpdateInput", typ: reflect.TypeOf(storageProviderUpdateRequest{})},
+	{schema: "StorageConfirmInput", typ: reflect.TypeOf(storageConfirmRequest{})},
+	{schema: "PlatformOwnerTransferInput", typ: reflect.TypeOf(ownerTransferRequest{})},
+	{schema: "StorageProvider", typ: reflect.TypeOf(service.StorageProviderView{})},
+	{schema: "StorageUsage", typ: reflect.TypeOf(postgres.ProviderUsage{})},
+	{schema: "StorageProbeResult", typ: reflect.TypeOf(storage.ProbeResult{})},
+	{schema: "StorageProbeStep", typ: reflect.TypeOf(storage.ProbeStep{})},
+	{schema: "StorageKind", typ: reflect.TypeOf(storage.KindInfo{})},
+	{schema: "StoredFile", typ: reflect.TypeOf(postgres.InventoryEntry{})},
+	{schema: "StoredFileMove", typ: reflect.TypeOf(postgres.InventoryMove{})},
+	{schema: "StoredFileTotals", typ: reflect.TypeOf(postgres.InventoryTotals{})},
+	{schema: "StoredFileFilter", typ: reflect.TypeOf(service.StoredFileFilter{})},
+	{schema: "StorageMigration", typ: reflect.TypeOf(postgres.MigrationJob{})},
+	{schema: "StorageMigrationFilterSnapshot", typ: reflect.TypeOf(postgres.InventoryFilter{})},
+	{schema: "StorageMigrationSelection", typ: reflect.TypeOf(postgres.MigrationSelection{})},
+	{schema: "StorageMigrationStats", typ: reflect.TypeOf(postgres.MigrationStats{})},
+	{schema: "StorageMigrationProgress", typ: reflect.TypeOf(service.MigrationProgress{})},
+	{schema: "StorageMigrationItem", typ: reflect.TypeOf(postgres.MigrationItem{})},
+	{schema: "StorageMigrationCreateInput", typ: reflect.TypeOf(migrationCreateRequest{})},
+	{schema: "StorageMigrationSelectionInput", typ: reflect.TypeOf(service.MigrationSelectionInput{})},
+	{schema: "StorageSourceDeletionInput", typ: reflect.TypeOf(service.SourceDeletionInput{})},
+	{schema: "StorageMigrationControlInput", typ: reflect.TypeOf(migrationControlRequest{})},
+	{schema: "PlatformOwner", typ: reflect.TypeOf(postgres.PlatformOwner{})},
+	{schema: "SetupStorageInput", typ: reflect.TypeOf(setupStorageInput{})},
 }
 
 type oaSchema struct {

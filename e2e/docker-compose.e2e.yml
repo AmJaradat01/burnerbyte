@@ -9,8 +9,13 @@
 #   - Rate limits and per-user caps raised (stack.env).
 #   - A test CA that api and smtpd trust, and the one internal address of the
 #     webhook receiver the suite starts, allowed as a webhook target.
+#   - Known MinIO root credentials, for the second provider the suite adds.
+#     No storage address range is allowed: the suite's providers are buckets
+#     on the bundled MinIO, which is trusted as the deployment's own storage.
 #   - The repository's .env is not read: a developer's local settings must not
 #     change what the suite runs against.
+#   - A second bucket on the bundled MinIO, with its own user, so the suite
+#     can move stored files between two providers.
 #
 # Every value comes from scripts/e2e.sh.
 
@@ -28,6 +33,9 @@ x-e2e-app: &e2e-app
 services:
   api:
     <<: *e2e-app
+    depends_on:
+      minio-archive:
+        condition: service_completed_successfully
 
   smtpd:
     <<: *e2e-app
@@ -44,3 +52,24 @@ services:
     ports:
       - "127.0.0.1:${E2E_MAILPIT_PORT:?}:8025"
     restart: unless-stopped
+
+  minio-archive:
+    image: burnerbyte-minio:2026-02-12-7aac2a2c.1
+    entrypoint: ["/bin/sh", "/e2e/minio-archive.sh"]
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
+      # Set explicitly: the MinIO image defines MINIO_ROOT_PASSWORD_FILE
+      # itself, so the script's default would never apply.
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/burnerbyte/minio_root_password
+      ARCHIVE_BUCKET: ${E2E_ARCHIVE_BUCKET:?}
+      ARCHIVE_USER: ${E2E_ARCHIVE_ACCESS_KEY:?}
+      ARCHIVE_PASSWORD: ${E2E_ARCHIVE_SECRET_KEY:?}
+    volumes:
+      - ${E2E_DIR:?}/minio-archive.sh:/e2e/minio-archive.sh:ro
+      - ./deploy:/deploy:ro
+      - secrets:/run/secrets/burnerbyte:ro
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    restart: "no"
