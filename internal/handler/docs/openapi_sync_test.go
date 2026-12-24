@@ -24,6 +24,7 @@ var routeSources = []string{
 	"../auth.go",
 	"../try.go",
 	"../storage_admin.go",
+	"../storage_migration.go",
 }
 
 // Routes served at the root rather than under the /api/v1 server entry, and so

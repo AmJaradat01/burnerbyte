@@ -2015,7 +2015,11 @@
               "name_taken",
               "not_system_admin",
               "owner_changed",
-              "session_revoked_reauth"
+              "session_revoked_reauth",
+              "invalid_migration",
+              "migration_active",
+              "migration_state",
+              "provider_move_in_progress"
             ]
           },
           "objects": {
@@ -2028,6 +2032,10 @@
           },
           "test": {
             "$ref": "#/components/schemas/StorageProbeResult"
+          },
+          "kept_copies": {
+            "type": "integer",
+            "description": "provider_in_use: source copies a finished move kept on the provider."
           }
         }
       },
@@ -2086,6 +2094,666 @@
             "deprecated": true
           }
         }
+      },
+      "StoredFileFilter": {
+        "type": "object",
+        "properties": {
+          "org_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "inbox_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "provider_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "type_groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "image",
+                "pdf",
+                "document",
+                "spreadsheet",
+                "archive",
+                "text",
+                "calendar",
+                "audio",
+                "video",
+                "email",
+                "other"
+              ]
+            }
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Exact content type, without parameters."
+          },
+          "older_than_days": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Files received at least this many days ago."
+          },
+          "newer_than_days": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Files received within this many days."
+          },
+          "created_from": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_to": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "min_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "max_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "search": {
+            "type": "string",
+            "description": "Part of the file name, case-insensitive."
+          }
+        },
+        "description": "Which stored files to include. Every field narrows the set; an empty filter matches every stored file. Relative ages are resolved to dates when a move starts."
+      },
+      "StoredFileMove": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "copying"
+            ]
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "nullable": true,
+        "description": "The active move this file is waiting for or being copied by, if any."
+      },
+      "StoredFile": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "attachment"
+            ]
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "org_name": {
+            "type": "string"
+          },
+          "inbox_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "inbox_address": {
+            "type": "string"
+          },
+          "email_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email_subject": {
+            "type": "string"
+          },
+          "email_sender": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "type_group": {
+            "type": "string",
+            "enum": [
+              "image",
+              "pdf",
+              "document",
+              "spreadsheet",
+              "archive",
+              "text",
+              "calendar",
+              "audio",
+              "video",
+              "email",
+              "other"
+            ]
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "move": {
+            "$ref": "#/components/schemas/StoredFileMove"
+          }
+        }
+      },
+      "StoredFileTotals": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "by_provider": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "bytes": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "StorageMigrationFilterSnapshot": {
+        "type": "object",
+        "properties": {
+          "org_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "inbox_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "provider_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "type_groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "image",
+                "pdf",
+                "document",
+                "spreadsheet",
+                "archive",
+                "text",
+                "calendar",
+                "audio",
+                "video",
+                "email",
+                "other"
+              ]
+            }
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "created_after": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "created_before": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "min_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "max_size": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "search": {
+            "type": "string"
+          }
+        },
+        "description": "A move's filter as stored, with relative ages resolved to dates."
+      },
+      "StorageMigrationSelection": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "filter": {
+            "$ref": "#/components/schemas/StorageMigrationFilterSnapshot"
+          }
+        },
+        "description": "The files a move covers: explicit IDs, or a filter resolved when the move starts."
+      },
+      "StorageMigration": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "move",
+              "new_files_only"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "paused",
+              "cancelling",
+              "cancelled",
+              "completed",
+              "completed_with_errors",
+              "failed"
+            ]
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "target_provider_name": {
+            "type": "string"
+          },
+          "selection_kind": {
+            "type": "string",
+            "enum": [
+              "ids",
+              "filter",
+              "none"
+            ]
+          },
+          "selection": {
+            "$ref": "#/components/schemas/StorageMigrationSelection"
+          },
+          "include_new_files": {
+            "type": "boolean",
+            "description": "Files stored on another provider while the move runs are moved too (the target is made active when it starts)."
+          },
+          "activated_target": {
+            "type": "boolean"
+          },
+          "snapshot_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "When the filter was resolved to a list of files."
+          },
+          "catchup_passes": {
+            "type": "integer"
+          },
+          "source_deletion": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "delayed",
+              "keep"
+            ]
+          },
+          "source_deletion_days": {
+            "type": "integer",
+            "nullable": true
+          },
+          "concurrency": {
+            "type": "integer"
+          },
+          "bandwidth_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 means unlimited."
+          },
+          "total_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "moved_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "moved_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cancelled_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "StorageMigrationStats": {
+        "type": "object",
+        "properties": {
+          "in_flight": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "remaining_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_last_minute": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kept_sources": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source copies kept on their old provider (source_deletion keep)."
+          },
+          "scheduled_source_deletions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Source copies queued for deletion later."
+          }
+        }
+      },
+      "StorageMigrationProgress": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/StorageMigration"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/StorageMigrationStats"
+          },
+          "rate_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "eta_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true,
+            "description": "Null when it cannot be estimated yet."
+          },
+          "moved_files_stay_moved": {
+            "type": "boolean",
+            "description": "True once cancelled: files already moved stay on the target."
+          }
+        }
+      },
+      "StorageMigrationItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "attachment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "copying",
+              "moved",
+              "skipped",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "error": {
+            "type": "string"
+          },
+          "checksum_sha256": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "StorageMigrationCreateInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "move",
+              "new_files_only"
+            ],
+            "description": "new_files_only makes the target the active provider and moves nothing."
+          },
+          "target_provider_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/StorageMigrationSelectionInput"
+          },
+          "include_new_files": {
+            "type": "boolean"
+          },
+          "activate_target": {
+            "type": "boolean",
+            "description": "Make the target the active provider when the move starts."
+          },
+          "source_deletion": {
+            "$ref": "#/components/schemas/StorageSourceDeletionInput"
+          },
+          "concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32,
+            "description": "Files copied at once. Defaults to storage.move_concurrency."
+          },
+          "bandwidth_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Total copy bandwidth; 0 or absent is unlimited."
+          },
+          "password": {
+            "type": "string",
+            "description": "The owner's password. SSO-only owners re-verify through SSO first and send it empty."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The target provider's name, typed back."
+          }
+        },
+        "required": [
+          "mode",
+          "target_provider_id",
+          "confirm"
+        ]
+      },
+      "StorageMigrationSelectionInput": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "filter": {
+            "$ref": "#/components/schemas/StoredFileFilter"
+          }
+        },
+        "description": "Required in move mode: ids (at most 10000) or a filter, not both. Omit in new_files_only mode."
+      },
+      "StorageSourceDeletionInput": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "immediate",
+              "delayed",
+              "keep"
+            ],
+            "description": "immediate still waits a short safety window so open download links keep working."
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "description": "For delayed."
+          }
+        },
+        "required": [
+          "mode"
+        ]
+      },
+      "StorageMigrationControlInput": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The action's word typed back: pause, resume, cancel, retry, or delete for release-sources."
+          }
+        },
+        "required": [
+          "confirm"
+        ]
       }
     },
     "parameters": {
@@ -8257,7 +8925,7 @@
             "description": "Not found"
           },
           "409": {
-            "description": "provider_active, or provider_in_use with the counts",
+            "description": "provider_active; provider_move_in_progress (a move targets it); or provider_in_use with the counts, including source copies a move kept",
             "content": {
               "application/json": {
                 "schema": {
@@ -8676,6 +9344,979 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "List stored files",
+        "description": "Every stored file (email attachments), with its organization, inbox, email and provider, and any move it is part of. Keyset paginated: pass next_cursor back as cursor with the same filter and sort. Any system admin.",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Repeat or comma-separate for several.",
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "inbox_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "pdf",
+                  "document",
+                  "spreadsheet",
+                  "archive",
+                  "text",
+                  "calendar",
+                  "audio",
+                  "video",
+                  "email",
+                  "other"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "content_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the file name."
+          },
+          {
+            "name": "older_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newer_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "min_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "created_desc",
+                "created_asc",
+                "size_desc",
+                "size_asc"
+              ],
+              "default": "created_desc"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StoredFile"
+                      }
+                    },
+                    "next_cursor": {
+                      "type": "string",
+                      "description": "Absent on the last page."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed filter or cursor (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/totals": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Count stored files",
+        "description": "How many stored files match the filter and their total size, in all and per provider. Any system admin.",
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "description": "Repeat or comma-separate for several.",
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "inbox_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "pdf",
+                  "document",
+                  "spreadsheet",
+                  "archive",
+                  "text",
+                  "calendar",
+                  "audio",
+                  "video",
+                  "email",
+                  "other"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": true
+          },
+          {
+            "name": "content_type",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the file name."
+          },
+          {
+            "name": "older_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "newer_than_days",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "created_from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "created_to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "min_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredFileTotals"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed filter (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/orgs": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Organizations and file types for the stored-file filters",
+        "responses": {
+          "200": {
+            "description": "Choices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "orgs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "type_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "image",
+                          "pdf",
+                          "document",
+                          "spreadsheet",
+                          "archive",
+                          "text",
+                          "calendar",
+                          "audio",
+                          "video",
+                          "email",
+                          "other"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/files/inboxes": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Find inboxes for the stored-file filter",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the address."
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Up to 20 inboxes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "inboxes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "address": {
+                            "type": "string"
+                          },
+                          "org_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed org_id"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Move history",
+        "description": "Moves, newest first, and the one that is active now. Any system admin.",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Return moves older than this one."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "History",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migrations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageMigration"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    },
+                    "active": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "default_concurrency": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed before or limit"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Start a move (platform owner)",
+        "description": "Moves the selected files to the target provider in the background, or, in mode new_files_only, makes the target the active provider and moves nothing. The target's saved settings are tested first. Each file is copied, read back and checked (size and SHA-256), then switched over; downloads keep working throughout. Only one move runs at a time. Requires the password (or a fresh SSO re-verification) and the target's name typed back. Audited and the owner is emailed. Rate limited like connection tests.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageMigrationCreateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migration": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "test": {
+                      "$ref": "#/components/schemas/StorageProbeResult"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_migration, password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Target provider not found"
+          },
+          "409": {
+            "description": "migration_active: another move is running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "storage_test_failed: the target did not pass its connection test",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Move progress",
+        "description": "A move with live progress: counts, bytes, rate over the last minute and estimated time left. Poll it with If-None-Match; an unchanged answer is 304. Any system admin.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageMigrationProgress"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Unchanged since the ETag sent"
+          },
+          "400": {
+            "description": "Malformed ID"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}/items": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Files in a move, by state",
+        "description": "state=failed (the default) is the failure report, with each file's last error and attempts.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "copying",
+                "moved",
+                "skipped",
+                "failed",
+                "cancelled"
+              ],
+              "default": "failed"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Return files after this item id."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StorageMigrationItem"
+                      }
+                    },
+                    "has_more": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed parameters, or an unknown state (code invalid_migration)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, or an API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/migrations/{jobId}/{action}": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Control a move (platform owner)",
+        "description": "pause, resume or cancel a move; retry its failed files; or release-sources to delete the source copies a finished move kept. Cancelling stops new copies; files already moved stay on the target and keep working. Requires the password (or a fresh SSO re-verification) and the action's word typed back. Audited and the owner is emailed.",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pause",
+                "resume",
+                "cancel",
+                "retry",
+                "release-sources"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageMigrationControlInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "migration": {
+                      "$ref": "#/components/schemas/StorageMigration"
+                    },
+                    "count": {
+                      "type": "integer",
+                      "format": "int64",
+                      "description": "retry: files queued again; release-sources: copies queued for deletion."
+                    },
+                    "moved_files_stay_moved": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "password_required or confirmation_mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or an unknown action"
+          },
+          "409": {
+            "description": "migration_state: the action does not apply in the move's current state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
                 }
               }
             }
