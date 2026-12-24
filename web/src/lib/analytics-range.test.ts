@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   DEFAULT_RANGE, addDays, formatBytesShort, addMonths, bucketAxisLabel, bucketLabel, comparisonRows, dateInZone, daysBetween,
   earliestSelectableDay, exportFilename, formatDelta, formatPct, isIsoDate, monthGrid, parseRangeParams,
@@ -31,10 +31,10 @@ describe("formatPct", () => {
     expect(formatPct(v)).toBe(want);
   });
 
-  it("never prints Infinity or NaN", () => {
+  it("never prints Infinity or NaN", async () => {
     expect(formatPct(Infinity)).toBe("");
     expect(formatPct(NaN)).toBe("");
-    fc.assert(fc.property(fc.double({ noNaN: true, min: -1e9, max: 1e9 }), (v) => {
+    await fc.assert(fc.property(fc.double({ noNaN: true, min: -1e9, max: 1e9 }), (v) => {
       const s = formatPct(v);
       return !/Infinity|NaN/.test(s) && s.endsWith("%") && s.length <= 7;
     }));
@@ -83,8 +83,8 @@ describe("formatDelta", () => {
     expect(formatDelta(metric({ current: 7, previous: 7, delta: 0, delta_pct: 0, change: "flat" })).description).toBe("No change from the previous period (7)");
   });
 
-  it("agrees with the sign of the delta for any values", () => {
-    fc.assert(fc.property(fc.nat(1e9), fc.nat(1e9), fc.boolean(), (cur, prev, hib) => {
+  it("agrees with the sign of the delta for any values", async () => {
+    await fc.assert(fc.property(fc.nat(1e9), fc.nat(1e9), fc.boolean(), (cur, prev, hib) => {
       const delta = cur - prev;
       const change = prev === 0 ? (cur === 0 ? "flat" : "new") : delta > 0 ? "up" : delta < 0 ? "down" : "flat";
       const d = formatDelta(metric({ current: cur, previous: prev, delta, delta_pct: prev === 0 ? (cur === 0 ? 0 : null) : (delta / prev) * 100, change, higher_is_better: hib }));
@@ -126,13 +126,13 @@ describe("range state in the URL", () => {
     expect(rangeSearch(params(""), DEFAULT_RANGE)).toBe("");
   });
 
-  it("round-trips any range through the URL", () => {
+  it("round-trips any range through the URL", async () => {
     const day = fc.date({ min: new Date("2000-01-01T00:00:00Z"), max: new Date("2099-12-31T00:00:00Z"), noInvalidDate: true }).map((d) => d.toISOString().slice(0, 10));
     const state: fc.Arbitrary<RangeState> = fc.oneof(
       fc.constantFrom<RangeState>({ preset: "24h" }, { preset: "7d" }, { preset: "30d" }, { preset: "90d" }, { preset: "12m" }),
       fc.tuple(day, day).map(([a, b]) => ({ preset: "custom" as const, from: a < b ? a : b, to: a < b ? b : a })),
     );
-    fc.assert(fc.property(state, fc.constantFrom("", "team=x", "team=x&range=7d"), (s, other) => {
+    await fc.assert(fc.property(state, fc.constantFrom("", "team=x", "team=x&range=7d"), (s, other) => {
       const back = parseRangeParams(params(rangeSearch(params(other), s).replace(/^\?/, "")));
       return sameRange(back, s);
     }));
