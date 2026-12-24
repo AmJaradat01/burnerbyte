@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -451,23 +452,42 @@ func (h *StorageAdminHandler) Activate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uc := auth.GetUser(r.Context())
-	previous := ""
-	if list, err := h.svc.List(r.Context()); err == nil {
-		for _, p := range list {
-			if p.Active {
-				previous = p.Name
-			}
-		}
-	}
+	previous := h.activeName(r.Context())
 	v, res, err := h.svc.Activate(r.Context(), uc.UserID, id)
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
-	auditRecordEnhanced(r, uuid.Nil, "admin.storage_provider_activated", "storage_provider", v.ID, v.Name,
-		providerAudit(v, map[string]any{"previous_active": previous}))
-	h.notify(r, "activated", v)
+	h.recordActivation(r, v, previous, nil)
 	writeJSON(w, http.StatusOK, map[string]any{"provider": v, "test": res})
+}
+
+// activeName is the name of the active provider, or "" when it cannot be
+// read.
+func (h *StorageAdminHandler) activeName(ctx context.Context) string {
+	list, err := h.svc.List(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, p := range list {
+		if p.Active {
+			return p.Name
+		}
+	}
+	return ""
+}
+
+// recordActivation audits and emails a provider becoming the active one.
+// Activating it from the providers list and switching to it from Stored
+// files ("new files only", or a move that activates its target) record the
+// same entry and send the same email; extra says where it came from.
+func (h *StorageAdminHandler) recordActivation(r *http.Request, v *service.StorageProviderView, previous string, extra map[string]any) {
+	meta := map[string]any{"previous_active": previous}
+	for k, val := range extra {
+		meta[k] = val
+	}
+	auditRecordEnhanced(r, uuid.Nil, "admin.storage_provider_activated", "storage_provider", v.ID, v.Name, providerAudit(v, meta))
+	h.notify(r, "activated", v)
 }
 
 // Remove deletes a provider. The active provider and providers that still

@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { SectionHeading } from "@/components/settings/system/section-heading";
+import { sectionHref } from "@/components/settings/settings-sections";
 import { consumeReauthResult } from "@/lib/reauth";
 import {
   EMPTY_FILTER, EMPTY_SELECTION, KIND_LABELS, MAX_SELECTED_IDS, filterKey, formatBytes, isFiltered, plural, selectionTotals,
@@ -109,8 +110,8 @@ export function StoredFilesSection() {
           <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
             {isOwner ? (
               <p className="text-sm text-muted-foreground">
-                Add, test or remove providers in{" "}
-                <Link href="/settings?section=system" className="text-primary underline-offset-4 hover:underline">System settings</Link>.
+                Add, test, activate or remove providers in{" "}
+                <Link href={sectionHref("storage")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">Storage</Link>.
               </p>
             ) : (
               <p className="flex items-start gap-2 text-sm text-muted-foreground">

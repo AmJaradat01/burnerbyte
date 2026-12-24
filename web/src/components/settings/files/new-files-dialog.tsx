@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { useStartMove } from "@/hooks/use-stored-files";
 import { KIND_LABELS, newFilesOnlyBody, targetChoices, type StorageProviderSummary } from "@/lib/stored-files";
+import { sectionHref } from "@/components/settings/settings-sections";
 import { useReverify } from "./reverify";
 
 interface NewFilesDialogProps {
@@ -22,7 +23,9 @@ interface NewFilesDialogProps {
 
 /**
  * "New files only": the chosen provider becomes the active one, so new files
- * are stored there, and nothing already stored moves.
+ * are stored there, and nothing already stored moves. The same switch as
+ * Activate in Settings → Storage: the server tests the provider again first,
+ * and records and emails it the same way.
  */
 export function NewFilesDialog(props: NewFilesDialogProps) {
   return (
@@ -48,10 +51,10 @@ function NewFilesBody({ onOpenChange, providers, reauthenticated }: NewFilesDial
     setError("");
     try {
       await start.mutateAsync(newFilesOnlyBody(target.id, reverify.password, confirm.trim()));
-      toast.success(`New files are now stored on ${target.name}`, { description: "Files already stored stay where they are." });
+      toast.success(`${target.name} is now active`, { description: "New files are stored there. Files already stored stay where they are." });
       onOpenChange(false);
     } catch (err) {
-      const msg = reverify.failure(err, "Couldn't switch the active provider");
+      const msg = reverify.failure(err, "Couldn't activate the provider");
       if (msg === null) onOpenChange(false);
       else setError(msg);
     }
@@ -62,14 +65,17 @@ function NewFilesBody({ onOpenChange, providers, reauthenticated }: NewFilesDial
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2"><FilePlus2 className="h-5 w-5" aria-hidden="true" /> New files only</DialogTitle>
         <DialogDescription>
-          Store new files on another provider from now on. Nothing already stored is moved, and those files keep working from where they are.
+          Make another provider the active one: every attachment received from now on is stored there. Files already stored are not
+          moved and keep working from where they are. The provider&apos;s saved settings are tested again first; if the test fails,
+          nothing changes. This is the same as Activate in{" "}
+          <Link href={sectionHref("storage")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">Storage</Link>.
         </DialogDescription>
       </DialogHeader>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (canSubmit) void submit(); }}>
         {choices.length === 0 ? (
           <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground">
-            There is no other provider to switch to. Add one and test it in{" "}
-            <Link href="/settings?section=system" className="text-primary underline-offset-4 hover:underline">System settings</Link>.
+            There is no other provider to make active. Add one and test it in{" "}
+            <Link href={sectionHref("storage")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">Storage</Link>.
           </p>
         ) : (
           <fieldset className="space-y-2">
@@ -99,7 +105,7 @@ function NewFilesBody({ onOpenChange, providers, reauthenticated }: NewFilesDial
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={start.isPending}>Cancel</Button>
           <Button type="submit" disabled={!canSubmit} className="gap-1.5">
             {start.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {start.isPending ? "Switching…" : "Switch new files"}
+            {start.isPending ? "Testing and activating…" : "Activate"}
           </Button>
         </DialogFooter>
       </form>

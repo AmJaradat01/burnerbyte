@@ -109,7 +109,7 @@ describe("StorageSection", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/New files go here\./)).toBeInTheDocument();
     expect(within(dialog).getByText(/Existing files stay where they are\./)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Stored files/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "Stored files" })).toHaveAttribute("href", "/settings?section=files");
     const go = within(dialog).getByRole("button", { name: "Activate" });
     expect(go).toBeDisabled();
     fireEvent.change(within(dialog).getByLabelText(/to confirm/), { target: { value: "archive" } });
@@ -150,6 +150,7 @@ describe("StorageSection", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(/cannot be removed yet/)).toBeInTheDocument();
     expect(within(dialog).getByText(/7 files .* and 2 files waiting to be deleted/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "Stored files" })).toHaveAttribute("href", "/settings?section=files");
     expect(within(dialog).queryByRole("button", { name: /remove provider/i })).not.toBeInTheDocument();
   });
 

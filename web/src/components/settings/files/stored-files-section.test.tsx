@@ -12,6 +12,7 @@ vi.mock("@/lib/api", async (importActual) => {
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 import { api, ApiError } from "@/lib/api";
+import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth-store";
 import type { User } from "@/types";
 import type { MigrationProgress, StorageMigration, StoredFile } from "@/lib/stored-files";
@@ -111,6 +112,31 @@ describe("StoredFilesSection", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("switches new files to another provider the way Activate does, linking to the providers", async () => {
+    serve();
+    post.mockResolvedValue({ migration: job({ mode: "new_files_only", state: "completed", total_items: 0, activated_target: true }) });
+    renderWithClient(<StoredFilesSection />);
+    await screen.findAllByText("file-1.pdf");
+    expect(screen.getByRole("link", { name: "Storage" })).toHaveAttribute("href", "/settings?section=storage");
+
+    fireEvent.click(screen.getByRole("button", { name: /new files only/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("link", { name: "Storage" })).toHaveAttribute("href", "/settings?section=storage");
+    expect(within(dialog).getByText(/tested again first/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("radio", { name: /archive/i }));
+    const submit = within(dialog).getByRole("button", { name: "Activate" });
+    expect(submit).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText(/to confirm/i), { target: { value: "Archive" } });
+    fireEvent.change(within(dialog).getByLabelText(/your password/i), { target: { value: "hunter2" } });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/admin/storage/migrations", {
+      mode: "new_files_only", target_provider_id: P_ARCHIVE, include_new_files: false, activate_target: true, password: "hunter2", confirm: "Archive",
+    }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Archive is now active", expect.anything()));
+  });
+
   it("shows an empty state, and an error state that retries", async () => {
     serve({ files: [] });
     const { unmount } = renderWithClient(<StoredFilesSection />);
@@ -154,7 +180,7 @@ describe("StoredFilesSection", () => {
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("radio", { name: /archive/i }));
     fireEvent.change(within(dialog).getByLabelText(/to confirm/i), { target: { value: "Archive" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: /switch new files/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Activate" }));
     await waitFor(() => expect(post).toHaveBeenCalledWith("/admin/storage/migrations", expect.objectContaining({ mode: "new_files_only", password: "" })));
     expect(await within(dialog).findByRole("button", { name: /sign in again with okta/i })).toBeInTheDocument();
     post.mockResolvedValueOnce({ redirect_url: "https://idp.example/x" });

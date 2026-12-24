@@ -412,25 +412,30 @@ func (h *StorageMigrationHandler) Create(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	uc := auth.GetUser(r.Context())
+	previous := h.base.activeName(r.Context())
 	res, err := h.svc.Create(r.Context(), uc.UserID, in.CreateMigrationInput)
 	if err != nil {
 		writeMigrationError(w, err)
 		return
 	}
 	j := res.Job
-	action, verb := "admin.storage_migration_started", "started"
 	if j.Mode == postgres.MigrationModeNewFilesOnly {
-		action, verb = "admin.storage_migration_new_files_only", "set to new files only"
+		// Switching new files to another provider is activating it: the
+		// same audit entry and email as Activate on the providers list, plus
+		// the job's own entry for the move history. Nothing moves, so no
+		// move email.
+		auditRecordEnhanced(r, uuid.Nil, "admin.storage_migration_new_files_only", "storage_provider", target.ID, target.Name, service.MigrationAudit(j, nil))
+		h.base.recordActivation(r, target, previous, map[string]any{"via": "new_files_only", "job_id": j.ID.String()})
+		writeJSON(w, http.StatusCreated, map[string]any{"migration": j, "test": res.Test})
+		return
 	}
-	auditRecordEnhanced(r, uuid.Nil, action, "storage_provider", target.ID, target.Name, service.MigrationAudit(j, nil))
+	auditRecordEnhanced(r, uuid.Nil, "admin.storage_migration_started", "storage_provider", target.ID, target.Name, service.MigrationAudit(j, nil))
 	extra := ""
 	if j.ActivatedTarget {
 		extra = target.Name + " is now the active provider: new files are stored there."
-		auditRecordEnhanced(r, uuid.Nil, "admin.storage_provider_activated", "storage_provider", target.ID, target.Name,
-			providerAudit(target, map[string]any{"via": "storage_migration", "job_id": j.ID.String()}))
-		h.base.notify(r, "activated", target)
+		h.base.recordActivation(r, target, previous, map[string]any{"via": "storage_migration", "job_id": j.ID.String()})
 	}
-	h.svc.NotifyMigration(r.Context(), service.MigrationNotice{Action: verb, Job: j, Actor: uc.Email, IP: clientip.From(r), Extra: extra})
+	h.svc.NotifyMigration(r.Context(), service.MigrationNotice{Action: "started", Job: j, Actor: uc.Email, IP: clientip.From(r), Extra: extra})
 	writeJSON(w, http.StatusCreated, map[string]any{"migration": j, "test": res.Test})
 }
 

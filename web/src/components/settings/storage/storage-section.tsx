@@ -15,7 +15,7 @@ import { STORAGE_OVERVIEW_DOCS_URL, storageErrorMessage, type StorageProvider } 
 import { OwnerCard } from "./owner-card";
 import { ProviderCard } from "./provider-card";
 import { ProviderFormDialog, type ProviderFormMode } from "./provider-form-dialog";
-import { ActivateProviderDialog, RemoveProviderDialog } from "./provider-actions";
+import { ActivateProviderDialog, RemoveProviderDialog, StoredFilesLink } from "./provider-actions";
 import { takePendingStorageAction } from "./pending-action";
 
 type Dialog =
@@ -127,7 +127,11 @@ export function StorageSection() {
           )}
           {usage.isError && <p className="text-xs text-muted-foreground" role="status">Live usage could not be loaded; the counts shown are from the provider list.</p>}
 
-          <p className="pt-1 text-xs text-muted-foreground">
+          <p className="pt-1 text-sm text-muted-foreground">
+            Files already stored stay on the provider that holds them. To see them or move them to another provider, open{" "}
+            <StoredFilesLink />.
+          </p>
+          <p className="text-xs text-muted-foreground">
             Every change asks for your password again and is recorded in the audit log, and the owner is emailed.{" "}
             <a href={STORAGE_OVERVIEW_DOCS_URL} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline">
               How storage providers work <ExternalLink className="h-3 w-3" aria-hidden="true" />

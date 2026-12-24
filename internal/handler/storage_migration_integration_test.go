@@ -423,8 +423,15 @@ func TestIntegration_StorageMigration_API(t *testing.T) {
 		if cap.count("admin.storage_migration_new_files_only") != 1 || cap.count("admin.storage_provider_activated") != 1 {
 			t.Fatal("not audited")
 		}
+		// The same activation entry and email as Activate on the providers
+		// list, and no move email: nothing moves.
+		act := cap.find("admin.storage_provider_activated")
+		if act.resourceID != b || act.meta["previous_active"] == "" || act.meta["previous_active"] == bName ||
+			act.meta["via"] != "new_files_only" || act.meta["job_id"] != job["id"] {
+			t.Fatalf("activation audit: %+v", act)
+		}
 		mails := m.mail.take()
-		if len(mails) != 2 {
+		if len(mails) != 1 || mails[0].to != m.owner.email || mails[0].data["Action"] != "activated" {
 			t.Fatalf("alerts: %+v", mails)
 		}
 		if ids := entryIDs(m.getJSON(m.admin, "/admin/storage/files?"+onA, http.StatusOK)); len(ids) != 1 {

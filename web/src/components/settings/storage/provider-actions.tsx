@@ -1,10 +1,22 @@
 "use client";
 
+import type { ReactNode } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { ProbeResultView } from "@/components/storage/probe-result";
 import { useActivateProvider, useRemoveProvider } from "@/hooks/use-storage-providers";
 import { formatBytes, inUseFromError, probeFromError, type StorageProvider } from "@/lib/storage-providers";
+import { sectionHref } from "@/components/settings/settings-sections";
 import { ConfirmIdentityDialog } from "./confirm-identity-dialog";
+
+/** A link to Settings → Stored files, where files are moved between providers. */
+export function StoredFilesLink({ children = "Stored files" }: { children?: ReactNode }) {
+  return (
+    <Link href={sectionHref("files")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">
+      {children}
+    </Link>
+  );
+}
 
 /**
  * Makes a provider the one new files are written to. Its saved settings are
@@ -32,7 +44,7 @@ export function ActivateProviderDialog({ provider, active, open, onOpenChange }:
           <p>
             <strong className="text-foreground">Existing files stay where they are.</strong> They keep being read and deleted on the
             provider that holds them{active && active.usage.objects > 0 ? <> ({active.usage.objects.toLocaleString()} files, {formatBytes(active.usage.bytes)} on {active.name})</> : null}.
-            To move them, use Stored files.
+            To move them, use <StoredFilesLink />.
           </p>
           <p>The provider&apos;s saved settings are tested again first; if the test fails, nothing changes.</p>
         </>
@@ -55,11 +67,17 @@ export function ActivateProviderDialog({ provider, active, open, onOpenChange }:
 }
 
 /** What stops a provider from being removed, from what the list already knows. */
-export function removalBlocker(p: StorageProvider): string | null {
+export function removalBlocker(p: StorageProvider): ReactNode | null {
   if (p.active) return "This is the active provider: new files are stored here. Activate another provider first.";
   const { objects, pending_deletion: pending } = p.usage;
   if (objects > 0 || pending > 0) {
-    return `It still holds ${objects.toLocaleString()} ${objects === 1 ? "file" : "files"} (${formatBytes(p.usage.bytes)}) and ${pending.toLocaleString()} ${pending === 1 ? "file" : "files"} waiting to be deleted. Move its files to another provider from Stored files, or wait until they expire, then remove it.`;
+    return (
+      <>
+        It still holds {objects.toLocaleString()} {objects === 1 ? "file" : "files"} ({formatBytes(p.usage.bytes)}) and{" "}
+        {pending.toLocaleString()} {pending === 1 ? "file" : "files"} waiting to be deleted. Move its files to another provider
+        from <StoredFilesLink />, or wait until they expire, then remove it.
+      </>
+    );
   }
   return null;
 }
