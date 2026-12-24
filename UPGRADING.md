@@ -89,8 +89,9 @@ and is read, downloaded and deleted there, whichever provider is active now.
 So activating a new provider does not move or break old attachments; they
 stay where they are until they expire. A provider cannot be removed while it
 is active, holds attachments, or has objects waiting to be deleted from it
-(the refusal gives the counts). Moving existing files between providers is
-not part of 1.30. Downloads use a short-lived signed link straight to the
+(the refusal gives the counts). Existing files can be moved between
+providers from Settings, Stored files (see "Moving stored files" below).
+Downloads use a short-lived signed link straight to the
 provider where it can sign one, and otherwise go through the API
 (`/emails/{id}/attachments/{aid}/content`); set `storage.signed_links: false`
 (`BB_STORAGE_SIGNED_LINKS=false`) to always serve through the API, for example
@@ -229,6 +230,55 @@ Grant the service account **Storage Object User**
 objects, nothing at project level. `project_id` is needed only with
 `create_bucket`, which also needs `storage.buckets.create`.
 
+### Moving stored files
+
+Settings has a **Stored files** section for system admins: every stored
+file (email attachments) with its organization, inbox, size, age and the
+provider it is on, filtered by organization, type, provider, age and file
+name, with totals. Other system admins can browse it; only the platform
+owner moves files or changes where new files go.
+
+**New files only.** Makes another provider active without moving anything:
+new files go there, old files stay and keep working where they are. This is
+the same as activating a provider, and is audited and emailed as both.
+
+**Moving files.** Select rows, a page, or every file matching the filters
+(the filter is resolved to a list of files when the move starts; "also move
+matching files that arrive while it runs" picks up later ones before it
+finishes). Choose a target whose connection test passed (it is tested again
+before the move starts), what happens to the old copies, how many files to
+copy at once (`storage.move_concurrency`, default 4, at most 32) and an
+optional bandwidth limit; then type the target's name and your password (an
+account without a password signs in again with its identity provider).
+Each file is streamed to the target, read back and checked against the
+source's size and SHA-256, and only then switched over, in a transaction
+that skips it if the file was deleted or changed meanwhile (its copy on the
+target is then queued for deletion). Downloads keep working throughout:
+before the switch from the old provider, after it from the new one. A file
+that fails is retried with backoff (5 attempts); the failure report lists
+each file with its last error, and "Retry failed" queues them again. The move
+can be paused, resumed or cancelled; cancelling stops new copies, and files
+already moved stay moved. Progress (files, bytes, rate and time left) is
+polled every two seconds with an ETag. Only one move runs at a time. The
+mover runs in every API process, claims files with `SKIP LOCKED` and a
+lease, and resumes after a restart or a crash; a file is never copied by two
+processes at once.
+
+**Old copies.** Delete them once each file is moved (still after a safety
+window, `storage.move_source_safety_window`, default 20 minutes and never
+less than the signed-link lifetime plus a minute, so links already handed
+out keep working), after a number of days (1 to 365), or keep them. Deletion
+goes through the existing deletion queue on the old provider. Kept copies
+are listed with the move and can be deleted from its details later; while
+any remain, that provider cannot be removed (the refusal counts them), and
+neither can a provider an active move is copying to.
+
+Every start, pause, resume, cancel, retry, deletion of kept copies and the
+end of each move is audited (`admin.storage_migration_*`) and emailed to the
+owner. The API is under `/admin/storage/files` and
+`/admin/storage/migrations` (see the OpenAPI document); starting a move is
+rate-limited like connection tests (`rate_limit.storage_test`).
+
 ### Migrations and locking
 
 `000064` creates `storage_providers` with the bootstrap provider, and adds
@@ -258,10 +308,23 @@ transaction or report is running against `attachments`. If `000067` is
 interrupted it leaves an invalid index: `DROP INDEX CONCURRENTLY
 idx_attachments_provider_id;` and run the migrations again.
 
+`000069` creates `storage_migration_jobs` and `storage_migration_items` and
+replaces the attachments deletion trigger function so that deleting a file
+also releases any old copy a move kept; it does not touch the rows of
+`attachments`. `000070` to `000072` build three indexes for the Stored files
+page with `CREATE INDEX CONCURRENTLY`: `(created_at, id)`, `(size_bytes, id)`
+and a trigram index on `filename` (`pg_trgm`, already used since 1.29). On
+the same 200,000 rows `000069` took 83–99 ms, `000070` 0.3–1.4 s, `000071`
+0.1–0.3 s and `000072` 0.06–0.7 s, without blocking reads or writes. An
+interrupted build leaves an invalid index: drop it concurrently
+(`idx_attachments_created`, `idx_attachments_size` or
+`idx_attachments_filename_trgm`) and run the migrations again.
+
 ### Rolling back
 
 Before going back to 1.29, make the bootstrap provider active again and make
-sure every attachment is on it (`GET /admin/storage/usage`): the down
+sure every attachment is on it (`GET /admin/storage/usage`; Stored files can
+move them back): the down
 migration of `000064` drops the provider columns, and 1.29 looks for every attachment on
 its one configured backend, so attachments on other providers would no longer
 be found (their objects are left in place). Then run the down migrations to
