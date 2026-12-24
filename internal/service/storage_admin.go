@@ -124,6 +124,12 @@ func (s *StorageAdminService) Owner(ctx context.Context) (*postgres.PlatformOwne
 	return o, err
 }
 
+// TransferCandidates lists the system admins the owner role can be handed
+// to.
+func (s *StorageAdminService) TransferCandidates(ctx context.Context) ([]postgres.OwnerCandidate, error) {
+	return s.owners.TransferCandidates(ctx)
+}
+
 // IsOwner reports whether userID is the platform owner.
 func (s *StorageAdminService) IsOwner(ctx context.Context, userID uuid.UUID) (bool, error) {
 	return s.owners.IsOwner(ctx, userID)
@@ -308,6 +314,29 @@ func (s *StorageAdminService) TestUnsaved(ctx context.Context, in StorageProvide
 		return storage.ProbeResult{}, err
 	}
 	return s.probe(ctx, in.Kind, in.Config, in.Secret, false), nil
+}
+
+// TestEdit tests settings meant to replace a saved provider's, before they
+// are saved: a secret field left empty takes the stored value, exactly as
+// Update merges it, so an edit can be tested without the credential being
+// typed again. The stored secret is never returned.
+func (s *StorageAdminService) TestEdit(ctx context.Context, id uuid.UUID, in StorageProviderInput) (storage.ProbeResult, error) {
+	row, err := s.repo.Get(ctx, id)
+	if err != nil {
+		return storage.ProbeResult{}, err
+	}
+	cur, err := s.source.Record(ctx, row)
+	if err != nil {
+		return storage.ProbeResult{}, err
+	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = cur.Kind
+	}
+	pre, _, _ := storage.Normalize(kind, in.Config, storage.ProviderSecret{})
+	in.Kind = kind
+	in.Secret = storage.MergeSecret(kind, pre, cur.Secret, in.Secret)
+	return s.TestUnsaved(ctx, in)
 }
 
 // savedRecord loads a provider's settings as the registry would use them.

@@ -856,8 +856,9 @@ func (h *AuthHandler) SSOReauthStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // reauthReturnPaths are the app pages an SSO re-authentication may send the
-// browser back to. The first is the default.
-var reauthReturnPaths = []string{"/profile/delete", "/settings"}
+// browser back to. The first is the default. /settings/storage is the
+// storage settings, where the platform owner confirms storage changes.
+var reauthReturnPaths = []string{"/profile/delete", "/settings", "/settings/storage"}
 
 // reauthReturnPath resolves a requested return_to: empty means the default,
 // anything outside reauthReturnPaths is refused (ok == false).

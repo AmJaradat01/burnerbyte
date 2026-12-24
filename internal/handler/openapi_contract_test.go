@@ -65,6 +65,8 @@ var schemaContracts = []schemaContract{
 	{schema: "StorageProviderConfig", typ: reflect.TypeOf(storage.ProviderConfig{})},
 	{schema: "StorageProviderSecret", typ: reflect.TypeOf(storage.ProviderSecret{})},
 	{schema: "StorageProviderInput", typ: reflect.TypeOf(service.StorageProviderInput{})},
+	{schema: "StorageProviderTestInput", typ: reflect.TypeOf(storageProviderTestRequest{})},
+	{schema: "PlatformOwnerCandidate", typ: reflect.TypeOf(postgres.OwnerCandidate{})},
 	{schema: "StorageProviderCreateInput", typ: reflect.TypeOf(storageProviderCreateRequest{})},
 	{schema: "StorageProviderUpdateInput", typ: reflect.TypeOf(storageProviderUpdateRequest{})},
 	{schema: "StorageConfirmInput", typ: reflect.TypeOf(storageConfirmRequest{})},

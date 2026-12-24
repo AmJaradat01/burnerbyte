@@ -665,3 +665,89 @@ func insertAttachmentOn(t *testing.T, pool *pgxpool.Pool, provider uuid.UUID, ke
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, user)
 	})
 }
+
+// An edit is tested before it is saved without the credential being typed
+// again: with provider_id, the empty secret fields take the saved provider's
+// stored values. The stored secret reaches the provider (here, a server that
+// refuses the connection) but never the response.
+func TestIntegration_StorageAdmin_TestEditKeepsStoredSecret(t *testing.T) {
+	rig := newStorageRig(t)
+	cap := installCapture(t)
+	ctx := context.Background()
+	rig.svc = newStorageAdminService(t, rig.pool, &config.Config{}, emulatorGuard{}, rig.mail)
+	h := NewStorageAdminHandler(rig.svc, postgres.NewUserRepo(rig.pool), rig.identity, 5*time.Minute)
+	r := chi.NewRouter()
+	r.Use(auth.RequireSystemAdmin)
+	h.Routes(r, mw.NewRateLimiter(config.RateLimitConfig{}))
+	rig.router = r
+
+	// A port nothing listens on: every connection is refused.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := ln.Addr().String()
+	_ = ln.Close()
+
+	const secret = "kept-secret-0123456789abcdef"
+	enc, _ := appcrypto.NewEncryptor(testEncryptionKey)
+	row := &postgres.StorageProviderRow{Kind: "minio", Name: "Kept " + uuid.NewString()[:6],
+		Config: json.RawMessage(`{"endpoint":"` + endpoint + `","bucket":"kept","auth_mode":"access_key","access_key_id":"AKIAKEPT"}`),
+		Secret: json.RawMessage(`{"secret_access_key":"` + secret + `"}`)}
+	if err := postgres.NewStorageProviderRepo(rig.pool, enc).Create(ctx, row, time.Now(), "ok"); err != nil {
+		t.Fatal(err)
+	}
+	edit := map[string]any{"kind": "minio", "name": row.Name,
+		"config": map[string]any{"endpoint": endpoint, "bucket": "kept-two", "access_key_id": "AKIAKEPT"}}
+
+	// Without provider_id the empty secret is missing.
+	expect(t, rig.do(rig.owner, http.MethodPost, "/admin/storage/providers/test", edit), http.StatusBadRequest, "invalid_settings")
+
+	// With it, the stored secret is used: the settings are valid and the
+	// test reaches the server (which refuses), and nothing secret returns.
+	edit["provider_id"] = row.ID.String()
+	rec := rig.do(rig.owner, http.MethodPost, "/admin/storage/providers/test", edit)
+	body := expect(t, rec, http.StatusOK, "")
+	if body["ok"] != false {
+		t.Fatalf("a refused connection passed: %s", rec.Body.String())
+	}
+	if steps, _ := body["steps"].([]any); len(steps) == 0 {
+		t.Fatalf("no steps: %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Fatal("the stored secret was returned")
+	}
+	a := cap.find("admin.storage_provider_tested")
+	if a == nil || a.meta["provider_id"] != row.ID.String() || a.meta["saved"] != false {
+		t.Fatalf("audit: %+v", a)
+	}
+
+	// Another system admin cannot, and an unknown provider is not found.
+	expect(t, rig.do(rig.admin, http.MethodPost, "/admin/storage/providers/test", edit), http.StatusForbidden, "not_platform_owner")
+	edit["provider_id"] = uuid.NewString()
+	expect(t, rig.do(rig.owner, http.MethodPost, "/admin/storage/providers/test", edit), http.StatusNotFound, "")
+}
+
+// The owner picks the new owner from the other system admins.
+func TestIntegration_StorageAdmin_OwnerCandidates(t *testing.T) {
+	rig := newStorageRig(t)
+	body := expect(t, rig.do(rig.owner, http.MethodGet, "/admin/storage/owner/candidates", nil), http.StatusOK, "")
+	list, _ := body["candidates"].([]any)
+	var sawAdmin bool
+	for _, c := range list {
+		m := c.(map[string]any)
+		switch m["user_id"] {
+		case rig.owner.id.String():
+			t.Fatal("the owner is listed as a candidate")
+		case rig.member.id.String():
+			t.Fatal("a member who is not a system admin is listed")
+		case rig.admin.id.String():
+			sawAdmin = m["email"] == rig.admin.email
+		}
+	}
+	if !sawAdmin {
+		t.Fatalf("the other system admin is missing: %v", list)
+	}
+	expect(t, rig.do(rig.admin, http.MethodGet, "/admin/storage/owner/candidates", nil), http.StatusForbidden, "not_platform_owner")
+	expect(t, rig.do(rig.member, http.MethodGet, "/admin/storage/owner/candidates", nil), http.StatusForbidden, "")
+}
