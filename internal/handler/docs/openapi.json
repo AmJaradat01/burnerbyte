@@ -10266,7 +10266,7 @@
           "Storage"
         ],
         "summary": "Start a move (platform owner)",
-        "description": "Moves the selected files to the target provider in the background, or, in mode new_files_only, makes the target the active provider and moves nothing. The target's saved settings are tested first. Each file is copied, read back and checked (size and SHA-256), then switched over; downloads keep working throughout. Only one move runs at a time. Requires the password (or a fresh SSO re-verification) and the target's name typed back. Audited and the owner is emailed. Rate limited like connection tests.",
+        "description": "Moves the selected files to the target provider in the background, or, in mode new_files_only, makes the target the active provider and moves nothing. The target's saved settings are tested first. Each file is copied, read back and checked (size and SHA-256), then switched over; downloads keep working throughout. Only one move runs at a time. Requires the password (or a fresh SSO re-verification) and the target's name typed back. Audited and the owner is emailed; new_files_only is audited (admin.storage_provider_activated) and emailed exactly as POST /admin/storage/providers/{providerId}/activate, with its own entry in the move history. Rate limited like connection tests.",
         "requestBody": {
           "required": true,
           "content": {
