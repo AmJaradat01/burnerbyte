@@ -4,8 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CheckCircle2, LogOut, Shield, Trash2, XCircle } from "lucide-react";
-import { ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
+import { CheckCircle2, Crown, LogOut, Shield, Trash2, XCircle } from "lucide-react";
+import { OWNER_DELETE_REASON, ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
 
 export interface UserRowActions {
   onChangeRole: (role: string) => void;
@@ -21,9 +21,11 @@ export interface UserRowActions {
  * ARIA state goes on the user's name, a real button that keyboards reach;
  * its click bubbles to the row, which opens the dialog.
  */
-export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactivate, orgRoles, actions, ...triggerProps }: {
+export function UserRow({ user: u, isYou, isPlatformOwner = false, isAdmin, canManageMembers, canDeactivate, orgRoles, actions, ...triggerProps }: {
   user: MergedUser;
   isYou: boolean;
+  /** The platform owner: labelled, and cannot be deleted until the role is handed on. */
+  isPlatformOwner?: boolean;
   isAdmin: boolean;
   canManageMembers: boolean;
   canDeactivate: boolean;
@@ -60,6 +62,7 @@ export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactiva
               </button>
               {isYou && <Badge variant="outline" className="text-[10px] px-1.5 py-0 bg-info/5 border-info/20 text-info">you</Badge>}
               {u.is_system_admin && <Badge variant="default" className="text-[10px] px-1.5 py-0"><Shield className="h-2.5 w-2.5 mr-0.5" />Admin</Badge>}
+              {isPlatformOwner && <Badge variant="warning" className="text-[10px] px-1.5 py-0" title="Platform owner"><Crown className="h-2.5 w-2.5 mr-0.5" aria-hidden="true" />Owner</Badge>}
             </div>
             <p className="text-xs text-muted-foreground font-mono truncate mt-0.5">{u.email}</p>
           </div>
@@ -119,7 +122,12 @@ export function UserRow({ user: u, isYou, isAdmin, canManageMembers, canDeactiva
               onConfirm={actions.onForceLogout}
             />
           )}
-          {!isYou && isAdmin && (
+          {!isYou && isAdmin && isPlatformOwner && (
+            <span title={OWNER_DELETE_REASON}>
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" disabled aria-label={`Delete user (unavailable: ${OWNER_DELETE_REASON})`}><Trash2 className="h-3.5 w-3.5" /></Button>
+            </span>
+          )}
+          {!isYou && isAdmin && !isPlatformOwner && (
             <ConfirmDialog
               trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Delete user" aria-label="Delete user"><Trash2 className="h-3.5 w-3.5" /></Button>}
               title="Delete user?"

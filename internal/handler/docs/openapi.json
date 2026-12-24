@@ -2086,6 +2086,56 @@
             "deprecated": true
           }
         }
+      },
+      "StorageProviderTestInput": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "minio",
+              "local",
+              "s3",
+              "r2",
+              "azure",
+              "gcs"
+            ],
+            "description": "Required unless provider_id is given (then the saved provider's kind)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, unique ignoring case. Defaults to the kind's label."
+          },
+          "config": {
+            "$ref": "#/components/schemas/StorageProviderConfig"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/StorageProviderSecret"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A saved provider whose stored secret fills the secret fields left empty."
+          }
+        }
+      },
+      "PlatformOwnerCandidate": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        }
       }
     },
     "parameters": {
@@ -2203,7 +2253,7 @@
           "Audit"
         ],
         "summary": "List platform-level audit events (system admin)",
-        "description": "Audit events that have no owning organization \u2014 registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
+        "description": "Audit events that have no owning organization — registration, login, password reset, account deletion, and session revocation. Requires a system administrator.",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -2942,7 +2992,7 @@
             "description": "Invalid email or password. The same response is returned for unknown addresses and SSO-only accounts; SSO enforcement and auth-method locks are reported only after a correct password."
           },
           "409": {
-            "description": "Session limit reached \u2014 returns pending token and active sessions list",
+            "description": "Session limit reached — returns pending token and active sessions list",
             "content": {
               "application/json": {
                 "schema": {
@@ -3064,7 +3114,7 @@
             "description": "Invalid or expired pending login token, or (code `login_binding_mismatch`) the token belongs to another browser"
           },
           "409": {
-            "description": "Session limit still exceeded (race condition) \u2014 returns new pending token and updated sessions",
+            "description": "Session limit still exceeded (race condition) — returns new pending token and updated sessions",
             "content": {
               "application/json": {
                 "schema": {
@@ -3717,7 +3767,7 @@
             "description": "SSO provider not configured"
           }
         },
-        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 \u2014 linking is started with `POST /auth/sso/{provider}/link`."
+        "description": "Starts an SSO sign-in by redirecting the browser to the provider. This public route only starts a login; `?intent=link` is rejected with 400 — linking is started with `POST /auth/sso/{provider}/link`."
       }
     },
     "/auth/sso/{provider}/callback": {
@@ -7635,7 +7685,8 @@
                     "type": "string",
                     "enum": [
                       "/profile/delete",
-                      "/settings"
+                      "/settings",
+                      "/settings/storage"
                     ],
                     "default": "/profile/delete",
                     "description": "App page to return to after the provider."
@@ -8020,13 +8071,13 @@
           "Storage"
         ],
         "summary": "Test unsaved provider settings (platform owner)",
-        "description": "Runs the connection test without saving. Rate-limited (rate_limit.storage_test per minute).",
+        "description": "Runs the connection test without saving. With provider_id, secret fields left empty take that saved provider's stored values, as an update would, so an edit can be tested before it is saved without typing the credential again. Rate-limited (rate_limit.storage_test per minute).",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/StorageProviderInput"
+                "$ref": "#/components/schemas/StorageProviderTestInput"
               }
             }
           }
@@ -8067,6 +8118,9 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "provider_id names no provider"
           }
         }
       }
@@ -8553,6 +8607,48 @@
           },
           "404": {
             "description": "No owner (setup not completed)"
+          },
+          "401": {
+            "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"
+          },
+          "403": {
+            "description": "Not a system admin, an API key, a wrong password, or (code not_platform_owner) a system admin who is not the platform owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/storage/owner/candidates": {
+      "get": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "List who the owner role can be transferred to (platform owner)",
+        "description": "The system admins other than the owner, by email.",
+        "responses": {
+          "200": {
+            "description": "Candidates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PlatformOwnerCandidate"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "Not signed in, or the session was signed out after too many failed re-verifications (code session_revoked_reauth)"

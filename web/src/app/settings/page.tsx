@@ -14,6 +14,7 @@ import { RolesTab } from "@/components/settings/roles-tab";
 import { GeneralSection } from "@/components/settings/general-section";
 import { SSOProvidersSection } from "@/components/settings/sso/sso-providers-section";
 import { SystemSection } from "@/components/settings/system/system-section";
+import { StorageSection } from "@/components/settings/storage/storage-section";
 import { SettingsNav } from "@/components/settings/settings-nav";
 import { UnsavedChangesProvider } from "@/components/settings/unsaved-changes";
 import { navGroupSizes, visibleSections, type SettingsSectionKey } from "@/components/settings/settings-sections";
@@ -82,6 +83,8 @@ function SectionContent({ section, org, onOrgSaved }: { section: SettingsSection
       return <RolesTab />;
     case "sso":
       return <SSOProvidersSection />;
+    case "storage":
+      return <StorageSection />;
     case "system":
       return <SystemSection />;
   }

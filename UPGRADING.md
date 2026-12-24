@@ -40,6 +40,17 @@ transfers started at once one wins and the other is refused with
 `owner_changed`. Other system admins keep read access to storage: the
 provider list, usage, the owner and the read-only connection check.
 
+**Settings → Storage** is where the owner does all of this in the web app:
+the providers with their usage and last test, a form for each kind and
+sign-in method with a connection test that shows each step (saving needs a
+passing test of exactly those settings), Activate and Remove with the name
+typed back, and Transfer ownership. Other system admins see the same page
+read-only, naming the owner, and user management labels the owner and says
+why they cannot be deleted or demoted. Editing a saved provider tests the
+changed settings with its stored secret, so a secret need not be typed again
+(`provider_id` on `POST /admin/storage/providers/test`), and `GET
+/admin/storage/owner/candidates` lists the system admins the role can go to.
+
 **Every change is protected.** Adding, editing, activating and removing a
 provider, and transferring the owner role, need the owner's password again
 (the same re-verification and failure limit as password changes,
@@ -111,8 +122,10 @@ other provider lives only in the database. A change made through the API is
 broadcast, and the API and smtpd processes rebuild their clients without a
 restart.
 
-**The setup wizard** can choose the first provider (API only in this
-release): `GET /api/v1/setup/storage/kinds` lists the kinds, and
+**The setup wizard** chooses the first provider in its Object Storage step:
+the bundled storage is selected, and any other kind must pass a connection
+test before the wizard goes on. Through the API, `GET
+/api/v1/setup/storage/kinds` lists the kinds, and
 `/setup/test-storage` and the `storage` step of `/setup/complete` take
 `{kind, name, config, secret}`. Leaving the step out, or `kind: bundled`,
 keeps the bundled storage. Any other choice is SSRF-checked and tested before

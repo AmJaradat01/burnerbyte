@@ -24,6 +24,12 @@ export const deactivateDescription = (who: string) =>
   `${who} will be removed from the organization and all its teams, and their inboxes on this organization's domains will expire. If they belong to no other organization they are also signed out everywhere. The account is preserved for audit purposes.`;
 
 /** The name to show for a user: their display name, else their address. */
+/** Why the platform owner cannot be deleted or lose the system admin role. */
+export const OWNER_DELETE_REASON =
+  "The platform owner cannot be deleted. Transfer the owner role to another system admin first (Settings → Storage).";
+export const OWNER_DEMOTE_REASON =
+  "The platform owner must stay a system admin. Transfer the owner role to another system admin first (Settings → Storage).";
+
 export const userLabel = (u: Pick<User, "display_name" | "email">) => u.display_name || u.email;
 
 /** First letter of the name or address, for the avatar tile. */

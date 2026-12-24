@@ -9,6 +9,8 @@
 #   - Rate limits and per-user caps raised (stack.env).
 #   - A test CA that api and smtpd trust, and the one internal address of the
 #     webhook receiver the suite starts, allowed as a webhook target.
+#   - The Docker address ranges allowed as storage endpoints, and known MinIO
+#     root credentials, for the second provider the suite adds.
 #   - The repository's .env is not read: a developer's local settings must not
 #     change what the suite runs against.
 #
@@ -21,6 +23,9 @@ x-e2e-app: &e2e-app
   environment:
     # Only the receiver the suite starts, at this one address.
     BB_SECURITY_WEBHOOK_ALLOWED_CIDRS: ${E2E_WEBHOOK_HOST:?}/32
+    # The Docker ranges, so the suite can add a second MinIO bucket as a
+    # provider through the settings UI.
+    BB_SECURITY_STORAGE_ALLOWED_CIDRS: ${E2E_STORAGE_ALLOWED_CIDRS:?}
     SSL_CERT_FILE: /e2e-tls/ca.pem
   volumes:
     - ${E2E_TLS_DIR:?}:/e2e-tls:ro

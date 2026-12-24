@@ -46,6 +46,7 @@ func (h *StorageAdminHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Get("/admin/storage/usage", h.Usage)
 	r.Get("/admin/storage/kinds", h.Kinds)
 	r.Get("/admin/storage/owner", h.Owner)
+	r.Get("/admin/storage/owner/candidates", h.OwnerCandidates)
 	r.Post("/admin/storage/providers", h.Create)
 	r.Patch("/admin/storage/providers/{providerId}", h.Update)
 	r.With(rl.StorageTestLimiter).Post("/admin/storage/providers/test", h.TestUnsaved)
@@ -265,6 +266,20 @@ func (h *StorageAdminHandler) Owner(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"owner": o, "you_are_owner": o.UserID == uc.UserID})
 }
 
+// OwnerCandidates lists the system admins the owner can hand the role to.
+// Owner only, like the transfer itself.
+func (h *StorageAdminHandler) OwnerCandidates(w http.ResponseWriter, r *http.Request) {
+	if !h.allow(w, r, rbac.PermPlatformOwnerTransfer) {
+		return
+	}
+	list, err := h.svc.TransferCandidates(r.Context())
+	if err != nil {
+		writeStorageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"candidates": list})
+}
+
 type storageProviderCreateRequest struct {
 	service.StorageProviderInput
 	Password string `json:"password"`
@@ -334,24 +349,44 @@ func (h *StorageAdminHandler) Update(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+type storageProviderTestRequest struct {
+	service.StorageProviderInput
+	// ProviderID names a saved provider whose stored secret fills the
+	// secret fields left empty, as an update would: an edit can be tested
+	// before it is saved without typing the credential again.
+	ProviderID *uuid.UUID `json:"provider_id,omitempty"`
+}
+
 // TestUnsaved runs the connection test (write, read, list, delete of a
 // probe object) on settings that are not saved. Rate-limited.
 func (h *StorageAdminHandler) TestUnsaved(w http.ResponseWriter, r *http.Request) {
 	if !h.allow(w, r, rbac.PermPlatformStorageManage) {
 		return
 	}
-	var in service.StorageProviderInput
+	var in storageProviderTestRequest
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	res, err := h.svc.TestUnsaved(r.Context(), in)
+	var (
+		res storage.ProbeResult
+		err error
+	)
+	meta := map[string]any{"kind": in.Kind, "saved": false}
+	targetID := uuid.Nil
+	if in.ProviderID != nil {
+		targetID = *in.ProviderID
+		meta["provider_id"] = targetID.String()
+		res, err = h.svc.TestEdit(r.Context(), targetID, in.StorageProviderInput)
+	} else {
+		res, err = h.svc.TestUnsaved(r.Context(), in.StorageProviderInput)
+	}
 	if err != nil {
 		writeStorageError(w, err)
 		return
 	}
-	auditRecordEnhanced(r, uuid.Nil, "admin.storage_provider_tested", "storage_provider", uuid.Nil, strings.TrimSpace(in.Name),
-		map[string]any{"kind": in.Kind, "saved": false, "ok": res.OK})
+	meta["ok"] = res.OK
+	auditRecordEnhanced(r, uuid.Nil, "admin.storage_provider_tested", "storage_provider", targetID, strings.TrimSpace(in.Name), meta)
 	writeJSON(w, http.StatusOK, res)
 }
 

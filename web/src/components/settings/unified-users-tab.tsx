@@ -18,6 +18,7 @@ import {
   useOrgMembers,
   useRevokeUserSessions,
 } from "@/hooks/use-org-users";
+import { usePlatformOwner } from "@/hooks/use-storage-providers";
 import { useAuthStore } from "@/stores/auth-store";
 import { useOrgStore } from "@/stores/org-store";
 import { countUsers, filterUsers, mergeUsers, type UsersFilter } from "./users/user-model";
@@ -54,6 +55,9 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
   const changeRole = useChangeMemberRole(orgId);
   const deactivate = useDeactivateMember(orgId);
   const deleteUser = useDeleteUser();
+  // The platform owner cannot be deleted or demoted; system admins read who it is.
+  const { data: ownerState } = usePlatformOwner(isAdmin);
+  const ownerId = ownerState?.owner.user_id;
   const revokeSessions = useRevokeUserSessions();
 
   const isLoading = (isAdmin ? usersLoading : membersLoading) || membersLoading;
@@ -124,10 +128,11 @@ export function UnifiedUsersTab({ orgId }: { orgId: string }) {
                 {filtered.map((u) => {
                   const isYou = u.id === currentUser?.id;
                   return (
-                    <UserDetailDialog key={u.id} user={u} orgId={orgId} isYou={isYou} isAdmin={isAdmin} canChangeRole={canManageMembers} canDeactivate={canDeactivate}>
+                    <UserDetailDialog key={u.id} user={u} orgId={orgId} isYou={isYou} isPlatformOwner={u.id === ownerId} isAdmin={isAdmin} canChangeRole={canManageMembers} canDeactivate={canDeactivate}>
                       <UserRow
                         user={u}
                         isYou={isYou}
+                        isPlatformOwner={u.id === ownerId}
                         isAdmin={isAdmin}
                         canManageMembers={canManageMembers}
                         canDeactivate={canDeactivate}

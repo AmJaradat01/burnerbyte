@@ -120,3 +120,34 @@ func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
+
+// OwnerCandidate is a system admin the owner role can be handed to.
+type OwnerCandidate struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"display_name"`
+}
+
+// TransferCandidates lists the system admins other than the owner, by
+// email: the accounts a transfer may name.
+func (r *PlatformOwnerRepo) TransferCandidates(ctx context.Context) ([]OwnerCandidate, error) {
+	rows, err := r.db.Query(ctx,
+		`SELECT u.id, u.email, u.display_name
+		   FROM users u
+		  WHERE u.is_system_admin
+		    AND NOT EXISTS (SELECT 1 FROM platform_owner p WHERE p.user_id = u.id)
+		  ORDER BY lower(u.email)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OwnerCandidate{}
+	for rows.Next() {
+		var c OwnerCandidate
+		if err := rows.Scan(&c.UserID, &c.Email, &c.DisplayName); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
