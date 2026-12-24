@@ -56,6 +56,9 @@ services:
     environment:
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-burnerbyte-root}
+      # Set explicitly: the MinIO image defines MINIO_ROOT_PASSWORD_FILE
+      # itself, so the script's default would never apply.
+      MINIO_ROOT_PASSWORD_FILE: /run/secrets/burnerbyte/minio_root_password
       ARCHIVE_BUCKET: ${E2E_ARCHIVE_BUCKET:?}
       ARCHIVE_USER: ${E2E_ARCHIVE_ACCESS_KEY:?}
       ARCHIVE_PASSWORD: ${E2E_ARCHIVE_SECRET_KEY:?}
