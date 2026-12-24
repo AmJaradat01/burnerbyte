@@ -84,7 +84,7 @@ export function EventDeliverySection() {
   const busyId = retry.isPending ? retry.variables?.id : discard.isPending ? discard.variables?.id : undefined;
 
   return (
-    <Card>
+    <Card role="region" aria-label="Event delivery">
       <SectionHeading
         icon={Send}
         title="Event delivery"

@@ -49,7 +49,8 @@ describe("EventDeliverySection", () => {
   it("shows a healthy outbox with nothing undelivered", async () => {
     serve([]);
     renderWithClient(<EventDeliverySection />);
-    expect(await screen.findByText("Every event is delivered")).toBeInTheDocument();
+    const region = screen.getByRole("region", { name: "Event delivery" });
+    expect(await within(region).findByText("Every event is delivered")).toBeInTheDocument();
     expect(await screen.findByText("No undelivered events")).toBeInTheDocument();
   });
 
