@@ -51,6 +51,10 @@ MINIO_IMAGE=burnerbyte-minio:2026-02-12-7aac2a2c.1
 PG_PASSWORD=burnerbyte-e2e
 MINIO_USER=bbe2e-root
 MINIO_PASSWORD=bbe2e-root-secret
+# The second bucket the suite moves stored files to (storage-migration.spec.ts).
+ARCHIVE_BUCKET=burnerbyte-archive
+ARCHIVE_USER=bbe2e-archive
+ARCHIVE_PASSWORD=bbe2e-archive-secret
 
 log() { printf '\033[1me2e:\033[0m %s\n' "$*" >&2; }
 die() { log "$*"; exit 1; }
@@ -123,10 +127,14 @@ suite_env() {
   export E2E_MAILPIT_URL="http://localhost:$MAILPIT_PORT"
   export E2E_WEBHOOK_HOST="$host"
   export E2E_WEBHOOK_TLS_CERT="$STATE/tls/receiver.pem" E2E_WEBHOOK_TLS_KEY="$STATE/tls/receiver-key.pem"
+  export E2E_ARCHIVE_BUCKET="$ARCHIVE_BUCKET"
   if [ "$MODE" = compose ]; then
+    # The bundled MinIO as the API reaches it, with the archive bucket's user.
+    export E2E_ARCHIVE_ENDPOINT=minio:9000 E2E_ARCHIVE_ACCESS_KEY="$ARCHIVE_USER" E2E_ARCHIVE_SECRET_KEY="$ARCHIVE_PASSWORD"
     export E2E_MAILER_HOST=mailpit E2E_MAILER_PORT=1025
     export E2E_DATABASE_URL="postgres://burnerbyte:$PG_PASSWORD@127.0.0.1:$PG_PORT/burnerbyte?sslmode=disable"
   else
+    export E2E_ARCHIVE_ENDPOINT="127.0.0.1:$MINIO_PORT" E2E_ARCHIVE_ACCESS_KEY="$MINIO_USER" E2E_ARCHIVE_SECRET_KEY="$MINIO_PASSWORD"
     export E2E_MAILER_HOST=127.0.0.1 E2E_MAILER_PORT="$MAILPIT_SMTP_PORT"
     E2E_DATABASE_URL="$(cat "$STATE/database_url")"
     export E2E_DATABASE_URL
@@ -141,6 +149,7 @@ compose_env() {
   export POSTGRES_PASSWORD="$PG_PASSWORD"
   export E2E_PG_PORT="$PG_PORT" E2E_MAILPIT_PORT="$MAILPIT_PORT"
   export E2E_DIR="$E2E" E2E_TLS_DIR="$STATE/tls" E2E_WEBHOOK_HOST
+  export E2E_ARCHIVE_BUCKET="$ARCHIVE_BUCKET" E2E_ARCHIVE_ACCESS_KEY="$ARCHIVE_USER" E2E_ARCHIVE_SECRET_KEY="$ARCHIVE_PASSWORD"
   E2E_WEBHOOK_HOST="$(cat "$STATE/tls/host")"
 }
 
@@ -196,7 +205,7 @@ local_up() {
   fi
   local_container minio -e MINIO_ROOT_USER="$MINIO_USER" -e MINIO_ROOT_PASSWORD="$MINIO_PASSWORD" \
     --tmpfs /data:size=512m -p "127.0.0.1:$MINIO_PORT:9000" --entrypoint sh "$MINIO_IMAGE" \
-    -c 'mkdir -p /data/burnerbyte && exec minio server /data'
+    -c "mkdir -p /data/burnerbyte /data/$ARCHIVE_BUCKET && exec minio server /data"
   local_container mailpit -e MP_SMTP_AUTH_ACCEPT_ANY=1 -e MP_SMTP_AUTH_ALLOW_INSECURE=1 \
     -p "127.0.0.1:$MAILPIT_PORT:8025" -p "127.0.0.1:$MAILPIT_SMTP_PORT:1025" \
     axllent/mailpit:v1.35.1@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721
