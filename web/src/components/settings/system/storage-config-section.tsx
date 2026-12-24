@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -94,7 +95,10 @@ export function StorageConfigSection() {
                 )}
               </div>
             )}
-            <div className="flex items-center justify-end gap-2 border-t pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4">
+              <Link href="/settings?section=storage" scroll={false} className="text-sm text-primary underline-offset-4 hover:underline">
+                Storage providers and owner
+              </Link>
               <Button variant="outline" size="sm" onClick={test} disabled={testing} className="gap-1.5">
                 {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 {testing ? "Testing…" : "Test Connection"}

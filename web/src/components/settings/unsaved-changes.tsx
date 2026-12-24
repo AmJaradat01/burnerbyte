@@ -59,6 +59,11 @@ export function useUnsavedChangesGuard(): UnsavedChangesContextValue {
   return ctx;
 }
 
+/** The guard when inside an UnsavedChangesProvider, otherwise null (a dialog used on any page). */
+export function useOptionalUnsavedChangesGuard(): UnsavedChangesContextValue | null {
+  return useContext(UnsavedChangesContext);
+}
+
 /** Whether a click on this anchor would navigate away from the current page. */
 export function isLeavingLink(anchor: HTMLAnchorElement, event: MouseEvent, current: Location): boolean {
   if (event.defaultPrevented || event.button !== 0) return false;
