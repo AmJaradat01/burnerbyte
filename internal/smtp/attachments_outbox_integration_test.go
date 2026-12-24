@@ -3,6 +3,7 @@ package smtp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -57,16 +58,39 @@ func TestIntegration_AttachmentsOnActiveProviderCommitWithOutbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The rows' transaction ids are read right after the commit, before the
+	// outbox row is marked done (an UPDATE, which gives it a new one).
+	var emailID uuid.UUID
+	var emailXmin string
+	sideXmin := map[string]string{}
+	rig.handler.afterEmailCommit = func() error {
+		if err := rig.pool.QueryRow(ctx, `SELECT id, xmin::text FROM emails WHERE inbox_id = $1`, ids[0]).Scan(&emailID, &emailXmin); err != nil {
+			return err
+		}
+		for _, c := range []struct {
+			what, q string
+			arg     uuid.UUID
+		}{
+			{"outbox event", `SELECT xmin::text FROM event_outbox WHERE aggregate_id = $1`, emailID},
+			{"notification", `SELECT xmin::text FROM notifications WHERE inbox_id = $1`, ids[0]},
+			{"count delta", `SELECT xmin::text FROM email_count_deltas
+			  WHERE org_id = (SELECT d.org_id FROM inboxes i JOIN domains d ON d.id = i.domain_id WHERE i.id = $1)`, ids[0]},
+		} {
+			var xmin string
+			if err := rig.pool.QueryRow(ctx, c.q, c.arg).Scan(&xmin); err != nil {
+				return fmt.Errorf("%s: %w", c.what, err)
+			}
+			sideXmin[c.what] = xmin
+		}
+		return nil
+	}
 	s := newServer(configForTest(), LimitsFromConfig(configForTest()), rig.handler, sp)
 	if _, err := s.Accept("a@sender.test", addrs, messageWithAttachments(), "203.0.113.5"); err != nil {
 		t.Fatal(err)
 	}
 	s.processJob(0, <-s.queue)
-
-	var emailID uuid.UUID
-	var emailXmin string
-	if err := rig.pool.QueryRow(ctx, `SELECT id, xmin::text FROM emails WHERE inbox_id = $1`, ids[0]).Scan(&emailID, &emailXmin); err != nil {
-		t.Fatal(err)
+	if emailXmin == "" || len(sideXmin) != 3 {
+		t.Fatalf("the rows were not all there right after the commit: email %q, others %v", emailXmin, sideXmin)
 	}
 
 	// Every attachment row names the active provider, and its object is
@@ -104,21 +128,9 @@ func TestIntegration_AttachmentsOnActiveProviderCommitWithOutbox(t *testing.T) {
 	}
 
 	// The outbox event, the notification and the counts committed with them.
-	for _, c := range []struct {
-		what, q string
-		arg     uuid.UUID
-	}{
-		{"outbox event", `SELECT xmin::text FROM event_outbox WHERE aggregate_id = $1`, emailID},
-		{"notification", `SELECT xmin::text FROM notifications WHERE inbox_id = $1`, ids[0]},
-		{"count delta", `SELECT xmin::text FROM email_count_deltas
-		  WHERE org_id = (SELECT d.org_id FROM inboxes i JOIN domains d ON d.id = i.domain_id WHERE i.id = $1)`, ids[0]},
-	} {
-		var xmin string
-		if err := rig.pool.QueryRow(ctx, c.q, c.arg).Scan(&xmin); err != nil {
-			t.Fatalf("%s: %v", c.what, err)
-		}
+	for what, xmin := range sideXmin {
 		if xmin != emailXmin {
-			t.Errorf("%s committed in transaction %s, the email in %s", c.what, xmin, emailXmin)
+			t.Errorf("%s committed in transaction %s, the email in %s", what, xmin, emailXmin)
 		}
 	}
 }
