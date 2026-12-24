@@ -256,10 +256,14 @@ func (r *CounterRepo) EmailReceivedWithEmail(c EmailReceivedCounts) EmailSideWri
 // queue behind its flush.
 const foldEmailCountsSQL = `
 WITH async AS (SELECT set_config('synchronous_commit', 'off', true) AS v),
+taken AS (
+  SELECT id FROM email_count_deltas
+   WHERE (SELECT v FROM async) IS NOT NULL
+   ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
+),
 d AS (
-  DELETE FROM email_count_deltas WHERE id IN (
-    SELECT id FROM email_count_deltas, async WHERE async.v IS NOT NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-  RETURNING org_id, team_id, counted_at, size_bytes, hour, domain_name, sender_domain
+  DELETE FROM email_count_deltas x USING taken WHERE x.id = taken.id
+  RETURNING x.org_id, x.team_id, x.counted_at, x.size_bytes, x.hour, x.domain_name, x.sender_domain
 ),
 org_total AS (
   INSERT INTO org_analytics_counters (org_id, total_emails_received, total_storage_bytes, updated_at)

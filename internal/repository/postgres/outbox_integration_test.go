@@ -311,15 +311,29 @@ func TestIntegration_FoldEmailCounts(t *testing.T) {
 	if _, err := pool.Exec(ctx, "WITH stored AS (SELECT 1 AS id WHERE false) "+w.Query, w.Args...); err != nil {
 		t.Fatal(err)
 	}
-	n, err := counters.FoldEmailCounts(ctx, 2)
-	if err != nil || n != 2 {
+	// A fold applies at most its limit. Other packages' tests may be
+	// recording counts meanwhile, so fold until this test's are applied.
+	if n, err := counters.FoldEmailCounts(ctx, 2); err != nil || n != 2 {
 		t.Fatalf("first fold: %d, %v", n, err)
 	}
-	if n, err = counters.FoldEmailCounts(ctx, 100); err != nil || n < 1 {
-		t.Fatalf("second fold: %d, %v", n, err)
+	mine := func() int {
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM email_count_deltas WHERE org_id = $1`, orgID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if n, _ = counters.FoldEmailCounts(ctx, 100); n != 0 {
-		t.Fatalf("a third fold applied %d records again", n)
+	for i := 0; mine() > 0; i++ {
+		if i == 100 {
+			t.Fatal("the counts were never folded")
+		}
+		if _, err := counters.FoldEmailCounts(ctx, 1000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Folding again applies nothing twice (checked by the totals below).
+	if _, err := counters.FoldEmailCounts(ctx, 1000); err != nil {
+		t.Fatal(err)
 	}
 	for q, want := range map[string]int{
 		`SELECT total_emails_received FROM org_analytics_counters WHERE org_id = $1`:                           3,
