@@ -8,6 +8,7 @@ const blocked = new ApiError("this account cannot be deleted yet", 409, {
     orgs: [{ id: "o1", name: "Acme" }],
     teams: [{ id: "t1", name: "Ops", org_id: "o1", org_name: "Acme" }],
     last_system_admin: true,
+    platform_owner: true,
   },
 });
 
@@ -17,12 +18,13 @@ describe("deletionBlockers", () => {
       orgs: [{ id: "o1", name: "Acme" }],
       teams: [{ id: "t1", name: "Ops", org_id: "o1", org_name: "Acme" }],
       last_system_admin: true,
+      platform_owner: true,
     });
   });
 
   it("fills in missing lists", () => {
     const err = new ApiError("x", 409, { code: "account_deletion_blocked", blockers: { last_system_admin: true } });
-    expect(deletionBlockers(err)).toEqual({ orgs: [], teams: [], last_system_admin: true });
+    expect(deletionBlockers(err)).toEqual({ orgs: [], teams: [], last_system_admin: true, platform_owner: false });
   });
 
   it("ignores other errors", () => {
@@ -39,11 +41,12 @@ describe("describeDeletionBlockers", () => {
       "You are the last owner of Acme: make another member an owner, or delete the organization.",
       "You are the last lead of Ops (Acme): make another member a lead, or delete the team.",
       "You are the only system admin: make another user a system admin first.",
+      "You are the platform owner: transfer the owner role to another system admin first.",
     ]);
   });
 
   it("words them for an admin acting on another account", () => {
-    expect(describeDeletionBlockers({ orgs: [{ id: "o", name: "Beta" }], teams: [], last_system_admin: false }, false))
+    expect(describeDeletionBlockers({ orgs: [{ id: "o", name: "Beta" }], teams: [], last_system_admin: false, platform_owner: false }, false))
       .toEqual(["This user is the last owner of Beta: make another member an owner, or delete the organization."]);
   });
 });
