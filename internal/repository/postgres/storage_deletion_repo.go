@@ -95,7 +95,11 @@ func (r *StorageDeletionRepo) Enqueue(ctx context.Context, provider uuid.UUID, k
 }
 
 // FilterOrphans returns the keys on provider that no attachment row
-// references there and that are not already queued.
+// references there and that are not already queued. A copy a file move is
+// writing (its item pending or copying, on the job's target) and a source
+// copy a move kept are not orphans either; the check is one statement, so
+// it sees a move's copy either before its file switches to it (the item)
+// or after (the attachment row).
 func (r *StorageDeletionRepo) FilterOrphans(ctx context.Context, provider uuid.UUID, keys []string) ([]string, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -103,7 +107,12 @@ func (r *StorageDeletionRepo) FilterOrphans(ctx context.Context, provider uuid.U
 	rows, err := r.db.Query(ctx,
 		`SELECT k FROM unnest($2::text[]) AS k
 		  WHERE NOT EXISTS (SELECT 1 FROM attachments a WHERE a.storage_key = k AND a.provider_id = $1)
-		    AND NOT EXISTS (SELECT 1 FROM storage_deletion_queue q WHERE q.provider_id = $1 AND q.storage_key = k)`,
+		    AND NOT EXISTS (SELECT 1 FROM storage_deletion_queue q WHERE q.provider_id = $1 AND q.storage_key = k)
+		    AND NOT EXISTS (SELECT 1 FROM storage_migration_items it JOIN storage_migration_jobs j ON j.id = it.job_id
+		                     WHERE it.target_key = k AND it.state IN ('pending', 'copying') AND it.target_key IS NOT NULL
+		                       AND j.target_provider_id = $1)
+		    AND NOT EXISTS (SELECT 1 FROM storage_migration_items it
+		                     WHERE it.source_provider_id = $1 AND it.source_key = k AND it.source_state = 'kept')`,
 		provider, keys)
 	if err != nil {
 		return nil, err

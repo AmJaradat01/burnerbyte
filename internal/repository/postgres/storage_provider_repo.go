@@ -31,12 +31,20 @@ var ErrProviderActive = errors.New("the active storage provider cannot be remove
 type ProviderInUseError struct {
 	Objects         int64 // attachment objects stored on it
 	PendingDeletion int64 // objects queued for deletion from it
+	KeptCopies      int64 // source copies a file move kept on it
 }
 
 func (e *ProviderInUseError) Error() string {
-	return fmt.Sprintf("this provider still holds %d stored file(s) and %d file(s) waiting to be deleted; move or delete them first",
-		e.Objects, e.PendingDeletion)
+	msg := fmt.Sprintf("this provider still holds %d stored file(s) and %d file(s) waiting to be deleted", e.Objects, e.PendingDeletion)
+	if e.KeptCopies > 0 {
+		msg += fmt.Sprintf(", and %d copies a file move kept (delete them from the move's page)", e.KeptCopies)
+	}
+	return msg + "; move or delete them first"
 }
+
+// ErrProviderMoveTarget refuses to remove the provider an active file move
+// is copying to.
+var ErrProviderMoveTarget = errors.New("a file move to this provider is in progress; cancel it or let it finish first")
 
 // StorageProviderRow is one row of storage_providers, with the secret
 // decrypted.
@@ -293,12 +301,25 @@ func (r *StorageProviderRepo) Delete(ctx context.Context, id uuid.UUID) error {
 		if active {
 			return ErrProviderActive
 		}
+		var moving bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM storage_migration_jobs
+		  WHERE target_provider_id = $1 AND state IN ('queued', 'running', 'paused', 'cancelling'))`, id).Scan(&moving); err != nil {
+			return err
+		}
+		if moving {
+			return ErrProviderMoveTarget
+		}
 		objects, pending, err := objectCounts(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if objects > 0 || pending > 0 {
-			return &ProviderInUseError{Objects: objects, PendingDeletion: pending}
+		var kept int64
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM storage_migration_items WHERE source_provider_id = $1 AND source_state = 'kept'`,
+			id).Scan(&kept); err != nil {
+			return err
+		}
+		if objects > 0 || pending > 0 || kept > 0 {
+			return &ProviderInUseError{Objects: objects, PendingDeletion: pending, KeptCopies: kept}
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM storage_providers WHERE id = $1`, id)
 		if isForeignKeyViolation(err) {
