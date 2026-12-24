@@ -61,8 +61,9 @@ when it is saved and again on every connection. Loopback, link-local
 private ranges only when listed in `security.storage_allowed_cidrs`
 (`BB_SECURITY_STORAGE_ALLOWED_CIDRS`). This is not applied to the bootstrap
 provider while it is configured by file or environment (you chose that
-address), nor to local-disk providers, whose path may not be a system
-directory.
+address), nor to a `minio` provider pointing at exactly the MinIO endpoint
+the deployment configures (see below), nor to local-disk providers, whose
+path may not be a system directory.
 
 **The API.** Everything is under `/api/v1/admin/storage/` (the full reference
 is the OpenAPI document):
@@ -104,9 +105,14 @@ cannot make the app look for existing objects on a different kind of store.
 Settings the 1.29 editor saved in the database (the `storage` row of
 `system_config`) still apply on top of the file. Once the owner saves the
 bootstrap provider's settings through the API, the database copy wins from
-then on and the `minio:` section is no longer read for it (its endpoint is
-then subject to the SSRF check like any other, so a bundled MinIO on the
-Docker network needs that network listed in `storage_allowed_cidrs`). Every
+then on and the `minio:` section is no longer read for it. Its endpoint
+stays trusted all the same when it is exactly the MinIO host and port the
+deployment configures (`minio.endpoint`, `BB_MINIO_ENDPOINT`): the bundled
+MinIO on the internal Docker network keeps working without listing that
+network in `storage_allowed_cidrs`, and so does any provider of kind `minio`
+added for that same server (another bucket on it, for example). Any other
+internal host, including another port of the same host, is still refused
+unless its range is listed in `storage_allowed_cidrs`. Every
 other provider lives only in the database. A change made through the API is
 broadcast, and the API and smtpd processes rebuild their clients without a
 restart.

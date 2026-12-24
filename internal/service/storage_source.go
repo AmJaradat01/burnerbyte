@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"path/filepath"
+	"strings"
 
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -109,9 +111,59 @@ func (s *StorageProviderSource) Record(ctx context.Context, row *postgres.Storag
 			return rec, fmt.Errorf("storage provider %s credential: %w", row.ID, err)
 		}
 	}
-	// A local directory involves no network; nothing to guard.
-	rec.Trusted = row.Kind == storage.KindLocal
+	// A local directory involves no network; nothing to guard. Nor does the
+	// MinIO the deployment configured, when a provider saved here points at
+	// exactly that server (see TrustedEndpoint).
+	rec.Trusted = row.Kind == storage.KindLocal || s.TrustedEndpoint(row.Kind, rec.Config)
 	return rec, nil
+}
+
+// TrustedEndpoint reports whether a provider of this kind and settings
+// points at the MinIO server the deployment itself configured (the minio:
+// section, BB_MINIO_ENDPOINT): kind minio and exactly the configured host
+// and port. That server was chosen by the operator, not by an API caller,
+// and the bundled one lives on the internal Docker network, so such a
+// provider is not subject to the SSRF guard, before or after the owner
+// saves the bootstrap provider's settings through the API. Every other
+// endpoint, including other hosts on the same network, still is.
+func (s *StorageProviderSource) TrustedEndpoint(kind string, cfg storage.ProviderConfig) bool {
+	if s == nil || s.bootstrap == nil || kind != storage.KindMinIO || cfg.Endpoint == "" {
+		return false
+	}
+	mc := s.bootstrap()
+	if mc.Endpoint == "" {
+		return false
+	}
+	bcfg, _, err := storage.Normalize(storage.KindMinIO, storage.ProviderConfig{
+		Bucket: "burnerbyte", Endpoint: mc.Endpoint, UseSSL: mc.UseSSL, AuthMode: storage.AuthAccessKey,
+		AccessKeyID: "x", Addressing: storage.AddressingAuto,
+	}, storage.ProviderSecret{SecretAccessKey: "x"})
+	if err != nil {
+		return false
+	}
+	want, ok := canonicalHostPort(bcfg.Endpoint, bcfg.UseSSL)
+	if !ok {
+		return false
+	}
+	got, ok := canonicalHostPort(cfg.Endpoint, cfg.UseSSL)
+	return ok && got == want
+}
+
+// canonicalHostPort lowercases the host and fills in the scheme's default
+// port, so "MinIO:80" over http and "minio" compare equal.
+func canonicalHostPort(hostport string, useSSL bool) (string, bool) {
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = hostport, "80"
+		if useSSL {
+			port = "443"
+		}
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "" || port == "" {
+		return "", false
+	}
+	return net.JoinHostPort(host, port), true
 }
 
 // LoadProviders implements storage.RecordSource.

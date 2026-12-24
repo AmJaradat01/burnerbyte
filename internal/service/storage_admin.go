@@ -250,6 +250,9 @@ func (s *StorageAdminService) CheckEndpoints(ctx context.Context, kind string, c
 	if kind == storage.KindLocal {
 		return checkLocalPath(cfg.Path)
 	}
+	if s.trusted(kind, cfg) {
+		return nil
+	}
 	for _, host := range storage.Hosts(kind, cfg, sec) {
 		if _, err := s.guard.ResolveSafe(ctx, host); err != nil {
 			var blocked *netguard.ErrBlocked
@@ -260,6 +263,12 @@ func (s *StorageAdminService) CheckEndpoints(ctx context.Context, kind string, c
 		}
 	}
 	return nil
+}
+
+// trusted reports whether settings point at the MinIO server the
+// deployment configured, which is dialled without the SSRF guard.
+func (s *StorageAdminService) trusted(kind string, cfg storage.ProviderConfig) bool {
+	return s.source != nil && s.source.TrustedEndpoint(kind, cfg)
 }
 
 // checkLocalPath refuses kernel and device filesystems as a storage
@@ -307,7 +316,7 @@ func (s *StorageAdminService) TestUnsaved(ctx context.Context, in StorageProvide
 	if err != nil {
 		return storage.ProbeResult{}, err
 	}
-	return s.probe(ctx, in.Kind, in.Config, in.Secret, false), nil
+	return s.probe(ctx, in.Kind, in.Config, in.Secret, s.trusted(in.Kind, in.Config)), nil
 }
 
 // savedRecord loads a provider's settings as the registry would use them.
@@ -353,7 +362,7 @@ func (s *StorageAdminService) Create(ctx context.Context, actor uuid.UUID, in St
 	if err != nil {
 		return nil, storage.ProbeResult{}, err
 	}
-	res := s.probe(ctx, in.Kind, in.Config, in.Secret, false)
+	res := s.probe(ctx, in.Kind, in.Config, in.Secret, s.trusted(in.Kind, in.Config))
 	if !res.OK {
 		return nil, res, &ProbeFailedError{Result: res}
 	}
@@ -452,7 +461,7 @@ func (s *StorageAdminService) Update(ctx context.Context, actor, id uuid.UUID, u
 			return nil, nil, ErrStorageIdentityChange
 		}
 	}
-	res := s.probe(ctx, in.Kind, in.Config, in.Secret, false)
+	res := s.probe(ctx, in.Kind, in.Config, in.Secret, s.trusted(in.Kind, in.Config))
 	if !res.OK {
 		return nil, &res, &ProbeFailedError{Result: res}
 	}
@@ -640,7 +649,7 @@ func (s *StorageAdminService) PrepareSetupProvider(ctx context.Context, in Stora
 	if err != nil {
 		return in, storage.ProbeResult{}, err
 	}
-	res := s.probe(ctx, in.Kind, in.Config, in.Secret, false)
+	res := s.probe(ctx, in.Kind, in.Config, in.Secret, s.trusted(in.Kind, in.Config))
 	if !res.OK {
 		return in, res, &ProbeFailedError{Result: res}
 	}
