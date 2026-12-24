@@ -124,7 +124,16 @@ interface RequestOptions extends RequestInit {
   // Internal: set on the retried request after a token refresh so a dead
   // session can't trigger an endless refresh loop.
   _retry?: boolean;
+  // Internal: answer a Conditional<T> (see api.getConditional) instead of
+  // the body, so a 304 is a result rather than an error.
+  _conditional?: boolean;
 }
+
+/**
+ * The answer to a conditional GET: the new body and its ETag, or "not
+ * modified" when the server's copy still matches the ETag that was sent.
+ */
+export type Conditional<T> = { modified: true; data: T; etag: string | null } | { modified: false };
 
 /**
  * What a refresh attempt established:
@@ -158,7 +167,7 @@ export function isConcurrentChanges(err: unknown): boolean {
 let refreshPromise: Promise<RefreshOutcome> | null = null;
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-  const { params, _retry, ...init } = opts;
+  const { params, _retry, _conditional, ...init } = opts;
   let url = `${API_BASE}${path}`;
   if (params) {
     const qs = new URLSearchParams(params).toString();
@@ -243,6 +252,8 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     throw new ApiError("session expired", 401, body ?? undefined);
   }
 
+  if (_conditional && res.status === 304) return { modified: false } as T;
+
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     // Every caller shows err.message, so the clear wording for a delete or
@@ -258,6 +269,8 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   if (res.status === 204 || res.headers.get("content-length") === "0") {
     return undefined as T;
   }
+
+  if (_conditional) return { modified: true, data: await res.json(), etag: res.headers.get("ETag") } as T;
 
   return res.json();
 }
@@ -453,6 +466,17 @@ export class ApiError extends Error {
 export const api = {
   get: <T>(path: string, params?: Record<string, string>) =>
     request<T>(path, { params }),
+  /**
+   * A GET that sends etag as If-None-Match and reports a 304 as
+   * { modified: false }, for polling a resource that rarely changes. The
+   * browser's own cache is bypassed so the server sees every poll.
+   */
+  getConditional: <T>(path: string, etag?: string | null) =>
+    request<Conditional<T>>(path, {
+      _conditional: true,
+      cache: "no-store",
+      ...(etag ? { headers: { "If-None-Match": etag } } : {}),
+    }),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: body !== undefined ? JSON.stringify(body) : undefined }),
   patch: <T>(path: string, body?: unknown) =>

@@ -5,7 +5,7 @@ import { Activity, HardDrive, Key, Settings, Shield, Users, type LucideIcon } fr
  * organization; platform sections are for system admins only and work without
  * one, so a system admin can manage the platform with no org of their own.
  */
-export type SettingsSectionKey = "general" | "users" | "roles" | "sso" | "storage" | "system";
+export type SettingsSectionKey = "general" | "users" | "roles" | "sso" | "storage" | "files" | "system";
 
 export interface SettingsSection {
   key: SettingsSectionKey;
@@ -21,6 +21,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "roles", label: "Roles", description: "Org and team roles", icon: Shield, group: "platform" },
   { key: "sso", label: "SSO", description: "Single sign-on providers", icon: Key, group: "platform" },
   { key: "storage", label: "Storage", description: "Storage providers and the platform owner", icon: HardDrive, group: "platform" },
+  { key: "files", label: "Stored files", description: "Files and moves between providers", icon: HardDrive, group: "platform" },
   { key: "system", label: "System", description: "Platform settings and health", icon: Activity, group: "platform" },
 ];
 

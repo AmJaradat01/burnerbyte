@@ -48,6 +48,12 @@ storage:
   # (/api/v1/emails/{id}/attachments/{aid}/content), e.g. when the provider is
   # not reachable from users' browsers.
   signed_links: true
+  # Moving stored files between providers (Settings, Stored files): the
+  # default number of files a move copies at once, and the least time a moved
+  # file's old copy is kept before it is deleted, so downloads that started on
+  # it still finish (raised to the signed-link lifetime plus a minute).
+  move_concurrency: 4
+  move_source_safety_window: 20m
 
 jwt:
   secret: "CHANGE_ME_TO_RANDOM_64_CHARS"

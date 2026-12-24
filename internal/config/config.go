@@ -158,6 +158,14 @@ type StorageConfig struct {
 	// provider can issue one. Off, it always answers with the API's
 	// streaming endpoint (/content), for buckets browsers cannot reach.
 	SignedLinks bool `mapstructure:"signed_links"`
+	// MoveConcurrency is the default number of files a move between
+	// providers copies at once (1-32); each move may choose its own.
+	MoveConcurrency int `mapstructure:"move_concurrency"`
+	// MoveSourceSafetyWindow is the least time a moved file's source copy
+	// is kept before it is deleted, so downloads that started on it (a
+	// stream, or a signed link issued just before the move) still finish.
+	// It is raised to the signed-link lifetime plus a minute when shorter.
+	MoveSourceSafetyWindow time.Duration `mapstructure:"move_source_safety_window"`
 }
 
 type JWTConfig struct {
@@ -759,6 +767,8 @@ func Load() (*Config, error) {
 	v.SetDefault("security.webhook_allowed_cidrs", []string{})
 	v.SetDefault("security.storage_allowed_cidrs", []string{})
 	v.SetDefault("storage.signed_links", true)
+	v.SetDefault("storage.move_concurrency", 4)
+	v.SetDefault("storage.move_source_safety_window", "20m")
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")

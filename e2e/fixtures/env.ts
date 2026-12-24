@@ -41,3 +41,11 @@ export const STORAGE_SECRET_KEY = env("E2E_STORAGE_SECRET_KEY", "bbe2e-root-secr
 
 /** One password for every account the suite creates. Meets the default policy. */
 export const PASSWORD = "E2e-Passw0rd!";
+
+/** A second bucket for moving stored files between providers, as the API
+ *  reaches it (the bundled MinIO's address, so it counts as the deployment's
+ *  own storage), with credentials allowed to write to it. */
+export const ARCHIVE_ENDPOINT = env("E2E_ARCHIVE_ENDPOINT", "minio:9000");
+export const ARCHIVE_BUCKET = env("E2E_ARCHIVE_BUCKET", "burnerbyte-archive");
+export const ARCHIVE_ACCESS_KEY = env("E2E_ARCHIVE_ACCESS_KEY", "bbe2e-archive");
+export const ARCHIVE_SECRET_KEY = env("E2E_ARCHIVE_SECRET_KEY", "bbe2e-archive-secret");

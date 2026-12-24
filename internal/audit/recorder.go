@@ -84,6 +84,15 @@ var SeverityMap = map[string]string{
 	"admin.storage_provider_removed":   "critical",
 	"admin.storage_provider_tested":    "info",
 	"admin.platform_owner_transferred": "critical",
+	// moving stored files between providers
+	"admin.storage_migration_started":          "critical",
+	"admin.storage_migration_new_files_only":   "critical",
+	"admin.storage_migration_paused":           "warning",
+	"admin.storage_migration_resumed":          "warning",
+	"admin.storage_migration_cancelled":        "critical",
+	"admin.storage_migration_retried":          "warning",
+	"admin.storage_migration_sources_released": "critical",
+	"admin.storage_migration_finished":         "info",
 }
 
 // CategoryMap maps action strings to their category classification.
@@ -187,12 +196,20 @@ var CategoryMap = map[string]string{
 	"admin.auth_method_lock_changed": "admin",
 	"user.login_session_conflict":    "auth",
 	// object storage and the platform owner
-	"admin.storage_provider_created":   "admin",
-	"admin.storage_provider_updated":   "admin",
-	"admin.storage_provider_activated": "admin",
-	"admin.storage_provider_removed":   "admin",
-	"admin.storage_provider_tested":    "admin",
-	"admin.platform_owner_transferred": "admin",
+	"admin.storage_provider_created":           "admin",
+	"admin.storage_provider_updated":           "admin",
+	"admin.storage_provider_activated":         "admin",
+	"admin.storage_provider_removed":           "admin",
+	"admin.storage_provider_tested":            "admin",
+	"admin.platform_owner_transferred":         "admin",
+	"admin.storage_migration_started":          "admin",
+	"admin.storage_migration_new_files_only":   "admin",
+	"admin.storage_migration_paused":           "admin",
+	"admin.storage_migration_resumed":          "admin",
+	"admin.storage_migration_cancelled":        "admin",
+	"admin.storage_migration_retried":          "admin",
+	"admin.storage_migration_sources_released": "admin",
+	"admin.storage_migration_finished":         "admin",
 }
 
 // GetSeverity returns the severity for the given action, defaulting to "info".

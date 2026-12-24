@@ -222,6 +222,12 @@ skips the installer entirely.
   last test, adds and edits every kind with each sign-in method, shows each
   step of a connection test, and hands the owner role on; other system admins
   see it read-only
+- A Stored files page listing every attachment with its organization, type,
+  size, age and provider, filtered and paged on the server, from which the
+  platform owner moves files between providers: each file is copied, read
+  back and checked by SHA-256 before it switches over, downloads keep working
+  throughout, and moves resume after a restart and can be paused, cancelled
+  or retried, with the old copies deleted at once, after N days, or kept
 - Domain management with DNS verification, re-verification on a schedule, and a
   recorded verification history
 - Search inside an inbox across sender, display name, subject and body (any
@@ -294,6 +300,7 @@ which are served at the root. 189 operations across 146 paths, in these groups:
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
 | Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
 | Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/transfer` |
+| Stored files | `/admin/storage/files`, `/admin/storage/files/{totals,orgs,inboxes}`, `/admin/storage/migrations`, `.../migrations/{id}`, `.../migrations/{id}/items`, `.../migrations/{id}/{pause,resume,cancel,retry,release-sources}` |
 | WebSocket | `/ws/ticket`, `/ws/inboxes/{id}`, `/ws/notifications`, `/ws/admin-stats` |
 | Docs | `/docs`, `/docs/openapi.json` |
 | Health | `/healthz`, `/readyz`, `/metrics` (root, not under `/api/v1`) |
@@ -432,7 +439,8 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
 `daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
-`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`
+`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`,
+`storage_providers`, `platform_owner`, `storage_migration_jobs`, `storage_migration_items`
 
 </details>
 

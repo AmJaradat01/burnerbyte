@@ -10,13 +10,27 @@
 // api and smtpd reach that MinIO, so tests running meanwhile keep working: a
 // file stays readable from the provider that holds it. A local-disk provider
 // is never made active, as the api and smtpd containers do not share a disk.
+//
+// Moving stored files is driven from the Stored files page: this test's own
+// attachments go from the bundled bucket to a second bucket on the same
+// MinIO and still download afterwards. It sits in this serial file because
+// the last test hands the owner role away for a while.
 
 import fs from "node:fs";
 import type { Page } from "@playwright/test";
 import { test, expect, signIn, uid } from "../fixtures/test";
 import { adminClient, adminCredentials, orgId } from "../fixtures/admin";
 import { ApiError, call, login, register, type Client } from "../fixtures/api";
-import { PASSWORD, STORAGE_ACCESS_KEY, STORAGE_ENDPOINT, STORAGE_SECRET_KEY } from "../fixtures/env";
+import {
+  ARCHIVE_ACCESS_KEY,
+  ARCHIVE_BUCKET,
+  ARCHIVE_ENDPOINT,
+  ARCHIVE_SECRET_KEY,
+  PASSWORD,
+  STORAGE_ACCESS_KEY,
+  STORAGE_ENDPOINT,
+  STORAGE_SECRET_KEY,
+} from "../fixtures/env";
 import { waitForMail } from "../fixtures/mailpit";
 import { sendMail } from "../fixtures/smtp";
 
@@ -147,6 +161,98 @@ test("storage: changes re-verify the owner, need the name typed back, and refuse
   const after = JSON.stringify(await owner.get("/admin/storage/providers"));
   expect(after).not.toContain(secret);
   expect(after).not.toContain("Blocked");
+});
+
+interface StoredFile {
+  id: string;
+  email_id: string;
+  filename: string;
+  provider_id: string;
+  size_bytes: number;
+}
+
+test("storage: the owner moves stored files to a second bucket from the Stored files page; downloads keep working", async ({ page, world }) => {
+  test.setTimeout(120_000);
+  const owner = await adminClient();
+  const { email: ownerEmail } = adminCredentials();
+  const tag = `mv${world.uid}`;
+  const files = async (q: string) => (await owner.get<{ entries: StoredFile[] }>(`/admin/storage/files?${q}`)).entries;
+
+  // Three text attachments and a picture, received over SMTP.
+  const inbox = await world.newInbox(`move-${world.uid}`);
+  const contents = [0, 1, 2].map((i) => `${tag} line ${i}\n`.repeat(40 * (i + 1)));
+  for (const [i, content] of contents.entries()) {
+    await sendMail({ to: inbox.address, subject: `Move ${tag} ${i}`, text: "Attached.", attachments: [{ filename: `${tag}-${i}.txt`, content, contentType: "text/plain" }] });
+  }
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await sendMail({ to: inbox.address, subject: `Move ${tag} photo`, text: "A picture.", attachments: [{ filename: `${tag}-photo.png`, content: png, contentType: "image/png" }] });
+  await expect.poll(async () => (await files(`q=${tag}`)).length, { timeout: 30_000 }).toBe(4);
+  const before = await files(`q=${tag}`);
+  const source = before[0].provider_id;
+  expect(before.every((f) => f.provider_id === source)).toBe(true);
+
+  // A second provider: another bucket on the bundled MinIO, tested on save.
+  const name = `Archive ${world.uid}`;
+  const created = await owner.post<{ provider: Provider; test: { ok: boolean } }>("/admin/storage/providers", {
+    kind: "minio",
+    name,
+    config: { endpoint: ARCHIVE_ENDPOINT, bucket: ARCHIVE_BUCKET, use_ssl: false, access_key_id: ARCHIVE_ACCESS_KEY },
+    secret: { secret_access_key: ARCHIVE_SECRET_KEY },
+    password: PASSWORD,
+  });
+  expect(created.test.ok).toBe(true);
+  const archive = created.provider.id;
+
+  // Browse and filter on the Stored files page.
+  await signIn(page.context(), ownerEmail);
+  await page.goto("/settings?section=files");
+  await page.getByRole("searchbox", { name: "File name" }).fill(tag);
+  const rows = page.getByRole("checkbox", { name: new RegExp(`^Select ${tag}-`) });
+  await expect(rows).toHaveCount(4);
+  await page.getByRole("combobox", { name: "Type" }).click();
+  await page.getByRole("option", { name: "Text", exact: true }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByText(/^3 matching files · /)).toBeVisible();
+
+  // Select the page and move it.
+  await page.getByRole("checkbox", { name: "Select this page" }).click();
+  await expect(page.getByText(/^3 files selected · /)).toBeVisible();
+  await page.getByRole("button", { name: "Move…" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("radio", { name: new RegExp(name) }).check();
+  await dialog.getByRole("radio", { name: "Delete the old copy once each file is moved" }).check();
+  await dialog.getByLabel(/to confirm/).fill(name);
+  await dialog.getByLabel("Your password").fill(PASSWORD);
+  await dialog.getByRole("button", { name: "Move 3 files" }).click();
+  await expect(dialog).toBeHidden();
+
+  // It runs to the end; the history and the list show where the files are now.
+  const history = page.getByRole("table").filter({ hasText: "Old copies" });
+  await expect(history.getByRole("row").filter({ hasText: name }).getByText("Completed")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("row").filter({ hasText: `${tag}-0.txt` })).toContainText(name);
+
+  const moved = await files(`q=${tag}&provider_id=${archive}`);
+  expect(moved.map((f) => f.filename).sort()).toEqual([0, 1, 2].map((i) => `${tag}-${i}.txt`));
+  expect((await files(`q=${tag}&type=image`))[0].provider_id).toBe(source);
+
+  // Downloads still work, from the new bucket.
+  for (const f of moved) {
+    const i = Number(f.filename.match(/-(\d)\.txt$/)![1]);
+    expect(await world.user.client.get<string>(`/emails/${f.email_id}/attachments/${f.id}/content`)).toBe(contents[i]);
+    const link = await world.user.client.get<{ url: string }>(`/emails/${f.email_id}/attachments/${f.id}`);
+    expect(link.url).toContain(`/${ARCHIVE_BUCKET}/`);
+  }
+
+  // Audited, and the owner was emailed when it started and when it finished.
+  const audit = await owner.get<{ data: { action: string; resource_name: string }[] }>("/admin/audit?action=admin.storage_migration_started");
+  expect(audit.data.some((e) => e.resource_name === name)).toBe(true);
+  await waitForMail(ownerEmail, new RegExp(`Stored files move started: ${name}`));
+  await waitForMail(ownerEmail, new RegExp(`Stored files move completed: ${name}`));
+
+  // The source copies are only queued for deletion after a safety window, and
+  // the archive now holds files, so it cannot be removed.
+  const removal = await call("DELETE", `/admin/storage/providers/${archive}`, { confirm: name, password: PASSWORD }, { token: owner.token }, [409]);
+  expect((removal.data as { code: string }).code).toBe("provider_in_use");
 });
 
 test("storage: the owner role moves to another system admin and back, with both emailed", async ({ page }) => {

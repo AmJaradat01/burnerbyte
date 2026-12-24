@@ -325,6 +325,13 @@ func main() {
 	authHandler.SetOptionalAuth(auth.OptionalAuth(tokenMgr, sessionRevCache))
 	orgHandler := handler.NewOrgHandler(orgSvc, authSvc, cfg.Security.ReauthWindow())
 	storageAdminHandler := handler.NewStorageAdminHandler(storageAdminSvc, userRepo, authSvc, cfg.Security.ReauthWindow())
+	// Moving stored files between providers: the inventory, the moves and
+	// the worker that copies them (every API process runs one).
+	storageMigrationRepo := postgres.NewStorageMigrationRepo(pool)
+	storageMigrationSvc := service.NewStorageMigrationService(storageMigrationRepo, postgres.NewStorageInventoryRepo(pool),
+		storageAdminSvc, storageMgr, cfg.Storage.MoveConcurrency)
+	storageMigrationSvc.SetAuditor(auditRecorder)
+	storageMigrationHandler := handler.NewStorageMigrationHandler(storageMigrationSvc, storageAdminHandler)
 	domainHandler := handler.NewDomainHandler(domainSvc, inboxRepo, cfg.SMTP.Hostname)
 	teamHandler := handler.NewTeamHandler(teamSvc)
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)
@@ -600,6 +607,7 @@ func main() {
 			r.Group(func(r chi.Router) {
 				r.Use(auth.RequireSystemAdmin)
 				storageAdminHandler.Routes(r, rateLimiter)
+				storageMigrationHandler.Routes(r, rateLimiter)
 			})
 			r.With(auth.RequireSystemAdmin).Get("/admin/config/mailer", adminHandler.GetMailerConfig)
 			r.With(auth.RequireSystemAdmin).Put("/admin/config/mailer", adminHandler.UpdateMailerConfig)
@@ -1008,10 +1016,22 @@ func main() {
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })
 	addStorageDeletionJobs(wm, cfg, storageMgr, storageDeletionRepo)
+	safety := cfg.Storage.MoveSourceSafetyWindow
+	if minSafety := cfg.Defaults.PresignedURLTTL + time.Minute; safety < minSafety {
+		safety = minSafety
+	}
+	mover := worker.NewStorageMigrationRunner(storageMigrationRepo, storageMgr, storageMigrationSvc,
+		worker.StorageMigrationConfig{SafetyWindow: safety})
 	workersDone := make(chan struct{})
 	go func() {
 		defer close(workersDone)
+		moverDone := make(chan struct{})
+		go func() {
+			defer close(moverDone)
+			mover.Run(workerCtx)
+		}()
 		wm.Start(workerCtx)
+		<-moverDone
 	}()
 
 	go func() {

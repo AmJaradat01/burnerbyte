@@ -151,7 +151,10 @@ func writeStorageError(w http.ResponseWriter, err error) {
 	case errors.As(err, &inUse):
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": err.Error(), "code": "provider_in_use", "objects": inUse.Objects, "pending_deletion": inUse.PendingDeletion,
+			"kept_copies": inUse.KeptCopies,
 		})
+	case errors.Is(err, postgres.ErrProviderMoveTarget):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "provider_move_in_progress"})
 	case errors.Is(err, postgres.ErrProviderActive):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "provider_active"})
 	case errors.Is(err, service.ErrStorageIdentityChange):

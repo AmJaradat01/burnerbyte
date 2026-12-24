@@ -6,8 +6,8 @@ const keys = (s: { key: string }[]) => s.map((x) => x.key);
 describe("visibleSections", () => {
   it("shows org sections to an org admin and platform sections only to a system admin", () => {
     expect(keys(visibleSections({ hasOrg: true, isSysAdmin: false }))).toEqual(["general", "users"]);
-    expect(keys(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual(["general", "users", "roles", "sso", "storage", "system"]);
-    expect(keys(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual(["roles", "sso", "storage", "system"]);
+    expect(keys(visibleSections({ hasOrg: true, isSysAdmin: true }))).toEqual(["general", "users", "roles", "sso", "storage", "files", "system"]);
+    expect(keys(visibleSections({ hasOrg: false, isSysAdmin: true }))).toEqual(["roles", "sso", "storage", "files", "system"]);
     expect(visibleSections({ hasOrg: false, isSysAdmin: false })).toEqual([]);
   });
 });
