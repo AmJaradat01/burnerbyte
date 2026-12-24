@@ -14,6 +14,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
+	"github.com/amjaradat01/burnerbyte/internal/webhook"
 )
 
 // The path/method check in docs/openapi_sync_test.go cannot see a body that
@@ -38,6 +39,10 @@ type schemaContract struct {
 }
 
 var schemaContracts = []schemaContract{
+	{schema: "WebhookEventPayload", typ: reflect.TypeOf(webhook.EventPayload{})},
+	{schema: "OutboxCounts", typ: reflect.TypeOf(postgres.OutboxCounts{})},
+	{schema: "OutboxEvent", typ: reflect.TypeOf(postgres.OutboxEvent{})},
+	{schema: "OutboxDeadEvent", typ: reflect.TypeOf(postgres.OutboxDeadEvent{})},
 	{schema: "SSOProviderInput", typ: reflect.TypeOf(ssoProviderRequest{}),
 		notInSchema: []string{"id", "linked_user_count", "created_at", "updated_at"}},
 	{schema: "OrgSettingsUpdate", typ: reflect.TypeOf(domain.OrgSettings{})},

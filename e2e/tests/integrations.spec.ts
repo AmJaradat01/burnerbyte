@@ -65,7 +65,11 @@ test("webhooks: signed delivery for real mail, then both signatures during a rot
     expect(d1.headers["x-burnerbyte-event"]).toBe("email.received");
     expect(d1.json.event).toBe("email.received");
     expect(d1.json.data.inbox_id).toBe(inbox.id);
-    expect(d1.headers["x-burnerbyte-delivery-id"]).toBeTruthy();
+    // The event id: in the body and a header, and the delivery id is built
+    // from it, so a redelivered event is recognisable.
+    expect(d1.json.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(d1.headers["x-burnerbyte-event-id"]).toBe(d1.json.id);
+    expect(d1.headers["x-burnerbyte-delivery-id"].startsWith(`${d1.json.id}:`)).toBe(true);
     expect(Math.abs(Date.now() / 1000 - Number(d1.headers["x-burnerbyte-timestamp"]))).toBeLessThan(300);
     expect(v1Signatures(d1)).toHaveLength(1);
     expect(signedWith(d1, secret)).toBe(true);

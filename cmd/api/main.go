@@ -600,6 +600,7 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Patch("/admin/users/{userId}", adminHandler.UpdateUser)
 			r.With(auth.RequireSystemAdmin).Post("/admin/users/{userId}/migrate-auth", adminHandler.MigrateAuth)
 			r.With(auth.RequireSystemAdmin).Get("/admin/health", adminHandler.Health)
+			handler.NewOutboxHandler(postgres.NewOutboxRepo(pool)).Routes(r.With(auth.RequireSystemAdmin))
 			r.With(auth.RequireSystemAdmin).Post("/admin/infra/test-smtp", adminHandler.TestSMTP)
 			r.With(auth.RequireSystemAdmin).Post("/admin/infra/test-storage", adminHandler.TestStorage)
 			// Storage providers and the platform owner: system admins read,
@@ -1010,8 +1011,9 @@ func main() {
 				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
 				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
 				ActivityBuckets:   service.EffectiveActivityRetention(cfg.Workers.AnalyticsActivityRetention),
+				OutboxEvents:      cfg.Workers.OutboxRetention,
 			}
-		}, worker.WithActivityPurge(counterRepo)))
+		}, worker.WithActivityPurge(counterRepo), worker.WithOutboxPurge(postgres.NewOutboxRepo(pool))))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })

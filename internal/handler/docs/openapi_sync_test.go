@@ -22,6 +22,7 @@ import (
 var routeSources = []string{
 	"../../../cmd/api/main.go",
 	"../auth.go",
+	"../admin_outbox.go",
 	"../try.go",
 	"../storage_admin.go",
 	"../storage_migration.go",

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -41,25 +44,59 @@ func (r *EmailRepo) Create(ctx context.Context, e *domain.Email) error {
 // store each delivery once, however often it is attempted. The attachments'
 // objects must already be uploaded under their StorageKey.
 func (r *EmailRepo) CreateWithAttachments(ctx context.Context, e *domain.Email, atts []*domain.Attachment) (bool, error) {
+	return r.CreateWithAttachmentsAnd(ctx, e, atts)
+}
+
+// EmailSideWrite is an insert that must commit with a new email, and only
+// when the email is new: its outbox event, notification and analytics
+// counts. Query is an INSERT ... SELECT whose rows come FROM stored, the
+// email row just inserted (with its id column), so it inserts nothing when
+// the email already existed; its placeholders are numbered from $1 for Args.
+type EmailSideWrite struct {
+	Query string
+	Args  []any
+}
+
+var placeholder = regexp.MustCompile(`\$(\d+)`)
+
+// CreateWithAttachmentsAnd is CreateWithAttachments that also performs side
+// in the same transaction. The side writes go in the email's own INSERT
+// statement (as data-modifying WITH clauses), so they cost no extra round
+// trip to the database.
+func (r *EmailRepo) CreateWithAttachmentsAnd(ctx context.Context, e *domain.Email, atts []*domain.Attachment, side ...EmailSideWrite) (bool, error) {
 	db, ok := r.db.(TxStarter)
 	if !ok {
 		return false, errors.New("create email: transactions unavailable")
 	}
+	var q strings.Builder
+	q.WriteString(`WITH stored AS (
+		INSERT INTO emails (id, inbox_id, message_id, from_address, to_address, subject,
+		 body_text, body_html, has_attachments, raw_headers, size_bytes, spam_score, is_read, received_at, expires_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		 ON CONFLICT (id) DO NOTHING
+		 RETURNING id)`)
+	args := []any{e.ID, e.InboxID, e.MessageID, e.FromAddress, e.ToAddress, e.Subject,
+		e.BodyText, e.BodyHTML, e.HasAttachments, e.RawHeaders, e.SizeBytes,
+		e.SpamScore, e.IsRead, e.ReceivedAt, e.ExpiresAt}
+	for i, w := range side {
+		offset := len(args)
+		fmt.Fprintf(&q, ",\n side%d AS (%s)", i, placeholder.ReplaceAllStringFunc(w.Query, func(m string) string {
+			n, _ := strconv.Atoi(m[1:])
+			return "$" + strconv.Itoa(n+offset)
+		}))
+		args = append(args, w.Args...)
+	}
+	q.WriteString("\nSELECT COUNT(*) FROM stored")
+	sql := q.String()
+
 	created := false
 	err := InTx(ctx, db, func(tx pgx.Tx) error {
 		created = false
-		tag, err := tx.Exec(ctx,
-			`INSERT INTO emails (id, inbox_id, message_id, from_address, to_address, subject,
-			 body_text, body_html, has_attachments, raw_headers, size_bytes, spam_score, is_read, received_at, expires_at)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-			 ON CONFLICT (id) DO NOTHING`,
-			e.ID, e.InboxID, e.MessageID, e.FromAddress, e.ToAddress, e.Subject,
-			e.BodyText, e.BodyHTML, e.HasAttachments, e.RawHeaders, e.SizeBytes,
-			e.SpamScore, e.IsRead, e.ReceivedAt, e.ExpiresAt)
-		if err != nil {
+		var n int
+		if err := tx.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
 			return fmt.Errorf("create email: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
+		if n == 0 {
 			return nil
 		}
 		attRepo := NewAttachmentRepo(tx)

@@ -548,6 +548,22 @@ type WorkersConfig struct {
 	// StorageOrphanMinAge: objects younger than this are never treated as
 	// orphans (an upload precedes its row insert by a moment).
 	StorageOrphanMinAge time.Duration `mapstructure:"storage_orphan_min_age"`
+
+	// The event outbox (smtpd): the webhook, audit and realtime events of a
+	// stored email are performed right after the commit; the outbox worker
+	// repeats whatever a crash or an outage left undone.
+	//
+	// OutboxInterval is how often smtpd's outbox worker looks for events
+	// still to perform.
+	OutboxInterval time.Duration `mapstructure:"outbox_interval"`
+	// OutboxBatchSize is how many events one look takes.
+	OutboxBatchSize int `mapstructure:"outbox_batch_size"`
+	// OutboxMaxAge: an event whose effects still fail after this long is
+	// dead-lettered (listed for system admins, who can retry or discard it).
+	OutboxMaxAge time.Duration `mapstructure:"outbox_max_age"`
+	// OutboxRetention: completed events are deleted after this long by the
+	// retention job (0 = keep forever).
+	OutboxRetention time.Duration `mapstructure:"outbox_retention"`
 }
 
 func Load() (*Config, error) {
@@ -790,6 +806,10 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.storage_deletion_interval", "1m")
 	v.SetDefault("workers.storage_orphan_sweep_interval", "1h")
 	v.SetDefault("workers.storage_orphan_min_age", "24h")
+	v.SetDefault("workers.outbox_interval", "5s")
+	v.SetDefault("workers.outbox_batch_size", 100)
+	v.SetDefault("workers.outbox_max_age", "24h")
+	v.SetDefault("workers.outbox_retention", "168h")
 
 	// Map specific env vars to config keys
 	v.BindEnv("database.url", "DATABASE_URL")

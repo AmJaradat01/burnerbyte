@@ -33,6 +33,7 @@ import { NotFoundState } from "@/components/not-found-state";
 import { isForbiddenResource, isMissingResource, retryUnlessMissing } from "@/lib/missing-resource";
 import type { BulkResult, EmailSummary, Email, Inbox, PaginatedResponse } from "@/types";
 import { errorMessage } from "@/lib/errors";
+import { createSeenEvents, liveEventKey } from "@/lib/live-events";
 
 /* ── Countdown ──
    Renders the time remaining as monospace text. Color promotes to destructive
@@ -345,10 +346,17 @@ function InboxDetail() {
   // the current view; one that the active filters exclude is announced with
   // a way to show it. Bulk changes made elsewhere (another tab, the API)
   // refresh the list and close an email that was deleted.
+  // Live events arrive at least once: a repeated email.received refreshes
+  // the list but shows no second toast.
+  const seenEvents = useRef(createSeenEvents());
   const onSocketMessage = useCallback((raw: unknown) => {
     const msg = (raw ?? {}) as SocketMessage;
     qc.invalidateQueries({ queryKey: ["inbox", id] });
     if (msg.type === "email.received") {
+      if (!seenEvents.current.firstTime(liveEventKey(msg))) {
+        qc.invalidateQueries({ queryKey: ["emails", id] });
+        return;
+      }
       if (matchReceivedEmail(msg.data ?? {}, filtersRef.current) === "no-match") {
         toast("New email received", {
           description: "It is hidden by your current filters.",

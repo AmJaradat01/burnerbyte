@@ -14,6 +14,7 @@ import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { createReconnectingSocket } from "@/lib/reconnecting-socket";
 import { errorMessage } from "@/lib/errors";
 import { notificationHref } from "@/lib/notifications";
+import { createSeenEvents, liveEventKey } from "@/lib/live-events";
 
 interface Notification {
   id: string;
@@ -37,6 +38,8 @@ interface LiveNotificationEvent {
     full_address?: string;
     message?: string;
     inbox_id?: string;
+    id?: string;
+    email_id?: string;
     [key: string]: unknown;
   };
 }
@@ -167,9 +170,16 @@ export function NotificationCenter() {
   useEffect(() => {
     if (!userId) return;
 
+    // A repeated event (delivery is at least once) refreshes the data
+    // below but is not announced twice.
+    const seen = createSeenEvents();
     const handle = (raw: unknown) => {
       const data = (raw ?? {}) as LiveNotificationEvent;
       const type = data.type || "info";
+      if (!seen.firstTime(liveEventKey(data))) {
+        qc.invalidateQueries({ queryKey: ["notifications"] });
+        return;
+      }
       let title = "Notification";
       let message = "";
       if (type === "email.received") {

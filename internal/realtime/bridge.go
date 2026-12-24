@@ -3,6 +3,8 @@ package realtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -36,7 +38,15 @@ type InboxEvent struct {
 	// of the inbox should reflect). It is not a user notification and
 	// counts toward no statistics.
 	StreamOnly bool `json:"stream_only,omitempty"`
+	// Stored marks an event whose notification and analytics counts were
+	// stored with the data it announces (smtpd stores an email's in the
+	// email's transaction). Subscribers only forward it to live clients; an
+	// event without it (from an older smtpd) is still recorded by them.
+	Stored bool `json:"stored,omitempty"`
 }
+
+// ErrEventTooLarge is returned by Publish for an event over MaxPublishBytes.
+var ErrEventTooLarge = errors.New("realtime event too large to publish")
 
 // EmailsChangedType is the realtime event published to an inbox's streams
 // after emails in it were marked read or unread or deleted through the API.
@@ -64,18 +74,29 @@ func (p *Publisher) PublishInboxEvent(ctx context.Context, inboxID, userID, orgI
 		SenderDomain: senderDomain, DomainName: domainName, TeamID: teamID, Hour: hour,
 		Message: msg,
 	}
-	data, err := json.Marshal(evt)
-	if err != nil {
-		slog.Error("redis: failed to marshal inbox event", "type", msg.Type, "error", err)
-		return
-	}
-	if len(data) > MaxPublishBytes {
-		slog.Error("redis: inbox event too large, not published", "type", msg.Type, "inbox_id", inboxID, "bytes", len(data))
-		return
-	}
-	if err := p.rdb.Publish(ctx, ChannelInbox, data).Err(); err != nil {
+	if err := p.Publish(ctx, evt); err != nil && !errors.Is(err, ErrEventTooLarge) {
 		slog.Error("redis: failed to publish inbox event", "error", err)
 	}
+}
+
+// Publish puts evt on the inbox channel and returns the error, for a caller
+// that retries (the outbox). An event that cannot be encoded or is over
+// MaxPublishBytes is logged and reported as ErrEventTooLarge (or the
+// encoding error): retrying cannot publish it.
+func (p *Publisher) Publish(ctx context.Context, evt InboxEvent) error {
+	data, err := json.Marshal(evt)
+	if err != nil {
+		slog.Error("redis: failed to marshal inbox event", "type", evt.Message.Type, "error", err)
+		return fmt.Errorf("encode inbox event: %w", err)
+	}
+	if len(data) > MaxPublishBytes {
+		slog.Error("redis: inbox event too large, not published", "type", evt.Message.Type, "inbox_id", evt.InboxID, "bytes", len(data))
+		return ErrEventTooLarge
+	}
+	if err := p.rdb.Publish(ctx, ChannelInbox, data).Err(); err != nil {
+		return fmt.Errorf("publish inbox event: %w", err)
+	}
+	return nil
 }
 
 // PublishInboxChange sends msg to the live streams of inboxID on every API
@@ -120,17 +141,9 @@ func notificationFor(evt InboxEvent) (title, body string, inboxID *uuid.UUID) {
 	m, _ := evt.Message.Data.(map[string]interface{})
 	switch evt.Message.Type {
 	case "email.received":
-		title = "New email received"
 		from, _ := m["from_address"].(string)
 		subj, _ := m["subject"].(string)
-		if subj == "" {
-			subj = "(no subject)"
-		}
-		if from != "" {
-			body = "From: " + from + " — " + subj
-		} else {
-			body = subj
-		}
+		title, body = EmailNotification(from, subj)
 	case "inbox.expired":
 		title = "Inbox Expired"
 		if s, ok := m["full_address"].(string); ok {
@@ -147,6 +160,18 @@ func notificationFor(evt InboxEvent) (title, body string, inboxID *uuid.UUID) {
 		inboxID = &id
 	}
 	return title, body, inboxID
+}
+
+// EmailNotification is the stored notification's title and message for a
+// received email.
+func EmailNotification(from, subject string) (title, body string) {
+	if subject == "" {
+		subject = "(no subject)"
+	}
+	if from != "" {
+		return "New email received", "From: " + from + " — " + subject
+	}
+	return "New email received", subject
 }
 
 // Subscribe — used by API server to receive events and forward to hubs.
@@ -174,6 +199,12 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 				}
 				if notifHub != nil {
 					notifHub.Notify(evt.UserID, evt.Message)
+				}
+				if evt.Stored {
+					// Its notification and counts were stored with the
+					// email; every replica receives the event, and
+					// recording them here would count it once per replica.
+					continue
 				}
 				if notifRepo != nil {
 					title, body, inboxID := notificationFor(evt)

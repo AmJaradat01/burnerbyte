@@ -20,6 +20,8 @@ type RetentionSettings struct {
 	UnverifiedDomains time.Duration
 	// ActivityBuckets is the retention of the analytics activity rollups.
 	ActivityBuckets time.Duration
+	// OutboxEvents is how long completed event-outbox rows are kept.
+	OutboxEvents time.Duration
 }
 
 type auditPurger interface {
@@ -32,6 +34,10 @@ type deliveryLogPurger interface {
 
 type activityPurger interface {
 	PurgeActivityOlderThan(ctx context.Context, cutoff time.Time) (int64, error)
+}
+
+type outboxPurger interface {
+	PurgeCompletedBefore(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 type staleDomainReleaser interface {
@@ -49,12 +55,20 @@ type RetentionOption func(*retentionOptions)
 
 type retentionOptions struct {
 	activity activityPurger
+	outbox   outboxPurger
 }
 
 // WithActivityPurge purges analytics activity buckets older than
 // RetentionSettings.ActivityBuckets.
 func WithActivityPurge(p activityPurger) RetentionOption {
 	return func(o *retentionOptions) { o.activity = p }
+}
+
+// WithOutboxPurge deletes event-outbox rows completed more than
+// RetentionSettings.OutboxEvents ago. Pending and dead-lettered rows are
+// kept.
+func WithOutboxPurge(p outboxPurger) RetentionOption {
+	return func(o *retentionOptions) { o.outbox = p }
 }
 
 // RetentionJob purges audit logs and webhook delivery logs past their
@@ -95,6 +109,15 @@ func RetentionJob(audit auditPurger, deliveries deliveryLogPurger, domains stale
 				errs = append(errs, fmt.Errorf("analytics activity buckets: %w", err))
 			} else if n > 0 {
 				slog.Info("retention: purged analytics activity buckets", "count", n, "older_than", cfg.ActivityBuckets.String())
+			}
+		}
+
+		if cfg.OutboxEvents > 0 && o.outbox != nil {
+			n, err := o.outbox.PurgeCompletedBefore(ctx, now.Add(-cfg.OutboxEvents))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("completed outbox events: %w", err))
+			} else if n > 0 {
+				slog.Info("retention: purged completed outbox events", "count", n, "older_than", cfg.OutboxEvents.String())
 			}
 		}
 

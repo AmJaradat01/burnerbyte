@@ -16,6 +16,7 @@ import (
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/netguard"
+	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -141,6 +142,30 @@ func main() {
 	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentSvc, settingsResolver, publisher, auditRec)
 	handler.SetSPFChecker(smtp.NewSPFChecker(nil, limits.SPFTimeout, limits.SPFCacheSize, limits.SPFCacheTTL))
 	handler.SetInboxLimits(limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
+	// The event outbox: each stored email's webhook, audit and realtime
+	// events are recorded with it and performed right after the commit;
+	// this worker repeats whatever a crash or an outage left undone. Every
+	// replica runs one; they share the table without taking the same row.
+	// The lease outlasts a webhook delivery's retries, so a delivery still
+	// in progress is not started twice.
+	events := handler.EnableOutbox(postgres.NewOutboxRepo(pool), outbox.Config{
+		Interval:  cfg.Workers.OutboxInterval,
+		BatchSize: cfg.Workers.OutboxBatchSize,
+		MaxAge:    cfg.Workers.OutboxMaxAge,
+		Lease:     dispatcher.Budget() + time.Minute,
+	})
+	outboxDone := make(chan struct{})
+	go func() {
+		defer close(outboxDone)
+		events.Start(ctx)
+	}()
+	// Each stored email records its analytics counts with it; this folds
+	// them into the counters and rollups moments later.
+	foldDone := make(chan struct{})
+	go func() {
+		defer close(foldDone)
+		handler.RunCountFolder(ctx, postgres.NewCounterRepo(pool), cfg.Workers.OutboxInterval)
+	}()
 	router.SetQuota(emailRepo, limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
 	server := smtp.NewServer(cfg.SMTP, handler)
 	listener := smtp.NewListener(server, router)
@@ -187,6 +212,8 @@ func main() {
 	case <-time.After(30 * time.Second):
 		slog.Warn("smtpd: workers did not finish within 30s; unprocessed mail remains spooled")
 	}
+	<-outboxDone
+	<-foldDone
 	// Webhook deliveries for mail already stored run in background tasks; let
 	// them finish (or record that they were cut short) before the database
 	// pool closes.

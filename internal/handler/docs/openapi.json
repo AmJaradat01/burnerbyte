@@ -219,7 +219,7 @@
       },
       "Webhook": {
         "type": "object",
-        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret.",
+        "description": "A team webhook. `secret` is only present in the responses of create and rotate-secret. Deliveries are signed POSTs whose body is a WebhookEventPayload; delivery is at least once, so receivers de-duplicate on the event id (body `id`, header X-BurnerByte-Event-ID).",
         "properties": {
           "id": {
             "type": "string",
@@ -2804,6 +2804,180 @@
         "required": [
           "confirm"
         ]
+      },
+      "WebhookEventPayload": {
+        "type": "object",
+        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and the legacy X-BurnerByte-Signature.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event's id: the same on every delivery and redelivery of the event. For email.received it is derived from the stored email."
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "email.received",
+              "inbox.created",
+              "inbox.expired"
+            ]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the event happened (for email.received, when the email was received); the same on every redelivery."
+          },
+          "data": {
+            "type": "object",
+            "description": "Event data. email.received: email_id, inbox_id, from, subject."
+          }
+        }
+      },
+      "OutboxCounts": {
+        "type": "object",
+        "description": "The event outbox's backlog. Pending events still have effects (webhook, audit entry, live update) to perform; overdue are pending events that have been due for over a minute (the smtpd outbox worker is behind or not running); dead events failed past workers.outbox_max_age and wait for an administrator.",
+        "properties": {
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overdue": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dead": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OutboxEvent": {
+        "type": "object",
+        "description": "An event-outbox row, without its payload.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event id (webhook deliveries carry it as X-BurnerByte-Event-ID)."
+          },
+          "event": {
+            "type": "string",
+            "example": "email.received"
+          },
+          "aggregate_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "What the event is about: the email, for email.received."
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "webhook",
+                "audit",
+                "realtime"
+              ]
+            },
+            "description": "Effects not performed yet."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "done",
+              "dead"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "OutboxDeadEvent": {
+        "type": "object",
+        "description": "A dead-lettered event with its organization's name.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The event id (webhook deliveries carry it as X-BurnerByte-Event-ID)."
+          },
+          "event": {
+            "type": "string",
+            "example": "email.received"
+          },
+          "aggregate_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "What the event is about: the email, for email.received."
+          },
+          "org_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "webhook",
+                "audit",
+                "realtime"
+              ]
+            },
+            "description": "Effects not performed yet."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "done",
+              "dead"
+            ]
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "org_name": {
+            "type": "string",
+            "description": "The event's organization, when it still exists."
+          }
+        }
       }
     },
     "parameters": {
@@ -3004,9 +3178,39 @@
         "summary": "System health check",
         "responses": {
           "200": {
-            "description": "Health status"
+            "description": "Health status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "services": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          },
+                          "latency": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "uptime": {
+                      "type": "string"
+                    },
+                    "event_outbox": {
+                      "$ref": "#/components/schemas/OutboxCounts"
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "Reachability of PostgreSQL, Redis and object storage (503 when one fails), the API's uptime, and event_outbox: the event outbox's backlog (see GET /admin/outbox). Dead or overdue events do not change the status code."
       }
     },
     "/admin/infra/test-smtp": {
@@ -7738,7 +7942,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Each delivery is a POST whose body is a WebhookEventPayload. Delivery is at least once: the same event can arrive more than once, always with the same `id` (X-BurnerByte-Event-ID header) and the same body, so de-duplicate on it."
       },
       "get": {
         "tags": [
@@ -10417,6 +10622,158 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/admin/outbox": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Event outbox backlog (system admin)",
+        "description": "How many stored-email events are pending, overdue and dead-lettered. The same counts are in GET /admin/health as event_outbox.",
+        "responses": {
+          "200": {
+            "description": "Counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxCounts"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a system administrator"
+          }
+        }
+      }
+    },
+    "/admin/outbox/dead": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "List dead-lettered events (system admin)",
+        "description": "Events whose effects kept failing for longer than workers.outbox_max_age, newest first.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/perPage"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of dead-lettered events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/OutboxDeadEvent"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a system administrator"
+          }
+        }
+      }
+    },
+    "/admin/outbox/{eventId}/retry": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Retry a dead-lettered event (system admin)",
+        "description": "Makes the event pending again and due now, with its attempts reset and a fresh max age; the smtpd outbox worker performs its remaining effects on its next pass. Webhook redeliveries keep the event's id. Audited as admin.outbox_event_retried.",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event, pending again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event id"
+          },
+          "403": {
+            "description": "Not a system administrator"
+          },
+          "404": {
+            "description": "No such event"
+          },
+          "409": {
+            "description": "The event is not dead-lettered"
+          }
+        }
+      }
+    },
+    "/admin/outbox/{eventId}": {
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Discard a dead-lettered event (system admin)",
+        "description": "Deletes the event; its remaining effects are given up. Audited as admin.outbox_event_discarded.",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Discarded"
+          },
+          "400": {
+            "description": "Invalid event id"
+          },
+          "403": {
+            "description": "Not a system administrator"
+          },
+          "404": {
+            "description": "No such event"
+          },
+          "409": {
+            "description": "The event is not dead-lettered"
           }
         }
       }

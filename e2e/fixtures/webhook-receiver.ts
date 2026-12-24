@@ -15,7 +15,7 @@ export interface Delivery {
   headers: Record<string, string>;
   /** The raw request body, as signed. */
   body: string;
-  json: { event: string; timestamp: string; data: Record<string, unknown> };
+  json: { id: string; event: string; timestamp: string; data: Record<string, unknown> };
 }
 
 export interface Receiver {

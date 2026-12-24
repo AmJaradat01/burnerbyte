@@ -354,6 +354,35 @@ the variables listed in `internal/storage/realcloud_test.go`
 `BB_REALCLOUD_GCS_*`) and run `go test -run RealCloud ./internal/storage/`.
 They write and delete objects under a random prefix of a bucket you name.
 
+### Events of received mail go through an outbox (migration 000068)
+
+Migration 000068 adds the `event_outbox` and `email_count_deltas` tables and
+drops the unique index on `webhook_delivery_logs.idempotency_key` (it kept
+every retry after the first attempt out of the delivery log). The `migrate`
+service applies it; nothing has to be backfilled.
+
+- **Deploy the API and smtpd together.** smtpd now writes a received email's
+  notification and analytics counts itself and marks its live event as
+  already stored; the 1.30 API forwards such events without recording them
+  again. A 1.29 API next to a 1.30 smtpd would store a second notification
+  and count the email twice, so upgrade the API before or with smtpd.
+- **New settings**, all optional (defaults in brackets):
+  `workers.outbox_interval` (`BB_WORKERS_OUTBOX_INTERVAL`, 5s): how often each
+  smtpd replica looks for events the first attempt did not finish;
+  `workers.outbox_batch_size` (100); `workers.outbox_max_age` (24h): how long
+  an event's effects are retried before it is dead-lettered;
+  `workers.outbox_retention` (168h): how long completed events are kept.
+- **Webhook receivers.** Deliveries carry a new `X-BurnerByte-Event-ID`
+  header and an `id` in the body; the same event can arrive more than once
+  and always carries the same id, so de-duplicate on it.
+  `X-BurnerByte-Delivery-ID` is now `<event id>:<webhook id>`.
+- **Dead-lettered events** are listed under **Settings → System → Event
+  delivery** and counted in `GET /admin/health`; nothing is dead-lettered
+  unless effects keep failing for `workers.outbox_max_age`.
+- **Going back** to 1.29: roll back the migration (`migrate down 1`) after
+  stopping smtpd; counts recorded but not yet folded into the counters (at
+  most a few seconds' worth) are dropped with their table.
+
 ## 1.29
 
 ### MinIO is built from source
