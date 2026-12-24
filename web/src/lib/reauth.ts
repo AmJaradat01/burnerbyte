@@ -5,7 +5,7 @@ import type { User } from "@/types";
  * App pages an SSO re-authentication may return to. The server keeps the
  * same allowlist and refuses anything else.
  */
-export type ReauthReturnPath = "/profile/delete" | "/settings";
+export type ReauthReturnPath = "/profile/delete" | "/settings" | "/settings?section=files";
 
 /**
  * Whether the account confirms irreversible actions with its password.

@@ -856,8 +856,10 @@ func (h *AuthHandler) SSOReauthStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // reauthReturnPaths are the app pages an SSO re-authentication may send the
-// browser back to. The first is the default.
-var reauthReturnPaths = []string{"/profile/delete", "/settings"}
+// browser back to. The first is the default. The stored-files section has
+// its own entry so the browser lands on it rather than on the settings
+// page's first section.
+var reauthReturnPaths = []string{"/profile/delete", "/settings", "/settings?section=files"}
 
 // reauthReturnPath resolves a requested return_to: empty means the default,
 // anything outside reauthReturnPaths is refused (ok == false).
@@ -1102,23 +1104,28 @@ func (h *AuthHandler) finishSSOReauth(w http.ResponseWriter, r *http.Request, fr
 		returnTo = reauthReturnPaths[0]
 	}
 	back := frontendURL + returnTo
+	if strings.Contains(returnTo, "?") {
+		back += "&"
+	} else {
+		back += "?"
+	}
 	userID, err1 := uuid.Parse(stateData.UserID)
 	sessionID, err2 := uuid.Parse(stateData.SessionID)
 	if err1 != nil || err2 != nil {
-		http.Redirect(w, r, back+"?reauth_error="+url.QueryEscape("we couldn't confirm your identity. Please try again."), http.StatusFound)
+		http.Redirect(w, r, back+"reauth_error="+url.QueryEscape("we couldn't confirm your identity. Please try again."), http.StatusFound)
 		return
 	}
 	if err := h.svc.ConfirmSSOReauth(r.Context(), userID, sessionID, result); err != nil {
 		auditRecordEnhanced(r, uuid.Nil, "user.sso_reauth_failed", "user", userID, result.Email, map[string]any{
 			"provider": providerName, "reason": err.Error(), "ip_address": clientip.From(r),
 		})
-		http.Redirect(w, r, back+"?reauth_error="+url.QueryEscape(ssoReauthErrorMessage(err)), http.StatusFound)
+		http.Redirect(w, r, back+"reauth_error="+url.QueryEscape(ssoReauthErrorMessage(err)), http.StatusFound)
 		return
 	}
 	auditRecordEnhanced(r, uuid.Nil, "user.sso_reauthenticated", "user", userID, result.Email, map[string]any{
 		"provider": providerName, "session_id": sessionID.String(),
 	})
-	http.Redirect(w, r, back+"?reauth=ok", http.StatusFound)
+	http.Redirect(w, r, back+"reauth=ok", http.StatusFound)
 }
 
 // ssoReauthErrorMessage maps a ConfirmSSOReauth error to a user-facing one.

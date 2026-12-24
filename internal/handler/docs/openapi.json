@@ -8303,7 +8303,8 @@
                     "type": "string",
                     "enum": [
                       "/profile/delete",
-                      "/settings"
+                      "/settings",
+                      "/settings?section=files"
                     ],
                     "default": "/profile/delete",
                     "description": "App page to return to after the provider."

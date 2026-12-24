@@ -27,15 +27,17 @@ func TestReauthReturnPath(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		"":                       {"/profile/delete", true},
-		"/profile/delete":        {"/profile/delete", true},
-		"/settings":              {"/settings", true},
-		"/settings/":             {"", false},
-		"/settings?x=1":          {"", false},
-		"//evil.example.com":     {"", false},
-		"https://evil.example":   {"", false},
-		"/profile/delete/../../": {"", false},
-		"/admin":                 {"", false},
+		"":                        {"/profile/delete", true},
+		"/profile/delete":         {"/profile/delete", true},
+		"/settings":               {"/settings", true},
+		"/settings/":              {"", false},
+		"/settings?x=1":           {"", false},
+		"/settings?section=files": {"/settings?section=files", true},
+		"/settings?section=sso":   {"", false},
+		"//evil.example.com":      {"", false},
+		"https://evil.example":    {"", false},
+		"/profile/delete/../../":  {"", false},
+		"/admin":                  {"", false},
 	}
 	for in, tc := range cases {
 		got, ok := reauthReturnPath(in)
@@ -75,9 +77,10 @@ func TestFinishSSOReauth_UsesRecordedReturnTo(t *testing.T) {
 	installCapture(t)
 	h, _ := newSSOLinkTestHandler(t)
 	for stored, want := range map[string]string{
-		"/settings":          "https://app.example.com/settings?reauth_error=",
-		"":                   "https://app.example.com/profile/delete?reauth_error=",
-		"https://evil.test/": "https://app.example.com/profile/delete?reauth_error=",
+		"/settings":               "https://app.example.com/settings?reauth_error=",
+		"/settings?section=files": "https://app.example.com/settings?section=files&reauth_error=",
+		"":                        "https://app.example.com/profile/delete?reauth_error=",
+		"https://evil.test/":      "https://app.example.com/profile/delete?reauth_error=",
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/auth/sso/github/callback?return_to=/admin", nil)
