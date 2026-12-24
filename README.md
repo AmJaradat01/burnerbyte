@@ -52,10 +52,12 @@ docker compose up -d
 ```
 
 Open <http://localhost:3000> and the setup wizard walks you through creating the
-platform owner account, the organization, outbound SMTP, and your first domain.
+platform owner account, the organization, outbound SMTP, where attachments are
+stored (the bundled MinIO is chosen already), and your first domain.
 
 The wizard's **Test Connection** buttons will not connect to hosts on a private
-network, such as the bundled MinIO at `minio:9000` or an SMTP relay on your LAN.
+network that you type in, such as an SMTP relay on your LAN (the bundled
+storage, configured by the install, can be tested).
 Until setup is complete those endpoints answer anyone, so they refuse private
 addresses rather than let the wizard probe your internal network. The wizard
 shows such a host as "Not tested here"; the settings are still saved, and you
@@ -184,8 +186,8 @@ skips the installer entirely.
 
 **Accounts and access**
 
-- One-time setup wizard: owner account, organization, outbound SMTP, first
-  domain, and optionally a team, branding, and invites
+- One-time setup wizard: owner account, organization, outbound SMTP, storage
+  provider, first domain, and optionally a team, branding, and invites
 - Email/password auth with refresh tokens, optional httpOnly refresh cookies,
   email verification, and password reset
 - SSO via OIDC — providers configured at runtime by a system admin, with
@@ -216,7 +218,10 @@ skips the installer entirely.
   again, the provider's name typed back for destructive changes, every change
   audited and emailed, credentials encrypted and never returned, provider
   endpoints checked against SSRF, and a real connection test before anything
-  is saved
+  is saved. **Settings → Storage** lists the providers with their usage and
+  last test, adds and edits every kind with each sign-in method, shows each
+  step of a connection test, and hands the owner role on; other system admins
+  see it read-only
 - Domain management with DNS verification, re-verification on a schedule, and a
   recorded verification history
 - Search inside an inbox across sender, display name, subject and body (any
@@ -393,6 +398,7 @@ listed.
 | ![Audit log](web/public/screenshots/audit.png) **Audit log** — filterable trail with CSV export | ![Settings](web/public/screenshots/settings.png) **Settings** — org, members, roles, SSO and system config |
 | ![Webhooks](web/public/screenshots/webhooks.png) **Webhooks** — signed deliveries, health and failure streaks | ![Roles](web/public/screenshots/roles.png) **Roles** — built-in and custom roles with their permissions |
 | ![API keys](web/public/screenshots/api-keys.png) **API keys** — scoped, expiring keys per team | ![Sessions](web/public/screenshots/sessions.png) **Sessions** — every signed-in device, revocable one by one |
+| ![Storage](web/public/screenshots/storage.png) **Storage** — providers, usage and the platform owner | ![Setup storage](web/public/screenshots/setup-storage.png) **Setup** — choosing where attachments are stored |
 
 ## Tech stack
 
@@ -448,9 +454,11 @@ for Docker and Kubernetes secrets; a non-empty `<NAME>` wins over it. See
 SSO and platform settings can also be changed at runtime from the admin UI and
 take effect without a restart.
 
-The bundled MinIO is a convenience too: to keep attachments in AWS S3 or any
-other S3-compatible store, enter it under **Settings → System → Object
-Storage** (or in the setup wizard). The bundled MinIO keeps running, unused.
+The bundled MinIO is a convenience too: to keep attachments in AWS S3,
+Cloudflare R2, Azure Blob Storage, Google Cloud Storage or another MinIO, add
+it under **Settings → Storage** as the platform owner and activate it (or
+choose it in the setup wizard). Files already stored stay where they are; the
+bundled MinIO keeps serving them.
 
 The bundled Postgres and Redis containers are a convenience, not a requirement.
 To run against managed instances, set `EXTERNAL_DATABASE_URL` and
