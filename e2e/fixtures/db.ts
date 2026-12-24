@@ -1,7 +1,9 @@
 // The one place the suite writes to the database directly: standing in for
-// DNS. A domain is verified by MX and TXT records the API looks up in public
-// DNS, and the test domains (*.e2e.test) cannot have any. Everything else the
-// suite does goes through the API, SMTP or the browser.
+// what a test cannot wait for. A domain is verified by MX and TXT records the
+// API looks up in public DNS, and the test domains (*.e2e.test) cannot have
+// any; an event is dead-lettered only after its effects have failed for a
+// day (workers.outbox_max_age). Everything else the suite does goes through
+// the API, SMTP or the browser.
 
 import { expect } from "@playwright/test";
 import pg from "pg";
@@ -46,4 +48,43 @@ export async function markDomainVerified(domainId: string): Promise<void> {
     [domainId],
   );
   if (r.rowCount !== 1) throw new Error(`domain ${domainId} not found`);
+}
+
+/**
+ * Dead-letters the outbox event of a stored email, as a day of failed
+ * attempts would: its live update is left pending with the error a Redis
+ * outage records. Returns the event id.
+ */
+export async function deadLetterEmailEvent(emailId: string): Promise<string> {
+  let eventId = "";
+  await expect
+    .poll(
+      async () => {
+        const r = await db().query("SELECT id, status FROM event_outbox WHERE aggregate_id = $1", [emailId]);
+        eventId = r.rows[0]?.id ?? "";
+        return r.rows[0]?.status as string | undefined;
+      },
+      { message: `outbox event of email ${emailId}`, timeout: 30_000 },
+    )
+    .toBe("done");
+  // The payload smtpd wrote, which was cleared when the row completed: what
+  // the live update needs to be published again.
+  const r = await db().query(
+    `UPDATE event_outbox o
+        SET status = 'dead', pending = '{realtime}', attempts = 14,
+            last_error = 'realtime: dial tcp 10.0.0.9:6379: connect: connection refused',
+            completed_at = NULL, created_at = now() - interval '25 hours',
+            payload = jsonb_build_object(
+              'email_id', e.id, 'inbox_id', i.id, 'inbox_address', i.full_address, 'org_id', o.org_id,
+              'user_id', i.created_by, 'from', e.from_address, 'subject', e.subject,
+              'realtime', jsonb_build_object('id', e.id, 'email_id', e.id, 'inbox_id', i.id,
+                'from_address', e.from_address, 'to_address', e.to_address, 'subject', e.subject,
+                'preview', '', 'size_bytes', e.size_bytes, 'has_attachments', e.has_attachments,
+                'spam_score', 0, 'is_read', false, 'received_at', e.received_at))
+       FROM emails e JOIN inboxes i ON i.id = e.inbox_id
+      WHERE o.id = $1 AND e.id = o.aggregate_id`,
+    [eventId],
+  );
+  if (r.rowCount !== 1) throw new Error(`outbox event ${eventId} not found`);
+  return eventId;
 }
