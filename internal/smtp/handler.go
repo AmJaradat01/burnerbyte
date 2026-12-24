@@ -419,6 +419,7 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		UserID: inbox.CreatedBy, TeamID: teamID, From: email.From, Subject: email.Subject,
 		SizeBytes: e.SizeBytes, SenderDomain: senderDomain, DomainName: domainName,
 		Hour: email.ReceivedAt.Hour(), Realtime: rt,
+		OccurredAt: e.ReceivedAt.UTC().Truncate(time.Microsecond),
 	})
 	if err != nil {
 		return err

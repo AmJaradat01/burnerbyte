@@ -40,19 +40,23 @@ func EmailEventID(emailID uuid.UUID) uuid.UUID {
 // effects need, captured when the email is stored, so they do not depend on
 // the inbox or assignment still existing when they run.
 type emailReceived struct {
-	EmailID      uuid.UUID                  `json:"email_id"`
-	InboxID      uuid.UUID                  `json:"inbox_id"`
-	InboxAddress string                     `json:"inbox_address"`
-	OrgID        uuid.UUID                  `json:"org_id"`
-	UserID       uuid.UUID                  `json:"user_id"`
-	TeamID       uuid.UUID                  `json:"team_id"`
-	From         string                     `json:"from"`
-	Subject      string                     `json:"subject"`
-	SizeBytes    int64                      `json:"size_bytes"`
-	SenderDomain string                     `json:"sender_domain"`
-	DomainName   string                     `json:"domain_name"`
-	Hour         int                        `json:"hour"`
-	Realtime     realtime.EmailReceivedData `json:"realtime"`
+	EmailID      uuid.UUID `json:"email_id"`
+	InboxID      uuid.UUID `json:"inbox_id"`
+	InboxAddress string    `json:"inbox_address"`
+	OrgID        uuid.UUID `json:"org_id"`
+	UserID       uuid.UUID `json:"user_id"`
+	TeamID       uuid.UUID `json:"team_id"`
+	From         string    `json:"from"`
+	Subject      string    `json:"subject"`
+	SizeBytes    int64     `json:"size_bytes"`
+	SenderDomain string    `json:"sender_domain"`
+	DomainName   string    `json:"domain_name"`
+	Hour         int       `json:"hour"`
+	// OccurredAt is when the email was received: the webhook's timestamp,
+	// the same on every delivery (the row's created_at moves when an
+	// administrator retries a dead-lettered event).
+	OccurredAt time.Time                  `json:"occurred_at"`
+	Realtime   realtime.EmailReceivedData `json:"realtime"`
 }
 
 // EventDispatcher queues webhook deliveries of an event with a fixed ID;
@@ -90,7 +94,11 @@ func (h *Handler) registerEmailEffects(p *outbox.Processor) {
 		if e.TeamID == uuid.Nil {
 			return nil, nil
 		}
-		return h.webhookDispatcher.DispatchEvent(ctx, e.TeamID, ev.ID, EventEmailReceived, ev.CreatedAt, map[string]any{
+		occurred := e.OccurredAt
+		if occurred.IsZero() {
+			occurred = ev.CreatedAt
+		}
+		return h.webhookDispatcher.DispatchEvent(ctx, e.TeamID, ev.ID, EventEmailReceived, occurred, map[string]any{
 			"email_id": e.EmailID, "inbox_id": e.InboxID, "from": e.From, "subject": e.Subject,
 		})
 	})

@@ -168,10 +168,20 @@ func (h *AdminHandler) Health(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	writeJSON(w, status, map[string]any{
+	body := map[string]any{
 		"services": services,
 		"uptime":   time.Since(startTime).Round(time.Second).String(),
-	})
+	}
+	// The event outbox's backlog. It does not change the status: dead or
+	// overdue events need attention, but every service is reachable.
+	if h.pool != nil {
+		if counts, err := postgres.NewOutboxRepo(h.pool).Counts(ctx, time.Now()); err == nil {
+			body["event_outbox"] = counts
+		} else {
+			slog.Error("health: count outbox events", "error", err)
+		}
+	}
+	writeJSON(w, status, body)
 }
 
 // TestSMTP verifies the currently-configured outbound mailer by opening a

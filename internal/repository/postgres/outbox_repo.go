@@ -223,24 +223,41 @@ func (r *OutboxRepo) Counts(ctx context.Context, now time.Time) (OutboxCounts, e
 	return c, nil
 }
 
-// ListDead returns a page of dead-lettered rows, newest first, and their
-// total.
-func (r *OutboxRepo) ListDead(ctx context.Context, page, perPage int) ([]OutboxEvent, int, error) {
+// OutboxDeadEvent is a dead-lettered event as administrators see it: the
+// row without its payload, with its organization's name.
+type OutboxDeadEvent struct {
+	OutboxEvent
+	OrgName *string `json:"org_name,omitempty"`
+}
+
+// ListDead returns a page of dead-lettered rows, newest first, without
+// their payloads, and how many there are.
+func (r *OutboxRepo) ListDead(ctx context.Context, page, perPage int) ([]OutboxDeadEvent, int, error) {
 	var total int
 	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM event_outbox WHERE status = 'dead'`).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count dead outbox events: %w", err)
 	}
 	rows, err := r.db.Query(ctx,
-		`SELECT id, event, aggregate_id, org_id, NULL::jsonb, pending, status, attempts,
-		        next_attempt_at, last_error, created_at, completed_at
-		   FROM event_outbox WHERE status = 'dead'
-		  ORDER BY created_at DESC, id
+		`SELECT e.id, e.event, e.aggregate_id, e.org_id, e.pending, e.status, e.attempts,
+		        e.next_attempt_at, e.last_error, e.created_at, e.completed_at, o.name
+		   FROM event_outbox e LEFT JOIN organizations o ON o.id = e.org_id
+		  WHERE e.status = 'dead'
+		  ORDER BY e.created_at DESC, e.id
 		  LIMIT $1 OFFSET $2`, perPage, (page-1)*perPage)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list dead outbox events: %w", err)
 	}
-	out, err := scanOutbox(rows)
-	return out, total, err
+	defer rows.Close()
+	out := []OutboxDeadEvent{}
+	for rows.Next() {
+		var d OutboxDeadEvent
+		if err := rows.Scan(&d.ID, &d.Event, &d.AggregateID, &d.OrgID, &d.Pending, &d.Status, &d.Attempts,
+			&d.NextAttemptAt, &d.LastError, &d.CreatedAt, &d.CompletedAt, &d.OrgName); err != nil {
+			return nil, 0, fmt.Errorf("scan dead outbox event: %w", err)
+		}
+		out = append(out, d)
+	}
+	return out, total, rows.Err()
 }
 
 // Retry makes a dead-lettered row pending and due at now, with a fresh
