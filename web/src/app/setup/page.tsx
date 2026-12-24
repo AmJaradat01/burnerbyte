@@ -11,12 +11,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { Logo } from "@/components/logo";
 import { ConnectionTestResultView } from "@/components/setup/connection-test-result";
 import { connectionTestResultFromError, type ConnectionTestResult } from "@/lib/connection-test";
+import { SetupStorageStep, useSetupStorage } from "@/components/setup/storage-step";
 import {
   ArrowLeft, ArrowRight, Building2, Check, CheckCircle2, Globe, HardDrive,
   Loader2, Mail, Paintbrush, Plus, RefreshCw, Shield, SkipForward,
@@ -29,7 +29,7 @@ const STEPS = [
   { key: "admin", label: "Admin Account", icon: Shield, required: true },
   { key: "org", label: "Organization", icon: Building2, required: true },
   { key: "smtp", label: "Outbound Email", icon: Mail, required: true },
-  { key: "storage", label: "Object Storage", icon: HardDrive, required: false },
+  { key: "storage", label: "Object Storage", icon: HardDrive, required: true },
   { key: "domain", label: "Domain", icon: Globe, required: true },
   { key: "team", label: "Team", icon: Users, required: false },
   { key: "branding", label: "Branding", icon: Paintbrush, required: false },
@@ -41,7 +41,6 @@ interface SetupData {
   admin: { email: string; password: string; display_name: string };
   org: { name: string; slug: string; logo_url: string };
   smtp: { host: string; port: number; username: string; password: string; from_address: string; from_name: string };
-  storage: { provider: string; endpoint: string; access_key: string; secret_key: string; bucket: string; region: string; use_ssl: boolean } | null;
   domain: { domain_name: string };
   team: { name: string } | null;
   branding: { logo_url: string } | null;
@@ -52,7 +51,6 @@ const initialData: SetupData = {
   admin: { email: "", password: "", display_name: "" },
   org: { name: "", slug: "", logo_url: "" },
   smtp: { host: "", port: 587, username: "", password: "", from_address: "", from_name: "" },
-  storage: null,
   domain: { domain_name: "" },
   team: null,
   branding: null,
@@ -69,7 +67,9 @@ export default function SetupPage() {
   const [healthStatus, setHealthStatus] = useState<{ postgres: boolean; redis: boolean } | null>(null);
   const [datastores, setDatastores] = useState<{ postgres: string; redis: string } | null>(null);
   const [smtpTest, setSmtpTest] = useState<{ testing: boolean; result: ConnectionTestResult | null }>({ testing: false, result: null });
-  const [storageTest, setStorageTest] = useState<{ testing: boolean; result: ConnectionTestResult | null }>({ testing: false, result: null });
+  // The storage step keeps its own state: a provider's settings, secrets
+  // included, live only in memory until /setup/complete sends them.
+  const storage = useSetupStorage();
 
   useEffect(() => {
     api.get<{ completed: boolean; datastores?: { postgres: string; redis: string } }>("/setup/status")
@@ -124,6 +124,7 @@ export default function SetupPage() {
         );
       case "org": return !!data.org.name;
       case "smtp": return !!(data.smtp.host && data.smtp.port && data.smtp.from_address);
+      case "storage": return storage.ready;
       case "domain": return !!data.domain.domain_name;
       default: return true;
     }
@@ -144,20 +145,6 @@ export default function SetupPage() {
     }
   };
 
-  const testStorage = async () => {
-    const s = data.storage;
-    if (!s?.endpoint) return;
-    setStorageTest({ testing: true, result: null });
-    try {
-      const res = await api.post<{ success: boolean; message: string; response_time: string }>("/setup/test-storage", {
-        endpoint: s.endpoint, access_key: s.access_key, secret_key: s.secret_key, bucket: s.bucket || "burnerbyte", use_ssl: s.use_ssl,
-      });
-      setStorageTest({ testing: false, result: res });
-    } catch (err) {
-      setStorageTest({ testing: false, result: connectionTestResultFromError(err) });
-    }
-  };
-
   const submit = async () => {
     setSubmitting(true);
     try {
@@ -168,7 +155,7 @@ export default function SetupPage() {
         domain: data.domain,
       };
       if (data.team?.name) payload.team = data.team;
-      if (data.storage && data.storage.endpoint) payload.storage = data.storage;
+      payload.storage = storage.payload();
       if (data.branding && data.branding.logo_url) {
         payload.branding = {
           logo_url: data.branding.logo_url || undefined,
@@ -243,10 +230,10 @@ export default function SetupPage() {
                   </Badge>
                 </div>
                 <CardDescription className="mt-0.5">
-                  {currentStep.key === "admin" && "Create the platform owner account with full system admin privileges."}
+                  {currentStep.key === "admin" && "Create the platform owner account: a system admin, and the only account that can change storage."}
                   {currentStep.key === "org" && "Set up your organization. BurnerByte runs as a single-org platform."}
                   {currentStep.key === "smtp" && "Configure outbound email for invitations, password resets, and verification."}
-                  {currentStep.key === "storage" && "Configure S3-compatible object storage for email attachments."}
+                  {currentStep.key === "storage" && "Choose where email attachments are stored. You can add providers and switch later."}
                   {currentStep.key === "domain" && "Add the domain that will receive temporary emails."}
                   {currentStep.key === "team" && "Create an initial team and assign the domain to it."}
                   {currentStep.key === "branding" && "Customize the look and feel of your instance."}
@@ -400,64 +387,7 @@ export default function SetupPage() {
             )}
 
             {/* Storage */}
-            {currentStep.key === "storage" && (() => {
-              const s = data.storage ?? { provider: "minio", endpoint: "", access_key: "", secret_key: "", bucket: "burnerbyte", region: "", use_ssl: false };
-              const update = (patch: Partial<typeof s>) => setData({ ...data, storage: { ...s, ...patch } });
-              return (
-                <>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="storage-provider">Provider</Label>
-                    <Select value={s.provider} onValueChange={(v) => update({ provider: v })}>
-                      <SelectTrigger id="storage-provider"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="minio">MinIO</SelectItem>
-                        <SelectItem value="s3">AWS S3</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="storage-endpoint">Endpoint</Label>
-                      <Input id="storage-endpoint" value={s.endpoint} onChange={(e) => update({ endpoint: e.target.value })} placeholder={s.provider === "s3" ? "s3.amazonaws.com" : "localhost:9000"} />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="storage-bucket">Bucket</Label>
-                      <Input id="storage-bucket" value={s.bucket} onChange={(e) => update({ bucket: e.target.value })} placeholder="burnerbyte" className="font-mono text-sm" />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="storage-access-key">Access key</Label>
-                      <Input id="storage-access-key" value={s.access_key} onChange={(e) => update({ access_key: e.target.value })} className="font-mono text-sm" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="storage-secret-key">Secret key</Label>
-                      <Input id="storage-secret-key" type="password" value={s.secret_key} onChange={(e) => update({ secret_key: e.target.value })} />
-                    </div>
-                  </div>
-                  {s.provider === "s3" && (
-                    <div className="space-y-1.5">
-                      <Label htmlFor="storage-region">Region</Label>
-                      <Input id="storage-region" value={s.region} onChange={(e) => update({ region: e.target.value })} placeholder="us-east-1" />
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between rounded-lg border p-3">
-                    <Label htmlFor="storage-use-ssl" className="cursor-pointer">Use SSL/TLS</Label>
-                    <Switch id="storage-use-ssl" checked={s.use_ssl} onCheckedChange={(v) => update({ use_ssl: v })} />
-                  </div>
-                  <p className="text-xs text-muted-foreground">Skip to use environment variables or config file instead.</p>
-                  {/* Test connection button */}
-                  {s.endpoint && (
-                    <div className="space-y-2">
-                      <Button variant="outline" size="sm" className="gap-1.5" onClick={testStorage} disabled={storageTest.testing}>
-                        {storageTest.testing ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" /> Test Connection</>}
-                      </Button>
-                      {storageTest.result && <ConnectionTestResultView result={storageTest.result} />}
-                    </div>
-                  )}
-                </>
-              );
-            })()}
+            {currentStep.key === "storage" && <SetupStorageStep s={storage} />}
 
             {/* Domain */}
             {currentStep.key === "domain" && (
@@ -537,9 +467,10 @@ export default function SetupPage() {
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Required</p>
                   <div className="divide-y rounded-lg border overflow-hidden">
                     {[
-                      { icon: Shield, label: "Admin", value: data.admin.display_name, detail: data.admin.email },
+                      { icon: Shield, label: "Owner", value: data.admin.display_name, detail: `${data.admin.email} · platform owner` },
                       { icon: Building2, label: "Organization", value: data.org.name, detail: data.org.slug || undefined },
                       { icon: Mail, label: "Outbound SMTP", value: `${data.smtp.host}:${data.smtp.port}`, detail: `From: ${data.smtp.from_address}` },
+                      { icon: HardDrive, label: "Storage", value: storage.summary, detail: storage.isBundled ? "Configured by this install" : storage.passed ? "Connection test passed" : undefined },
                       { icon: Globe, label: "Domain", value: data.domain.domain_name, detail: undefined },
                     ].map((item) => {
                       const Icon = item.icon;
@@ -560,12 +491,11 @@ export default function SetupPage() {
                 </div>
 
                 {/* Optional configuration */}
-                {(data.storage?.endpoint || data.team?.name || data.branding?.logo_url || data.invites.filter(i => i.email).length > 0) && (
+                {(data.team?.name || data.branding?.logo_url || data.invites.filter(i => i.email).length > 0) && (
                   <div>
                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Optional</p>
                     <div className="divide-y rounded-lg border overflow-hidden">
                       {[
-                        ...(data.storage?.endpoint ? [{ icon: HardDrive, label: "Storage", value: `${data.storage.provider.toUpperCase()} — ${data.storage.endpoint}` }] : []),
                         ...(data.team?.name ? [{ icon: Users, label: "Team", value: data.team.name }] : []),
                         ...(data.branding?.logo_url ? [{ icon: Paintbrush, label: "Logo", value: data.branding.logo_url }] : []),
                         ...(data.invites.filter(i => i.email).length > 0 ? [{ icon: UserPlus, label: "Invites", value: `${data.invites.filter(i => i.email).length} user${data.invites.filter(i => i.email).length > 1 ? "s" : ""}` }] : []),
@@ -588,7 +518,7 @@ export default function SetupPage() {
                 )}
 
                 <div className="rounded-lg border border-primary/20 bg-primary/5 p-3">
-                  <p className="text-xs text-muted-foreground">Clicking <strong>Complete Setup</strong> will create your admin account, organization, and all configured resources. You&apos;ll be signed in automatically.</p>
+                  <p className="text-xs text-muted-foreground">Clicking <strong>Complete Setup</strong> will create your admin account, organization, and all configured resources. Your account becomes the platform owner, and you&apos;ll be signed in automatically.</p>
                 </div>
               </div>
             )}
