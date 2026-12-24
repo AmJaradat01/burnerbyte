@@ -2,10 +2,10 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -219,34 +219,125 @@ type EmailReceivedCounts struct {
 	OrgID        uuid.UUID
 	TeamID       uuid.UUID // uuid.Nil for an inbox outside any team
 	SizeBytes    int64
-	At           time.Time // when it arrived: its activity bucket
-	Hour         int       // hour of day for hourly_email_stats; < 0 skips it
-	DomainName   string    // receiving domain; empty skips the domain stat
-	SenderDomain string    // sender's domain; empty skips the sender stat
+	Hour         int    // hour of day for hourly_email_stats; < 0 skips it
+	DomainName   string // receiving domain; empty skips the domain stat
+	SenderDomain string // sender's domain; empty skips the sender stat
 }
 
-// QueueEmailReceived adds to b every counter update for one received email:
-// the org's (and team's) totals, daily, hourly, receiving and sending domain
-// stats and activity buckets. Run in the email's own transaction, the
-// counts are exactly once per stored email. They were updated by the api's
-// realtime subscriber, once per api replica and not at all when the event
-// was lost.
-func (r *CounterRepo) QueueEmailReceived(b *pgx.Batch, c EmailReceivedCounts) {
-	b.Queue(counterIncrementEmailSQL, c.OrgID, c.SizeBytes)
-	b.Queue(counterDailyStatSQL, c.OrgID, 1, 0, c.SizeBytes)
-	b.Queue(counterOrgActivitySQL, c.OrgID, ActivityBucket(c.At), 1, 0, c.SizeBytes)
-	if c.Hour >= 0 {
-		b.Queue(counterHourlyStatSQL, c.OrgID, c.Hour)
-	}
-	if c.DomainName != "" {
-		b.Queue(counterDomainStatSQL, c.OrgID, c.DomainName)
-	}
-	if c.SenderDomain != "" {
-		b.Queue(counterSenderDomainStatSQL, c.OrgID, c.SenderDomain)
-	}
+// EmailReceivedWithEmail is the record of one received email's counts
+// (email_count_deltas) as a side write of the email (see
+// EmailRepo.CreateWithAttachmentsAnd): it commits with the email, so every
+// stored email is counted exactly once. FoldEmailCounts applies the records
+// to the counters and rollups.
+func (r *CounterRepo) EmailReceivedWithEmail(c EmailReceivedCounts) EmailSideWrite {
+	var team *uuid.UUID
 	if c.TeamID != uuid.Nil {
-		b.Queue(counterTeamActivitySQL, c.TeamID, ActivityBucket(c.At), 1, 0, c.SizeBytes)
-		b.Queue(counterIncrementTeamEmailSQL, c.TeamID, c.SizeBytes)
-		b.Queue(counterDailyTeamStatSQL, c.TeamID, 1, 0, c.SizeBytes)
+		team = &c.TeamID
 	}
+	return EmailSideWrite{
+		Query: `INSERT INTO email_count_deltas (org_id, team_id, size_bytes, hour, domain_name, sender_domain)
+			SELECT $1::uuid, $2::uuid, $3::bigint, $4::int, $5::text, $6::text FROM stored`,
+		Args: []any{c.OrgID, team, c.SizeBytes, c.Hour, c.DomainName, c.SenderDomain},
+	}
+}
+
+// foldEmailCountsSQL takes up to $1 count records (skipping those another
+// fold holds) and adds them to every counter and rollup in one statement,
+// so a record is applied exactly once: it is deleted by the statement that
+// applies it. Each upsert groups by its key, in key order, so one statement
+// touches each row once and concurrent folds lock rows in the same order.
+// The day and hour columns follow the old per-email updates: the day is the
+// database's current date when the email was stored, the hour the one the
+// email arrived in.
+//
+// It commits without waiting for its WAL flush (synchronous_commit off for
+// its transaction): a fold lost in a crash loses the deletion of its records
+// with it, so they are folded again, and the mail path's commits do not
+// queue behind its flush.
+const foldEmailCountsSQL = `
+WITH async AS (SELECT set_config('synchronous_commit', 'off', true) AS v),
+d AS (
+  DELETE FROM email_count_deltas WHERE id IN (
+    SELECT id FROM email_count_deltas, async WHERE async.v IS NOT NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+  RETURNING org_id, team_id, counted_at, size_bytes, hour, domain_name, sender_domain
+),
+org_total AS (
+  INSERT INTO org_analytics_counters (org_id, total_emails_received, total_storage_bytes, updated_at)
+  SELECT org_id, COUNT(*), SUM(size_bytes)::bigint, NOW() FROM d GROUP BY org_id ORDER BY org_id
+  ON CONFLICT (org_id) DO UPDATE SET
+    total_emails_received = org_analytics_counters.total_emails_received + EXCLUDED.total_emails_received,
+    total_storage_bytes = org_analytics_counters.total_storage_bytes + EXCLUDED.total_storage_bytes,
+    updated_at = NOW()
+),
+org_daily AS (
+  INSERT INTO daily_email_stats (org_id, date, emails_received, inboxes_created, storage_bytes)
+  SELECT org_id, counted_at::date, COUNT(*)::int, 0, SUM(size_bytes)::bigint FROM d GROUP BY 1, 2 ORDER BY 1, 2
+  ON CONFLICT (org_id, date) DO UPDATE SET
+    emails_received = daily_email_stats.emails_received + EXCLUDED.emails_received,
+    storage_bytes = daily_email_stats.storage_bytes + EXCLUDED.storage_bytes
+),
+org_activity AS (
+  INSERT INTO org_activity_buckets (org_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+  SELECT org_id, to_timestamp(floor(extract(epoch FROM counted_at) / 900) * 900), COUNT(*)::int, 0, SUM(size_bytes)::bigint
+    FROM d GROUP BY 1, 2 ORDER BY 1, 2
+  ON CONFLICT (org_id, bucket_start) DO UPDATE SET
+    emails_received = org_activity_buckets.emails_received + EXCLUDED.emails_received,
+    storage_bytes = org_activity_buckets.storage_bytes + EXCLUDED.storage_bytes
+),
+org_hourly AS (
+  INSERT INTO hourly_email_stats (org_id, date, hour, emails_received)
+  SELECT org_id, counted_at::date, hour, COUNT(*)::int FROM d WHERE hour >= 0 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+  ON CONFLICT (org_id, date, hour) DO UPDATE SET
+    emails_received = hourly_email_stats.emails_received + EXCLUDED.emails_received
+),
+org_domain AS (
+  INSERT INTO daily_domain_email_stats (org_id, date, domain_name, emails_received)
+  SELECT org_id, counted_at::date, domain_name, COUNT(*)::int FROM d WHERE domain_name <> '' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+  ON CONFLICT (org_id, date, domain_name) DO UPDATE SET
+    emails_received = daily_domain_email_stats.emails_received + EXCLUDED.emails_received
+),
+org_sender AS (
+  INSERT INTO daily_sender_domain_stats (org_id, date, sender_domain, emails_received)
+  SELECT org_id, counted_at::date, sender_domain, COUNT(*)::int FROM d WHERE sender_domain <> '' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+  ON CONFLICT (org_id, date, sender_domain) DO UPDATE SET
+    emails_received = daily_sender_domain_stats.emails_received + EXCLUDED.emails_received
+),
+team_total AS (
+  INSERT INTO team_analytics_counters (team_id, total_emails_received, total_storage_bytes, updated_at)
+  SELECT team_id, COUNT(*), SUM(size_bytes)::bigint, NOW() FROM d WHERE team_id IS NOT NULL GROUP BY team_id ORDER BY team_id
+  ON CONFLICT (team_id) DO UPDATE SET
+    total_emails_received = team_analytics_counters.total_emails_received + EXCLUDED.total_emails_received,
+    total_storage_bytes = team_analytics_counters.total_storage_bytes + EXCLUDED.total_storage_bytes,
+    updated_at = NOW()
+),
+team_daily AS (
+  INSERT INTO daily_team_email_stats (team_id, date, emails_received, inboxes_created, storage_bytes)
+  SELECT team_id, counted_at::date, COUNT(*)::int, 0, SUM(size_bytes)::bigint FROM d WHERE team_id IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2
+  ON CONFLICT (team_id, date) DO UPDATE SET
+    emails_received = daily_team_email_stats.emails_received + EXCLUDED.emails_received,
+    storage_bytes = daily_team_email_stats.storage_bytes + EXCLUDED.storage_bytes
+),
+team_activity AS (
+  INSERT INTO team_activity_buckets (team_id, bucket_start, emails_received, inboxes_created, storage_bytes)
+  SELECT team_id, to_timestamp(floor(extract(epoch FROM counted_at) / 900) * 900), COUNT(*)::int, 0, SUM(size_bytes)::bigint
+    FROM d WHERE team_id IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2
+  ON CONFLICT (team_id, bucket_start) DO UPDATE SET
+    emails_received = team_activity_buckets.emails_received + EXCLUDED.emails_received,
+    storage_bytes = team_activity_buckets.storage_bytes + EXCLUDED.storage_bytes
+)
+SELECT COUNT(*) FROM d`
+
+// FoldEmailCounts applies up to limit recorded email counts (see
+// QueueEmailReceived) to the counters and rollups and returns how many it
+// applied. Folds may run concurrently (several smtpd replicas): each takes
+// records the others do not hold.
+func (r *CounterRepo) FoldEmailCounts(ctx context.Context, limit int) (int, error) {
+	var n int
+	err := RetryConflicts(ctx, func(ctx context.Context) error {
+		return r.db.QueryRow(ctx, foldEmailCountsSQL, limit).Scan(&n)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("fold email counts: %w", err)
+	}
+	return n, nil
 }

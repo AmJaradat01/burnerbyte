@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/amjaradat01/burnerbyte/internal/database"
 )
@@ -34,11 +33,14 @@ func NewNotificationRepo(db database.DBTX) *NotificationRepo {
 
 const notificationInsertSQL = `INSERT INTO notifications (user_id, type, title, message, inbox_id) VALUES ($1,$2,$3,$4,$5)`
 
-// QueueCreate adds the insert of a notification to b, for a caller that
-// stores it in a transaction of its own (smtpd stores an email's
-// notification with the email).
-func (r *NotificationRepo) QueueCreate(b *pgx.Batch, userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) {
-	b.Queue(notificationInsertSQL, userID, typ, title, message, inboxID)
+// CreateWithEmail is the insert of a notification as a side write of an
+// email (see EmailRepo.CreateWithAttachmentsAnd): smtpd stores a received
+// email's notification with the email.
+func (r *NotificationRepo) CreateWithEmail(userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) EmailSideWrite {
+	return EmailSideWrite{
+		Query: `INSERT INTO notifications (user_id, type, title, message, inbox_id) SELECT $1::uuid, $2::text, $3::text, $4::text, $5::uuid FROM stored`,
+		Args:  []any{userID, typ, title, message, inboxID},
+	}
 }
 
 func (r *NotificationRepo) Create(ctx context.Context, userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) error {

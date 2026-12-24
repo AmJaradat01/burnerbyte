@@ -80,13 +80,18 @@ const outboxInsertSQL = `INSERT INTO event_outbox (id, event, aggregate_id, org_
 	VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)
 	ON CONFLICT (id) DO NOTHING`
 
-// QueueInsert adds the insert of e to b, to run in the caller's transaction
-// with the data the event describes. e.Attempts and e.NextAttemptAt say
-// whether the inserting process performs the effects itself (attempts 1,
-// next attempt after its lease) or leaves them to the worker.
-func (r *OutboxRepo) QueueInsert(b *pgx.Batch, e *OutboxEvent) {
-	b.Queue(outboxInsertSQL, e.ID, e.Event, e.AggregateID, e.OrgID, []byte(e.Payload), e.Pending,
-		e.Attempts, e.NextAttemptAt, e.CreatedAt)
+// InsertWithEmail is the insert of e as a side write of its email (see
+// EmailRepo.CreateWithAttachmentsAnd): stored only when the email is.
+// e.Attempts and e.NextAttemptAt say whether the inserting process performs
+// the effects itself (attempts 1, next attempt after its lease) or leaves
+// them to the worker.
+func (r *OutboxRepo) InsertWithEmail(e *OutboxEvent) EmailSideWrite {
+	return EmailSideWrite{
+		Query: `INSERT INTO event_outbox (id, event, aggregate_id, org_id, payload, pending, status, attempts, next_attempt_at, created_at)
+			SELECT $1::uuid, $2::text, $3::uuid, $4::uuid, $5::jsonb, $6::text[], 'pending', $7::int, $8::timestamptz, $9::timestamptz FROM stored
+			ON CONFLICT (id) DO NOTHING`,
+		Args: []any{e.ID, e.Event, e.AggregateID, e.OrgID, []byte(e.Payload), e.Pending, e.Attempts, e.NextAttemptAt, e.CreatedAt},
+	}
 }
 
 // Insert stores e on its own.
@@ -135,10 +140,17 @@ func (r *OutboxRepo) Settle(ctx context.Context, id uuid.UUID, s OutboxSettlemen
 	if completed == nil {
 		completed = []string{}
 	}
+	// The settlement commits without waiting for its WAL flush
+	// (synchronous_commit off for this statement's transaction). Losing it
+	// in a crash only repeats effects, which are idempotent; and WAL is
+	// written in order, so a settlement that survives never outlives the
+	// writes of the effects it records (the audit entry). It saves a disk
+	// flush per stored email.
 	_, err := r.db.Exec(ctx,
-		`WITH n AS (
+		`WITH async AS (SELECT set_config('synchronous_commit', 'off', true) AS v),
+		 n AS (
 		   SELECT ARRAY(SELECT p FROM unnest(pending) p WHERE NOT (p = ANY($2::text[]))) AS pending
-		     FROM event_outbox WHERE id = $1 AND status = 'pending'
+		     FROM event_outbox, async WHERE id = $1 AND status = 'pending' AND async.v IS NOT NULL
 		 )
 		 UPDATE event_outbox o SET
 		   pending = n.pending,
@@ -155,6 +167,23 @@ func (r *OutboxRepo) Settle(ctx context.Context, id uuid.UUID, s OutboxSettlemen
 		id, completed, s.Now, s.Reschedule, s.NextAttempt, s.Error, s.DeadBefore)
 	if err != nil {
 		return fmt.Errorf("settle outbox event: %w", err)
+	}
+	return nil
+}
+
+// Complete marks pending rows done: every effect of theirs was performed.
+// Like Settle it commits without waiting for the WAL flush.
+func (r *OutboxRepo) Complete(ctx context.Context, ids []uuid.UUID, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := r.db.Exec(ctx,
+		`WITH async AS (SELECT set_config('synchronous_commit', 'off', true) AS v)
+		 UPDATE event_outbox SET status = 'done', pending = '{}', payload = NULL, completed_at = $2
+		  FROM async
+		 WHERE id = ANY($1) AND status = 'pending' AND async.v IS NOT NULL`, ids, now)
+	if err != nil {
+		return fmt.Errorf("complete outbox events: %w", err)
 	}
 	return nil
 }
@@ -306,20 +335,4 @@ func scanOutbox(rows pgx.Rows) ([]OutboxEvent, error) {
 		out = append(out, e)
 	}
 	return out, rows.Err()
-}
-
-// ExecBatch runs every statement of b on tx in one round trip and returns
-// the first error.
-func ExecBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
-	if b.Len() == 0 {
-		return nil
-	}
-	br := tx.SendBatch(ctx, b)
-	for i := 0; i < b.Len(); i++ {
-		if _, err := br.Exec(); err != nil {
-			_ = br.Close()
-			return err
-		}
-	}
-	return br.Close()
 }

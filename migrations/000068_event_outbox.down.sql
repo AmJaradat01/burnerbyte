@@ -1,4 +1,6 @@
 DROP TABLE IF EXISTS event_outbox;
+-- Counts not folded yet (smtpd folds them within moments) are lost.
+DROP TABLE IF EXISTS email_count_deltas;
 
 -- Restore the unique delivery-id index of 000043. Keep the first logged
 -- attempt of each delivery; the later ones could not have been stored

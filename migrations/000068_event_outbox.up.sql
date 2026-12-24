@@ -40,6 +40,28 @@ CREATE INDEX event_outbox_dead ON event_outbox (created_at DESC) WHERE status = 
 -- Retention of completed rows.
 CREATE INDEX event_outbox_completed ON event_outbox (completed_at) WHERE status = 'done';
 
+-- The analytics counts of a stored email, written in the email's own
+-- transaction (so they count every stored email exactly once) and folded
+-- into the counter and rollup tables right after the commit by smtpd, many
+-- at a time. Writing the shared counter rows directly in every email's
+-- transaction would hold their locks until its commit and serialize all
+-- mail stored for one organization. They used to be updated by the api's
+-- realtime subscriber: once per api replica, and not at all when the event
+-- was lost. hour is the hour of day the email arrived (-1: none);
+-- counted_at is when it was stored, which fixes its day and quarter-hour.
+CREATE TABLE email_count_deltas (
+    id            BIGSERIAL   PRIMARY KEY,
+    org_id        UUID        NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+    team_id       UUID        REFERENCES teams(id) ON DELETE SET NULL,
+    counted_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    size_bytes    BIGINT      NOT NULL,
+    hour          INT         NOT NULL,
+    domain_name   TEXT        NOT NULL DEFAULT '',
+    sender_domain TEXT        NOT NULL DEFAULT ''
+);
+CREATE INDEX email_count_deltas_org ON email_count_deltas (org_id);
+CREATE INDEX email_count_deltas_team ON email_count_deltas (team_id);
+
 -- A webhook delivery's id (X-BurnerByte-Delivery-ID, stored as
 -- idempotency_key) is the same for every attempt, and now also for every
 -- redelivery of the same event. The unique index made every log row after

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -287,38 +286,50 @@ func TestIntegration_DeliveryLogsKeepEveryAttempt(t *testing.T) {
 	}
 }
 
-// The counts of one received email, queued in the email's transaction.
-func TestIntegration_QueueEmailReceivedCounts(t *testing.T) {
+// The counts of received emails, recorded with each email and folded into
+// the counters and rollups: each record is applied once.
+func TestIntegration_FoldEmailCounts(t *testing.T) {
 	pool := testPool(t)
+	// The fold takes every record in the database.
+	sweeplock.Exclusive(t, pool)
 	ctx := context.Background()
 	orgID := seedOrg(t, pool)
 	teamID := uuid.New()
 	if _, err := pool.Exec(ctx, `INSERT INTO teams (id, org_id, name, slug, settings) VALUES ($1,$2,'T',$3,'{}'::jsonb)`, teamID, orgID, "t-"+teamID.String()[:8]); err != nil {
 		t.Fatal(err)
 	}
-	at := time.Now()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
+	counters := NewCounterRepo(pool)
+	for i := 0; i < 3; i++ {
+		w := counters.EmailReceivedWithEmail(EmailReceivedCounts{OrgID: orgID, TeamID: teamID, SizeBytes: 10, Hour: 4, DomainName: "d.test", SenderDomain: "s.test"})
+		// As a side write of an email: one stored row.
+		if _, err := pool.Exec(ctx, "WITH stored AS (SELECT 1 AS id) "+w.Query, w.Args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An email that was not stored (stored is empty) records nothing.
+	w := counters.EmailReceivedWithEmail(EmailReceivedCounts{OrgID: orgID, SizeBytes: 99, Hour: 1})
+	if _, err := pool.Exec(ctx, "WITH stored AS (SELECT 1 AS id WHERE false) "+w.Query, w.Args...); err != nil {
 		t.Fatal(err)
 	}
-	b := &pgx.Batch{}
-	for i := 0; i < 2; i++ {
-		NewCounterRepo(nil).QueueEmailReceived(b, EmailReceivedCounts{OrgID: orgID, TeamID: teamID, SizeBytes: 10, At: at, Hour: 4, DomainName: "d.test", SenderDomain: "s.test"})
+	n, err := counters.FoldEmailCounts(ctx, 2)
+	if err != nil || n != 2 {
+		t.Fatalf("first fold: %d, %v", n, err)
 	}
-	if err := ExecBatch(ctx, tx, b); err != nil {
-		t.Fatal(err)
+	if n, err = counters.FoldEmailCounts(ctx, 100); err != nil || n < 1 {
+		t.Fatalf("second fold: %d, %v", n, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+	if n, _ = counters.FoldEmailCounts(ctx, 100); n != 0 {
+		t.Fatalf("a third fold applied %d records again", n)
 	}
 	for q, want := range map[string]int{
-		`SELECT total_emails_received FROM org_analytics_counters WHERE org_id = $1`:                           2,
-		`SELECT total_storage_bytes::int FROM org_analytics_counters WHERE org_id = $1`:                        20,
-		`SELECT emails_received FROM daily_email_stats WHERE org_id = $1`:                                      2,
-		`SELECT emails_received FROM hourly_email_stats WHERE org_id = $1 AND hour = 4`:                        2,
-		`SELECT emails_received FROM daily_domain_email_stats WHERE org_id = $1 AND domain_name = 'd.test'`:    2,
-		`SELECT emails_received FROM daily_sender_domain_stats WHERE org_id = $1 AND sender_domain = 's.test'`: 2,
-		`SELECT SUM(emails_received)::int FROM org_activity_buckets WHERE org_id = $1`:                         2,
+		`SELECT total_emails_received FROM org_analytics_counters WHERE org_id = $1`:                           3,
+		`SELECT total_storage_bytes::int FROM org_analytics_counters WHERE org_id = $1`:                        30,
+		`SELECT emails_received FROM daily_email_stats WHERE org_id = $1`:                                      3,
+		`SELECT emails_received FROM hourly_email_stats WHERE org_id = $1 AND hour = 4`:                        3,
+		`SELECT emails_received FROM daily_domain_email_stats WHERE org_id = $1 AND domain_name = 'd.test'`:    3,
+		`SELECT emails_received FROM daily_sender_domain_stats WHERE org_id = $1 AND sender_domain = 's.test'`: 3,
+		`SELECT SUM(emails_received)::int FROM org_activity_buckets WHERE org_id = $1`:                         3,
+		`SELECT COUNT(*)::int FROM email_count_deltas WHERE org_id = $1`:                                       0,
 	} {
 		var got int
 		if err := pool.QueryRow(ctx, q, orgID).Scan(&got); err != nil || got != want {
@@ -326,13 +337,20 @@ func TestIntegration_QueueEmailReceivedCounts(t *testing.T) {
 		}
 	}
 	for q, want := range map[string]int{
-		`SELECT total_emails_received FROM team_analytics_counters WHERE team_id = $1`:   2,
-		`SELECT emails_received FROM daily_team_email_stats WHERE team_id = $1`:          2,
-		`SELECT SUM(emails_received)::int FROM team_activity_buckets WHERE team_id = $1`: 2,
+		`SELECT total_emails_received FROM team_analytics_counters WHERE team_id = $1`:   3,
+		`SELECT emails_received FROM daily_team_email_stats WHERE team_id = $1`:          3,
+		`SELECT SUM(emails_received)::int FROM team_activity_buckets WHERE team_id = $1`: 3,
 	} {
 		var got int
 		if err := pool.QueryRow(ctx, q, teamID).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s = %d (%v), want %d", q, got, err, want)
 		}
+	}
+	var bucket time.Time
+	if err := pool.QueryRow(ctx, `SELECT bucket_start FROM org_activity_buckets WHERE org_id = $1`, orgID).Scan(&bucket); err != nil {
+		t.Fatal(err)
+	}
+	if !bucket.Equal(ActivityBucket(bucket)) {
+		t.Fatalf("activity bucket %s is not on a quarter hour", bucket)
 	}
 }

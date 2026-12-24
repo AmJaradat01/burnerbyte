@@ -26,28 +26,35 @@ func NewAuditRepo(db database.DBTX) *AuditRepo {
 var ErrAuditSubjectGone = errors.New("audit entry's organization or actor no longer exists")
 
 func (r *AuditRepo) Create(ctx context.Context, e *domain.AuditEntry) error {
-	return r.create(ctx, e, false)
+	if err := r.insert(ctx, e); err != nil {
+		return fmt.Errorf("create audit: %w", err)
+	}
+	return nil
 }
 
 // CreateOnce stores e unless an entry with e.ID is already stored, so an
 // event recorded under a fixed ID (an outbox event's) is stored once however
 // often it is recorded. It reports whether e was stored, and returns
 // ErrAuditSubjectGone when its org or actor has been deleted since.
+//
+// A plain insert whose primary-key conflict means "stored already": the
+// conflict is the rare case (a repeated event), and ON CONFLICT's
+// speculative insertion costs every insert into this many-indexed table.
 func (r *AuditRepo) CreateOnce(ctx context.Context, e *domain.AuditEntry) (bool, error) {
-	err := r.create(ctx, e, true)
-	if errors.Is(err, errAuditExists) {
-		return false, nil
-	}
+	err := r.insert(ctx, e)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "audit_logs_pkey":
+		return false, nil
+	case errors.As(err, &pgErr) && pgErr.Code == "23503":
 		return false, ErrAuditSubjectGone
 	}
-	return err == nil, err
+	return false, fmt.Errorf("create audit: %w", err)
 }
 
-var errAuditExists = errors.New("audit entry exists")
-
-func (r *AuditRepo) create(ctx context.Context, e *domain.AuditEntry, once bool) error {
+func (r *AuditRepo) insert(ctx context.Context, e *domain.AuditEntry) error {
 	metadata, _ := json.Marshal(e.Metadata)
 	// Platform-level events (registration, login, password reset, …) have no
 	// owning org; store NULL rather than the zero UUID so they satisfy the FK
@@ -56,21 +63,12 @@ func (r *AuditRepo) create(ctx context.Context, e *domain.AuditEntry, once bool)
 	if e.OrgID != uuid.Nil {
 		orgID = &e.OrgID
 	}
-	q := `INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`
-	if once {
-		q += ` ON CONFLICT (id) DO NOTHING`
-	}
-	tag, err := r.db.Exec(ctx, q,
+	_, err := r.db.Exec(ctx,
+		`INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`,
 		e.ID, orgID, e.ActorID, e.Action, e.ResourceType, e.ResourceID, metadata, e.IPAddress,
 		e.UserAgent, e.ResourceName, e.ActorDisplayName, e.Severity, e.Category)
-	if err != nil {
-		return fmt.Errorf("create audit: %w", err)
-	}
-	if once && tag.RowsAffected() == 0 {
-		return errAuditExists
-	}
-	return nil
+	return err
 }
 
 func (r *AuditRepo) List(ctx context.Context, orgID uuid.UUID, filter domain.AuditFilter, page, perPage int) ([]domain.AuditEntry, int, error) {
