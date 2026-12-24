@@ -9,15 +9,15 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CheckCircle2, Clock, Copy, KeyRound, Lock, LogOut, Mail, Shield, Trash2, UserPlus, Users, XCircle } from "lucide-react";
+import { CheckCircle2, Clock, Copy, Crown, KeyRound, Lock, LogOut, Mail, Shield, Trash2, UserPlus, Users, XCircle } from "lucide-react";
 import type { UserEditForm, userEditMode } from "@/lib/user-edit";
-import { DEFAULT_PREF, ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
+import { DEFAULT_PREF, OWNER_DELETE_REASON, OWNER_DEMOTE_REASON, ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
 
 type EditMode = ReturnType<typeof userEditMode>;
 type SetField = <K extends keyof UserEditForm>(key: K, value: UserEditForm[K]) => void;
 
 /** Avatar, name, address and the badges summing the account up. */
-export function UserProfileHeader({ user: u, isYou }: { user: MergedUser; isYou: boolean }) {
+export function UserProfileHeader({ user: u, isYou, isPlatformOwner = false }: { user: MergedUser; isYou: boolean; isPlatformOwner?: boolean }) {
   return (
     <div className="flex items-start gap-5 p-5 rounded-xl bg-muted/40 border">
       <div className="flex h-20 w-20 shrink-0 items-center justify-center rounded-2xl bg-muted text-3xl font-bold text-muted-foreground">
@@ -32,6 +32,7 @@ export function UserProfileHeader({ user: u, isYou }: { user: MergedUser; isYou:
           {u.org_role && <Badge variant="outline" className={`capitalize text-[10px] ${ROLE_COLORS[u.org_role] ?? ""}`}>{u.org_role}</Badge>}
           {!u.org_role && <Badge variant="secondary" className="text-[10px]">Not a member</Badge>}
           {u.is_system_admin && <Badge variant="default" className="text-[10px]"><Shield className="h-3 w-3 mr-0.5" />System Admin</Badge>}
+          {isPlatformOwner && <Badge variant="warning" className="text-[10px]"><Crown className="h-3 w-3 mr-0.5" aria-hidden="true" />Platform Owner</Badge>}
           <Badge variant={u.email_verified ? "default" : "outline"} className="text-[10px]">
             {u.email_verified ? <><CheckCircle2 className="h-3 w-3 mr-0.5" />Verified</> : <><XCircle className="h-3 w-3 mr-0.5" />Unverified</>}
           </Badge>
@@ -228,10 +229,11 @@ function ControlRow({ icon: Icon, label, hint, children }: { icon: typeof Mail; 
 }
 
 /** System-admin switches: verified address, admin role, sign-in lock and session limit. */
-export function UserAdminControls({ form, setField, isYou, sessionsError }: {
+export function UserAdminControls({ form, setField, isYou, isPlatformOwner = false, sessionsError }: {
   form: UserEditForm;
   setField: SetField;
   isYou: boolean;
+  isPlatformOwner?: boolean;
   sessionsError: string | null;
 }) {
   return (
@@ -240,8 +242,8 @@ export function UserAdminControls({ form, setField, isYou, sessionsError }: {
         <Switch aria-label="Email Verified" checked={form.emailVerified} onCheckedChange={(v) => setField("emailVerified", v)} />
       </ControlRow>
       <div className="border-t" />
-      <ControlRow icon={Shield} label="System Admin" hint="Grant full platform administration privileges.">
-        <Switch aria-label="System admin" checked={form.isSystemAdmin} onCheckedChange={(v) => setField("isSystemAdmin", v)} disabled={isYou} />
+      <ControlRow icon={Shield} label="System Admin" hint={isPlatformOwner ? OWNER_DEMOTE_REASON : "Grant full platform administration privileges."}>
+        <Switch aria-label="System admin" checked={form.isSystemAdmin} onCheckedChange={(v) => setField("isSystemAdmin", v)} disabled={isYou || isPlatformOwner} />
       </ControlRow>
       <div className="border-t" />
       <ControlRow icon={Lock} label="Auth Method Lock" hint="Restrict this user to a specific authentication method.">
@@ -273,7 +275,7 @@ export function UserAdminControls({ form, setField, isYou, sessionsError }: {
 }
 
 /** Force logout and permanent deletion, for a system admin looking at someone else. */
-export function UserDangerActions({ user: u, onForceLogout, onDelete }: { user: MergedUser; onForceLogout: () => void; onDelete: () => void }) {
+export function UserDangerActions({ user: u, isPlatformOwner = false, onForceLogout, onDelete }: { user: MergedUser; isPlatformOwner?: boolean; onForceLogout: () => void; onDelete: () => void }) {
   return (
     <>
       <ConfirmDialog
@@ -286,16 +288,25 @@ export function UserDangerActions({ user: u, onForceLogout, onDelete }: { user: 
         description={`Revoke all active sessions for ${userLabel(u)}? They will be signed out everywhere.`}
         onConfirm={onForceLogout}
       />
-      <ConfirmDialog
-        trigger={
-          <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive border-destructive/30 hover:border-destructive/50">
+      {isPlatformOwner ? (
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" className="gap-1.5" disabled aria-describedby="owner-delete-reason">
             <Trash2 className="h-3.5 w-3.5" /> Delete User
           </Button>
-        }
-        title="Delete user permanently?"
-        description={`This will permanently delete ${u.email} and all their data. This action cannot be undone.`}
-        onConfirm={onDelete}
-      />
+          <p id="owner-delete-reason" className="max-w-xs text-xs text-muted-foreground">{OWNER_DELETE_REASON}</p>
+        </div>
+      ) : (
+        <ConfirmDialog
+          trigger={
+            <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive border-destructive/30 hover:border-destructive/50">
+              <Trash2 className="h-3.5 w-3.5" /> Delete User
+            </Button>
+          }
+          title="Delete user permanently?"
+          description={`This will permanently delete ${u.email} and all their data. This action cannot be undone.`}
+          onConfirm={onDelete}
+        />
+      )}
     </>
   );
 }
