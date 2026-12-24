@@ -11,14 +11,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { CheckCircle2, Clock, Lock, Paperclip, RefreshCw, Save, Settings, Shield } from "lucide-react";
 import { OrgDangerZone } from "@/components/settings/org-danger-zone";
-import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
+import { useLeaveQuestionOpen, useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import type { Organization, OrgSettings } from "@/types";
 import { errorMessage } from "@/lib/errors";
 import { diffOrgIdentity, diffOrgSettings } from "@/lib/org-settings";
 
 /**
  * General: the organization's identity (name, logo) and its policies. Edits
- * autosave after two seconds; Save Settings saves at once.
+ * autosave after two seconds (held while the page asks whether to discard
+ * them); Save Settings saves at once.
  */
 export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: () => void | Promise<void> }) {
   const [name, setName] = useState(org.name);
@@ -46,6 +47,9 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
   const nameError = name.trim() === "" ? "Name is required" : null;
   const dirty = Object.keys(identityPatch).length > 0 || Object.keys(settingsPatch).length > 0;
   useUnsavedChanges(dirty);
+  // While the user is asked whether to discard these edits, they are not
+  // saved behind the question; keeping them starts the two seconds again.
+  const asking = useLeaveQuestionOpen();
 
   const persist = async () => {
     if (Object.keys(identityPatch).length > 0) await api.patch(`/orgs/${org.id}`, identityPatch);
@@ -56,7 +60,7 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
   // Autosave with 2-second debounce
   const patchKey = JSON.stringify([identityPatch, settingsPatch]);
   useEffect(() => {
-    if (!dirty || nameError) return;
+    if (!dirty || nameError || asking) return;
     const timeout = setTimeout(async () => {
       setAutoSaveStatus("saving");
       try {
@@ -69,7 +73,7 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
       }
     }, 2000);
     return () => clearTimeout(timeout);
-  }, [dirty, nameError, patchKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dirty, nameError, patchKey, asking]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = async () => {
     if (nameError) { toast.error(nameError); return; }
