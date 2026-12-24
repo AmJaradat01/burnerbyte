@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { LoaderCircle, ShieldCheck } from "lucide-react";
 import { isSessionRevokedReauth } from "@/lib/api";
 import { isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { storageErrorMessage } from "@/lib/storage-providers";
@@ -200,7 +200,7 @@ export function ConfirmIdentityDialog({
             </Button>
             {!blocked && (
               <Button type="submit" variant={destructive ? "destructive" : "default"} disabled={!ready} className="gap-1.5">
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {submitting && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 {submitting ? pendingLabel : actionLabel}
               </Button>
             )}

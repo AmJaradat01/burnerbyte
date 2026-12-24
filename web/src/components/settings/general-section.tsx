@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { CheckCircle2, Clock, Lock, Paperclip, RefreshCw, Save, Settings, Shield } from "lucide-react";
+import { CircleCheck, Clock, Lock, Paperclip, RefreshCw, Save, Settings, Shield } from "lucide-react";
 import { OrgDangerZone } from "@/components/settings/org-danger-zone";
 import { useLeaveQuestionOpen, useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import type { Organization, OrgSettings } from "@/types";
@@ -244,7 +244,7 @@ export function GeneralSection({ org, onSaved }: { org: Organization; onSaved: (
           {autoSaveStatus === "saving" && <span className="text-xs text-muted-foreground" role="status">Saving…</span>}
           {autoSaveStatus === "saved" && (
             <span className="flex items-center gap-1 text-xs text-success" role="status">
-              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+              <CircleCheck className="h-3 w-3" aria-hidden="true" />
               Saved
             </span>
           )}

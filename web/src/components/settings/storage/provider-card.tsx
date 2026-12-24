@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, CircleDashed, KeyRound, Loader2, Pencil, Play, Power, Trash2, XCircle } from "lucide-react";
+import { CircleCheck, CircleDashed, KeyRound, LoaderCircle, Pencil, Play, Power, Trash, CircleX } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { KindIcon } from "@/components/storage/kind-icon";
@@ -98,7 +98,7 @@ export function ProviderCard({ provider: p, usage, canManage, onEdit, onActivate
               <dd className="flex items-center gap-1 font-medium">
                 {p.last_test ? (
                   <>
-                    {p.last_test.ok ? <CheckCircle2 className="h-3 w-3 text-success" aria-hidden="true" /> : <XCircle className="h-3 w-3 text-destructive" aria-hidden="true" />}
+                    {p.last_test.ok ? <CircleCheck className="h-3 w-3 text-success" aria-hidden="true" /> : <CircleX className="h-3 w-3 text-destructive" aria-hidden="true" />}
                     <span title={`${new Date(p.last_test.at).toLocaleString()}: ${p.last_test.message}`}>
                       {p.last_test.ok ? "Passed" : "Failed"} {timeAgo(p.last_test.at)}
                     </span>
@@ -117,7 +117,7 @@ export function ProviderCard({ provider: p, usage, canManage, onEdit, onActivate
         {canManage && (
           <div className="flex flex-wrap gap-1.5 sm:max-w-[13rem] sm:justify-end">
             <Button variant="outline" size="sm" className="gap-1.5" onClick={runTest} disabled={test.isPending} aria-describedby={headingId}>
-              {test.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Play className="h-3.5 w-3.5" aria-hidden="true" />}
+              {test.isPending ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Play className="h-3.5 w-3.5" aria-hidden="true" />}
               Test
             </Button>
             <Button variant="outline" size="sm" className="gap-1.5" onClick={onEdit} aria-describedby={headingId}>
@@ -130,7 +130,7 @@ export function ProviderCard({ provider: p, usage, canManage, onEdit, onActivate
             )}
             {!p.active && (
               <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive" onClick={onRemove} aria-describedby={headingId}>
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Remove
+                <Trash className="h-3.5 w-3.5" aria-hidden="true" /> Remove
               </Button>
             )}
           </div>

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useGuardedRouter } from "@/hooks/use-guarded-router";
-import { AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
+import { TriangleExclamationPoint, ShieldCheck, Trash } from "lucide-react";
 import { toast } from "sonner";
 import { api, isSessionRevokedReauth } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
@@ -93,7 +93,7 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base text-destructive">
           <div className="h-7 w-7 rounded-md bg-destructive/10 flex items-center justify-center">
-            <AlertTriangle className="h-4 w-4 text-destructive" />
+            <TriangleExclamationPoint className="h-4 w-4 text-destructive" />
           </div>
           Danger Zone
         </CardTitle>
@@ -106,13 +106,13 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
         <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) reset(); }}>
           <DialogTrigger asChild>
             <Button variant="destructive" className="gap-1.5">
-              <Trash2 className="h-4 w-4" /> Delete Organization
+              <Trash className="h-4 w-4" /> Delete Organization
             </Button>
           </DialogTrigger>
           <DialogContent className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-destructive">
-                <AlertTriangle className="h-5 w-5" /> Delete &quot;{org.name}&quot;
+                <TriangleExclamationPoint className="h-5 w-5" /> Delete &quot;{org.name}&quot;
               </DialogTitle>
             </DialogHeader>
             <div className="space-y-4 pt-2">
@@ -156,7 +156,7 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="outline" onClick={() => { setOpen(false); reset(); }} disabled={deleting}>Cancel</Button>
                 <Button variant="destructive" onClick={handleDelete} disabled={confirm !== org.name || (hasPassword && !password) || deleting} className="gap-1.5">
-                  <Trash2 className="h-4 w-4" /> {deleting ? "Deleting…" : "Delete Organization"}
+                  <Trash className="h-4 w-4" /> {deleting ? "Deleting…" : "Delete Organization"}
                 </Button>
               </div>
             </div>

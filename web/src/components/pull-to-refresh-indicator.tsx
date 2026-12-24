@@ -1,6 +1,6 @@
 "use client";
 
-import { Loader2 } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 
 interface PullToRefreshIndicatorProps {
   pulling: boolean;
@@ -21,7 +21,7 @@ export function PullToRefreshIndicator({ pulling, refreshing, pullDistance, thre
       style={{ height: pulling ? `${pullDistance}px` : refreshing ? "48px" : "0px" }}
     >
       {refreshing ? (
-        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+        <LoaderCircle className="h-5 w-5 animate-spin text-primary" />
       ) : (
         <div
           className={`h-5 w-5 rounded-full border-2 transition-colors duration-150 ${ready ? "border-primary bg-primary/10" : "border-muted-foreground/30"}`}

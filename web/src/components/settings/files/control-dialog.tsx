@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2 } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -90,7 +90,7 @@ function ControlBody({ action, progress, reauthenticated, onClose }: ControlDial
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" onClick={onClose} disabled={control.isPending}>Back</Button>
           <Button type="submit" variant={destructive ? "destructive" : "default"} disabled={!canSubmit} className="gap-1.5">
-            {control.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {control.isPending && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {ACTION_LABELS[action]}
           </Button>
         </DialogFooter>

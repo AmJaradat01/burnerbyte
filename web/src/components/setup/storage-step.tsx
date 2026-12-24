@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Crown, ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { Crown, ExternalLink, LoaderCircle, RefreshCw } from "lucide-react";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { KindPicker, type KindOption } from "@/components/storage/kind-picker";
@@ -171,7 +171,7 @@ export function SetupStorageStep({ s }: { s: SetupStorageState }) {
 
       <div className="space-y-2" aria-live="polite">
         <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={() => void s.runTest(bodyRef.current)} disabled={s.testing}>
-          {s.testing ? <><Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Test connection</>}
+          {s.testing ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Test connection</>}
         </Button>
         {s.testError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{s.testError}</p>}
         {s.tested && !s.testing && !stale && <ProbeResultView result={s.tested.result} />}

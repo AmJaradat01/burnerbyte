@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { FilePlus2, Loader2 } from "lucide-react";
+import { FilePlusCorner, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -63,7 +63,7 @@ function NewFilesBody({ onOpenChange, providers, reauthenticated }: NewFilesDial
   return (
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2"><FilePlus2 className="h-5 w-5" aria-hidden="true" /> New files only</DialogTitle>
+        <DialogTitle className="flex items-center gap-2"><FilePlusCorner className="h-5 w-5" aria-hidden="true" /> New files only</DialogTitle>
         <DialogDescription>
           Make another provider the active one: every attachment received from now on is stored there. Files already stored are not
           moved and keep working from where they are. The provider&apos;s saved settings are tested again first; if the test fails,
@@ -104,7 +104,7 @@ function NewFilesBody({ onOpenChange, providers, reauthenticated }: NewFilesDial
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={start.isPending}>Cancel</Button>
           <Button type="submit" disabled={!canSubmit} className="gap-1.5">
-            {start.isPending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {start.isPending && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {start.isPending ? "Testing and activating…" : "Activate"}
           </Button>
         </DialogFooter>

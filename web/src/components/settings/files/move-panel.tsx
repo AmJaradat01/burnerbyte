@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, ArrowRightLeft, Info, Pause, Play, RotateCcw, Trash2, X } from "lucide-react";
+import { TriangleExclamationPoint, ArrowRightLeft, Info, Pause, Play, RotateCcw, Trash, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,7 +17,7 @@ import {
 import { ControlDialog } from "./control-dialog";
 
 const ACTION_ICONS: Record<MoveAction, typeof Pause> = {
-  pause: Pause, resume: Play, cancel: X, retry: RotateCcw, "release-sources": Trash2,
+  pause: Pause, resume: Play, cancel: X, retry: RotateCcw, "release-sources": Trash,
 };
 
 interface MovePanelProps {
@@ -134,7 +134,7 @@ export function MovePanel({ id, canControl, reauthenticated, onClose }: MovePane
             {j.failed_items > 0 && (
               <Button size="sm" variant="ghost" className="ml-auto gap-1.5" aria-expanded={showFailures} aria-controls={`move-${id}-failures`}
                 onClick={() => setShowFailures((v) => !v)}>
-                <AlertTriangle className="h-3.5 w-3.5 text-warning" aria-hidden="true" />
+                <TriangleExclamationPoint className="h-3.5 w-3.5 text-warning" aria-hidden="true" />
                 {showFailures ? "Hide failures" : `Show ${plural(j.failed_items, "failure")}`}
               </Button>
             )}
@@ -150,7 +150,7 @@ export function MovePanel({ id, canControl, reauthenticated, onClose }: MovePane
 function Notice({ children, tone = "info" }: { children: React.ReactNode; tone?: "info" | "error" }) {
   return (
     <p className={`flex items-start gap-2 rounded-md border px-3 py-2 text-sm ${tone === "error" ? "border-destructive/30 bg-destructive/5 text-destructive" : "bg-muted/40 text-muted-foreground"}`}>
-      {tone === "error" ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
+      {tone === "error" ? <TriangleExclamationPoint className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
       <span>{children}</span>
     </p>
   );

@@ -35,9 +35,9 @@ import {
   type BulkDeleteResult, type BulkFailItem, type BulkVerifyResult,
 } from "@/lib/domain-bulk";
 import {
-  AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp,
-  Circle, ExternalLink, Globe, Loader2, Plus, RefreshCw,
-  Search, Trash2, UserMinus, UserPlus, X,
+  TriangleExclamationPoint, Check, CircleCheck, ChevronDown, ChevronUp,
+  Circle, ExternalLink, Globe, LoaderCircle, Plus, RefreshCw,
+  Search, Trash, UserMinus, UserPlus, X,
 } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { Domain, PaginatedResponse } from "@/types";
@@ -205,7 +205,7 @@ export default function DomainsPage() {
             disabled={bulkVerify.isPending}
             onClick={() => bulkVerify.mutate(selectedIds)}
           >
-            {bulkVerify.isPending ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3 w-3" aria-hidden="true" />}
+            {bulkVerify.isPending ? <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3 w-3" aria-hidden="true" />}
             Verify DNS
           </Button>
           <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs" onClick={() => setTeamDialog("assign")}>
@@ -375,13 +375,13 @@ function BulkDeleteDialog({ orgId, ids, domains, onDone }: {
     <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : close())}>
       <DialogTrigger asChild>
         <Button variant="destructive" size="sm" className="h-8 gap-1.5 text-xs">
-          <Trash2 className="h-3 w-3" /> Delete
+          <Trash className="h-3 w-3" /> Delete
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
+            <TriangleExclamationPoint className="h-5 w-5 text-destructive" />
             Delete {ids.length} {ids.length === 1 ? "domain" : "domains"}
           </DialogTitle>
           <DialogDescription>
@@ -424,7 +424,7 @@ function BulkDeleteDialog({ orgId, ids, domains, onDone }: {
               disabled={confirmText.trim() !== phrase || del.isPending}
               onClick={() => del.mutate()}
             >
-              {del.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              {del.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Trash className="h-4 w-4" />}
               Delete {ids.length} {ids.length === 1 ? "domain" : "domains"}
             </Button>
           </div>
@@ -575,7 +575,7 @@ function DomainMobileRow({ domain: d, canManage, selected, onToggleSelect, onVer
 function StatusBadge({ verified, className }: { verified: boolean; className?: string }) {
   return verified ? (
     <Badge variant="success" className={cn("gap-1 text-[10px]", className)}>
-      <CheckCircle2 className="h-2.5 w-2.5" /> Verified
+      <CircleCheck className="h-2.5 w-2.5" /> Verified
     </Badge>
   ) : (
     <Badge variant="warning" className={cn("gap-1 text-[10px]", className)}>
@@ -592,7 +592,7 @@ function DnsChip({ verified, label }: { verified: boolean; label: string }) {
       "inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
       verified ? "bg-success/10 text-success" : "bg-muted text-muted-foreground",
     )}>
-      {verified ? <CheckCircle2 className="h-2.5 w-2.5" /> : <Circle className="h-2.5 w-2.5" />}
+      {verified ? <CircleCheck className="h-2.5 w-2.5" /> : <Circle className="h-2.5 w-2.5" />}
       {label}
     </span>
   );
@@ -636,13 +636,13 @@ function DeleteDomainDialog({ domain: d, onConfirm }: { domain: Domain; onConfir
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setConfirmText(""); setExpanded(false); } }}>
       <DialogTrigger asChild>
         <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label={`Delete ${d.domain_name}`}>
-          <Trash2 className="h-3.5 w-3.5" />
+          <Trash className="h-3.5 w-3.5" />
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <AlertTriangle className="h-5 w-5 text-destructive" />
+            <TriangleExclamationPoint className="h-5 w-5 text-destructive" />
             Delete {d.domain_name}
           </DialogTitle>
           <DialogDescription>
@@ -653,12 +653,12 @@ function DeleteDomainDialog({ domain: d, onConfirm }: { domain: Domain; onConfir
         <div className="space-y-4">
           {isLoading ? (
             <div className="flex items-center justify-center py-6">
-              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              <LoaderCircle className="h-5 w-5 animate-spin text-muted-foreground" />
             </div>
           ) : impact && impact.active_inboxes > 0 ? (
             <>
               <div className="rounded-lg border border-warning/20 bg-warning/5 p-3 text-sm text-warning flex items-start gap-2">
-                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                <TriangleExclamationPoint className="h-4 w-4 mt-0.5 shrink-0" />
                 <span>This domain has <strong>{impact.active_inboxes}</strong> active inbox{impact.active_inboxes !== 1 ? "es" : ""} receiving email ({impact.total_emails} total email{impact.total_emails !== 1 ? "s" : ""})</span>
               </div>
               <div>
@@ -697,7 +697,7 @@ function DeleteDomainDialog({ domain: d, onConfirm }: { domain: Domain; onConfir
             </>
           ) : impact ? (
             <div className="rounded-lg border border-success/20 bg-success/5 p-3 text-sm text-success flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <CircleCheck className="h-4 w-4 shrink-0" />
               No active inboxes on this domain
             </div>
           ) : null}
@@ -717,7 +717,7 @@ function DeleteDomainDialog({ domain: d, onConfirm }: { domain: Domain; onConfir
             disabled={confirmText !== d.domain_name}
             onClick={handleDelete}
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash className="h-4 w-4" />
             Delete Domain
           </Button>
         </div>

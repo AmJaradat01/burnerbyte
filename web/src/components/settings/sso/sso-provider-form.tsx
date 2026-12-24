@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Key, Plus, Trash2 } from "lucide-react";
+import { Key, Plus, Trash } from "lucide-react";
 import { useOrgStore } from "@/stores/org-store";
 import { DomainMappingsSection } from "./domain-mappings-section";
 import type { SSOProviderEditor } from "./use-sso-provider-editor";
@@ -157,7 +157,7 @@ export function SSOProviderForm({ editor }: { editor: SSOProviderEditor }) {
                 const mappings = (editing.claim_mappings ?? []).filter((_, idx) => idx !== i);
                 set("claim_mappings", mappings);
               }}>
-                <Trash2 className="h-3 w-3" />
+                <Trash className="h-3 w-3" />
               </Button>
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">

@@ -16,7 +16,7 @@ import { SignatureHelp } from "@/components/webhooks/signature-help";
 import { WebhookListSkeleton, WebhooksPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { WebhookMobileRow } from "@/components/webhooks/webhook-mobile-row";
 import { WebhookTableRow } from "@/components/webhooks/webhook-table-row";
-import { Link2, Webhook as WebhookIcon } from "lucide-react";
+import { LinkHorizontal, Webhook as WebhookIcon } from "lucide-react";
 
 export default function WebhooksPage() {
   const { currentOrg, teams, permsLoaded, allowedTeams, team, canManage, page, setPage, clampToLastPage } =
@@ -46,7 +46,7 @@ export default function WebhooksPage() {
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="h-9 w-9 rounded-lg bg-muted flex items-center justify-center shrink-0" aria-hidden="true">
-            <Link2 className="h-4 w-4 text-muted-foreground" />
+            <LinkHorizontal className="h-4 w-4 text-muted-foreground" />
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Webhooks</h1>

@@ -6,7 +6,7 @@ import { api, WS_BASE, getWsTicket } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Badge } from "@/components/ui/badge";
-import { Bell, Check, ChevronDown, ChevronRight, Clock, Inbox, Mail, Trash2, X } from "lucide-react";
+import { Bell, Check, ChevronDown, ChevronRight, Clock, Inbox, Mail, Trash, X } from "lucide-react";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFaviconBadge } from "@/hooks/use-favicon-badge";
@@ -356,7 +356,7 @@ export function NotificationCenter() {
                 className="h-7 text-xs gap-1 text-muted-foreground"
                 onClick={clearAll}
               >
-                <Trash2 className="h-3 w-3" /> Clear
+                <Trash className="h-3 w-3" /> Clear
               </Button>
             )}
           </div>

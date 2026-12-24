@@ -6,7 +6,7 @@ import { useAuthStore } from "@/stores/auth-store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { NotificationCenter } from "@/components/notification-center";
-import { Home, BookOpen, LogOut } from "lucide-react";
+import { House, BookOpen, LogOut } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { docsUrl } from "@/lib/docs-url";
 import { useOrgStore } from "@/stores/org-store";
@@ -19,7 +19,7 @@ export function TopNav() {
   const multipleOrgs = useOrgStore((s) => s.orgs.length > 1);
 
   const links = [
-    { href: "/", label: "Home", icon: Home },
+    { href: "/", label: "Home", icon: House },
     { href: docsUrl(), label: "Docs", icon: BookOpen, external: true },
   ];
 

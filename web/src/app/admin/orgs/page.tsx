@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
-import { Building2, LogIn } from "lucide-react";
+import { BuildingComplex, LogIn } from "lucide-react";
 import type { Organization, PaginatedResponse } from "@/types";
 
 const PER_PAGE = 25;
@@ -61,7 +61,7 @@ export default function AdminOrgsPage() {
     <div className="space-y-6">
       <header className="flex items-center gap-3">
         <div className="h-9 w-9 rounded-lg bg-muted flex items-center justify-center shrink-0" aria-hidden="true">
-          <Building2 className="h-4 w-4 text-muted-foreground" />
+          <BuildingComplex className="h-4 w-4 text-muted-foreground" />
         </div>
         <div>
           <h1 className="text-headline">Organizations</h1>
@@ -76,7 +76,7 @@ export default function AdminOrgsPage() {
       ) : isLoading ? (
         <OrgTableSkeleton />
       ) : orgs.length === 0 ? (
-        <EmptyState icon={Building2} title="No organizations yet" description="Organizations appear here once users create them." />
+        <EmptyState icon={BuildingComplex} title="No organizations yet" description="Organizations appear here once users create them." />
       ) : (
         <>
           <div className="rounded-xl border overflow-x-auto">

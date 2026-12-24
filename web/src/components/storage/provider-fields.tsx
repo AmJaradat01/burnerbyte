@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, type ReactNode } from "react";
-import { FileJson, Upload, X } from "lucide-react";
+import { FileBraces, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -289,7 +289,7 @@ function ServiceAccountKeyField({ id, value, stored, error, onChange, onBlur, di
       {loaded ? <p className="text-sm font-medium leading-none">Service-account JSON key</p> : <Label htmlFor={id}>Service-account JSON key</Label>}
       {loaded ? (
         <div className="flex items-center gap-3 rounded-lg border bg-muted/40 p-3" role="status">
-          <FileJson className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <FileBraces className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
           <p className="min-w-0 flex-1 text-sm">
             Key for <span className="font-mono break-all">{loaded.clientEmail}</span> loaded. It is not shown again.
           </p>

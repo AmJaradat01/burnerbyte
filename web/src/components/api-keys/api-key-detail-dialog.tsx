@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Edit2, Globe, Power, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { Pen, Globe, Power, RefreshCw, Shield, Trash } from "lucide-react";
 import { ApiKeyStatusBadge } from "./api-key-status-badge";
 import { EditApiKeyDialog } from "./edit-api-key-dialog";
 import { RawKeyDisplay } from "./raw-key-display";
@@ -176,7 +176,7 @@ export function ApiKeyDetailDialog({
                 <div className="flex flex-wrap gap-2">
                   {actions.edit && (
                     <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setEditing(true)}>
-                      <Edit2 className="h-3.5 w-3.5" /> Edit
+                      <Pen className="h-3.5 w-3.5" /> Edit
                     </Button>
                   )}
                   {actions.rotate && (
@@ -209,7 +209,7 @@ export function ApiKeyDetailDialog({
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive">
-                        <Trash2 className="h-3.5 w-3.5" /> Revoke
+                        <Trash className="h-3.5 w-3.5" /> Revoke
                       </Button>
                     }
                     title="Revoke API key?"

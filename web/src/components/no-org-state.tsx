@@ -3,7 +3,7 @@
 import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { useAuthStore } from "@/stores/auth-store";
 import { EmptyState } from "@/components/empty-state";
-import { Building2 } from "lucide-react";
+import { BuildingComplex } from "lucide-react";
 
 /**
  * Shown on org-scoped pages when there is no current organization. Replaces the
@@ -20,7 +20,7 @@ export function NoOrgState() {
   if (isSystemAdmin) {
     return (
       <EmptyState
-        icon={Building2}
+        icon={BuildingComplex}
         title="No organization yet"
         description="Create your first organization to start adding domains, teams, and inboxes."
         action={{ label: "Create organization", onClick: () => router.push("/onboarding") }}
@@ -30,7 +30,7 @@ export function NoOrgState() {
 
   return (
     <EmptyState
-      icon={Building2}
+      icon={BuildingComplex}
       title="No organization"
       description="You are not a member of any organization yet. Ask an admin to invite you; once you accept, it will appear here."
     />

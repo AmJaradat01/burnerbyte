@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRightLeft, ChevronLeft, ChevronRight, FilePlus2, FolderOpen } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, ChevronRight, FilePlusCorner, FolderOpen } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -125,7 +125,7 @@ export function StoredFilesSection() {
             ) : null}
             {isOwner && (
               <Button variant="outline" size="sm" className="gap-1.5 self-start sm:self-auto" onClick={() => setNewFilesOpen(true)}>
-                <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" /> New files only…
+                <FilePlusCorner className="h-3.5 w-3.5" aria-hidden="true" /> New files only…
               </Button>
             )}
           </div>

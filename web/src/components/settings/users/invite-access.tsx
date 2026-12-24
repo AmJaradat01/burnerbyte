@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ProviderIcon } from "@/components/provider-icon";
-import { CheckCircle2, KeyRound, Minus, Plus, Shield, Users } from "lucide-react";
+import { CircleCheck, KeyRound, Minus, Plus, Shield, Users } from "lucide-react";
 import { useEnabledSSOProviders, type InvitePayload, type SSOStatusProvider, type TeamAssignmentRow } from "@/hooks/use-org-users";
 import { useOrgStore } from "@/stores/org-store";
 import type { Team } from "@/types";
@@ -124,7 +124,7 @@ export function AllowedAuthField({ access, hint }: { access: InviteAccess; hint:
       <div className="space-y-1.5">
         <div className="flex items-center justify-between rounded-lg border p-3 bg-muted/30">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-muted-foreground" />
+            <CircleCheck className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-medium">Any method</span>
           </div>
           <Switch aria-label="Any method" checked={auth.any} onCheckedChange={access.setAuthAny} />

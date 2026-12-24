@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Download, Loader2 } from "lucide-react";
+import { Download, LoaderCircle } from "lucide-react";
 import { API_BASE } from "@/lib/api";
 import { downloadError, fetchAuthenticated, saveBlob } from "@/lib/download";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -49,7 +49,7 @@ export function AuditExportButton({ orgId, orgSlug, filters }: {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="gap-1.5" disabled={!!busy}>
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+          {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
           {busy ? "Exporting…" : "Export"}
         </Button>
       </DropdownMenuTrigger>

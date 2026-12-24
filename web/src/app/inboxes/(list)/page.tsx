@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCheck, Clock, Inbox as InboxIcon, Mail, Plus, Search, SearchX, Timer, Trash2, X,
+  CheckCheck, Clock, Inbox as InboxIcon, Mail, Plus, Search, SearchX, Timer, Trash, X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useDebounce } from "@/hooks/use-debounce";
@@ -402,7 +402,7 @@ function InboxesView() {
           <Timer className="h-3.5 w-3.5" aria-hidden="true" /> Renew
         </Button>
         <Button variant="outline" size="sm" className="h-8 gap-1 text-xs text-destructive hover:text-destructive" onClick={() => setConfirm("delete")}>
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+          <Trash className="h-3.5 w-3.5" aria-hidden="true" /> Delete
         </Button>
       </BulkActionBar>
 

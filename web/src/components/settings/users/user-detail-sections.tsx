@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CheckCircle2, Clock, Copy, Crown, KeyRound, Lock, LogOut, Mail, Shield, Trash2, UserPlus, Users, XCircle } from "lucide-react";
+import { CircleCheck, Clock, Copy, Crown, KeyRound, Lock, LogOut, Mail, Shield, Trash, UserPlus, Users, CircleX } from "lucide-react";
 import type { UserEditForm, userEditMode } from "@/lib/user-edit";
 import { DEFAULT_PREF, OWNER_DELETE_REASON, OWNER_DEMOTE_REASON, ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
 
@@ -34,7 +34,7 @@ export function UserProfileHeader({ user: u, isYou, isPlatformOwner = false }: {
           {u.is_system_admin && <Badge variant="default" className="text-[10px]"><Shield className="h-3 w-3 mr-0.5" />System Admin</Badge>}
           {isPlatformOwner && <Badge variant="warning" className="text-[10px]"><Crown className="h-3 w-3 mr-0.5" aria-hidden="true" />Platform Owner</Badge>}
           <Badge variant={u.email_verified ? "default" : "outline"} className="text-[10px]">
-            {u.email_verified ? <><CheckCircle2 className="h-3 w-3 mr-0.5" />Verified</> : <><XCircle className="h-3 w-3 mr-0.5" />Unverified</>}
+            {u.email_verified ? <><CircleCheck className="h-3 w-3 mr-0.5" />Verified</> : <><CircleX className="h-3 w-3 mr-0.5" />Unverified</>}
           </Badge>
           <Badge variant="outline" className="text-[10px]">
             <KeyRound className="h-3 w-3 mr-0.5" />{u.sso_provider ?? "Password"}
@@ -124,7 +124,7 @@ export function UserOrgActions({ user: u, isYou, canDeactivate, onAddToOrg, onDe
           <ConfirmDialog
             trigger={
               <Button variant="outline" className="gap-2 text-warning hover:text-warning border-warning/20 hover:border-warning/30">
-                <XCircle className="h-4 w-4" /> Deactivate
+                <CircleX className="h-4 w-4" /> Deactivate
               </Button>
             }
             title="Deactivate user?"
@@ -291,7 +291,7 @@ export function UserDangerActions({ user: u, isPlatformOwner = false, onForceLog
       {isPlatformOwner ? (
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" className="gap-1.5" disabled aria-describedby="owner-delete-reason">
-            <Trash2 className="h-3.5 w-3.5" /> Delete User
+            <Trash className="h-3.5 w-3.5" /> Delete User
           </Button>
           <p id="owner-delete-reason" className="max-w-xs text-xs text-muted-foreground">{OWNER_DELETE_REASON}</p>
         </div>
@@ -299,7 +299,7 @@ export function UserDangerActions({ user: u, isPlatformOwner = false, onForceLog
         <ConfirmDialog
           trigger={
             <Button variant="outline" size="sm" className="gap-1.5 text-destructive hover:text-destructive border-destructive/30 hover:border-destructive/50">
-              <Trash2 className="h-3.5 w-3.5" /> Delete User
+              <Trash className="h-3.5 w-3.5" /> Delete User
             </Button>
           }
           title="Delete user permanently?"
