@@ -438,7 +438,7 @@ func (r *StorageMigrationRunner) move(ctx context.Context, job *postgres.Migrati
 	}
 	h := sha256.New()
 	counted := &countingReader{r: rc}
-	var body io.Reader = io.TeeReader(counted, h)
+	body := io.Reader(io.TeeReader(counted, h))
 	if rate := perItemRate(job); rate > 0 {
 		body = newThrottledReader(ctx, body, rate)
 	}

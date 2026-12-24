@@ -378,6 +378,20 @@ type MigrationProgress struct {
 	AlreadyMovedOnCancel bool                     `json:"moved_files_stay_moved"`
 }
 
+// moveRate is the bytes per second moved over the last minute, or over the
+// time since the move started when that is shorter: dividing a move's first
+// seconds by a whole minute understated its rate and overstated the time
+// left.
+func moveRate(j *postgres.MigrationJob, bytesLastMinute int64, now time.Time) int64 {
+	window := 60.0
+	if j.StartedAt != nil {
+		if since := now.Sub(*j.StartedAt).Seconds(); since < window {
+			window = max(since, 1)
+		}
+	}
+	return int64(float64(bytesLastMinute) / window)
+}
+
 // Get returns a job and its progress.
 func (s *StorageMigrationService) Get(ctx context.Context, id uuid.UUID) (*MigrationProgress, error) {
 	j, err := s.repo.GetJob(ctx, id)
@@ -388,7 +402,7 @@ func (s *StorageMigrationService) Get(ctx context.Context, id uuid.UUID) (*Migra
 	if err != nil {
 		return nil, err
 	}
-	p := &MigrationProgress{Job: j, Stats: st, RateBytesPerSec: st.BytesLastMin / 60,
+	p := &MigrationProgress{Job: j, Stats: st, RateBytesPerSec: moveRate(j, st.BytesLastMin, time.Now()),
 		AlreadyMovedOnCancel: j.MovedItems > 0 && (j.State == postgres.JobCancelled || j.State == postgres.JobCancelling)}
 	if j.State == postgres.JobRunning && p.RateBytesPerSec > 0 {
 		eta := st.RemainingBytes / p.RateBytesPerSec
