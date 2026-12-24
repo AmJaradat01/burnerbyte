@@ -181,7 +181,7 @@ rate_limit:
   token: 10             # email verification + password reset per minute per IP
   verification_resend: 5 # "resend verification email" per hour per IP
   public: 120           # unauthenticated reads (roles, invite preview, setup/SSO/demo status, API docs) per minute per IP
-  storage_test: 10      # storage connection tests per minute per user (each writes, reads and deletes a probe object)
+  storage_test: 10      # storage connection tests and move starts per minute per client IP (each test writes, reads and deletes a probe object)
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 
