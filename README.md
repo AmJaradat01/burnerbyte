@@ -61,6 +61,15 @@ addresses rather than let the wizard probe your internal network. The wizard
 shows such a host as "Not tested here"; the settings are still saved, and you
 can test them from **Settings → System** once you are signed in as the admin.
 
+The first `docker compose up` builds the images: the API, the SMTP server, the
+web app and MinIO, which is compiled from its pinned upstream source because
+MinIO no longer publishes free images (see
+[`deploy/minio/Dockerfile`](deploy/minio/Dockerfile)). Expect it to take about
+5 to 10 minutes on a 4-core machine, with 2 GB of free memory and about 3 GB
+of disk for the build, and network access to Docker Hub, the Go module proxy
+(`proxy.golang.org`, `sum.golang.org`), the npm registry and the Alpine
+package mirrors. Later `up`s reuse the built images.
+
 That works on a clean checkout with no `.env` at all (Docker Compose v2.24 or
 newer). On first boot a one-shot `init-secrets` container generates every secret
 the stack needs — the JWT signing key, the encryption key for stored
@@ -203,14 +212,23 @@ skips the installer entirely.
   that cascade from platform to org to team
 - Domain management with DNS verification, re-verification on a schedule, and a
   recorded verification history
-- Inbox search and active / expired / all filtering
+- Search inside an inbox across sender, display name, subject and body (any
+  language, any substring), with read, attachment and date filters, matches
+  highlighted, and the filters kept in the URL
+- An inbox list (`/inboxes`) filtered by address, status (active, expiring soon,
+  expired), domain, team and unread mail, sorted by creation, expiry or latest
+  mail
+- Bulk actions with a per-item report: mark emails read or unread, delete
+  emails, delete, renew or mark inboxes read (up to 100 per request), and
+  assign or unassign domains to a team (up to 50)
 
 **Operations**
 
 - Webhooks with HMAC-SHA256 signatures, automatic retry, delivery logs and stats
 - Audit logging with filtering and CSV export, plus a platform-wide audit view
-- Analytics dashboard with time-series charts, backed by rollup tables and a
-  cached aggregation worker
+- Analytics over any range from 24 hours to 12 months, or a custom range,
+  compared with the previous period and exportable as CSV, backed by
+  15-minute rollup tables and a cached aggregation worker
 - Prometheus metrics at `/metrics`, restricted to loopback and private addresses
 - Rate limiting, account lockout, and a configurable password policy
 - AES-256-GCM encryption at rest for SSO, SMTP and storage credentials and
@@ -227,16 +245,18 @@ skips the installer entirely.
 - Persistent notifications delivered in real time
 - Per-user timezone and date/time format preferences
 - Contextual empty states on every org- and team-scoped page
-- Light-only by design — a dark theme is intentionally not shipped
+- Loading skeletons shaped like each page, a real 404 page, and not-found
+  states for deleted or unknown inboxes, emails and domains
+- Light-only by design — no theme provider and no dark styles
 - OKLCH semantic color tokens, WCAG AA contrast, reduced-motion support
 - Pull-to-refresh on mobile
 - Links out to the documentation at [burnerbyte.com/docs](https://burnerbyte.com/docs), or a mirror you set with `DOCS_URL`
-- Localization scaffolding via `next-intl` (English is the only bundled locale)
+- English-only UI, with strings written directly in the components
 
 ## API
 
 Everything lives under `/api/v1` except `/healthz`, `/readyz` and `/metrics`,
-which are served at the root. 168 operations across 128 paths, in these groups:
+which are served at the root. 176 operations across 136 paths, in these groups:
 
 | Group | Base path |
 |---|---|
@@ -247,15 +267,15 @@ which are served at the root. 168 operations across 128 paths, in these groups:
 | Orgs | `/orgs`, `/orgs/{orgId}`, `/orgs/{orgId}/settings` |
 | Members | `/orgs/{orgId}/members`, `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
 | Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
-| Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete` |
+| Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete`, `.../bulk-assign`, `.../bulk-unassign` |
 | Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
 | Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
-| Inboxes | `/inboxes`, `/inboxes/{id}`, `/inboxes/{id}/extend` |
-| Emails | `/inboxes/{id}/emails` (`?q=` searches), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}` |
+| Inboxes | `/inboxes` (`?search=`, `status=`, `domain_id=`, `team_id=`, `has_unread=`, `sort=`), `/inboxes/{id}`, `/inboxes/{id}/extend`, `/inboxes/bulk` |
+| Emails | `/inboxes/{id}/emails` (`?q=`, `read=`, `has_attachments=`, `received_from=`, `received_before=`, `sort=`), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}`, `/emails/bulk` |
 | Files | `/files?key=` — serves attachments when the local-filesystem backend is active |
 | Webhooks | `/orgs/{orgId}/teams/{teamId}/webhooks`, `.../{webhookId}/deliveries`, `.../{webhookId}/stats`, `.../{webhookId}/rotate-secret` |
 | API keys | `/orgs/{orgId}/teams/{teamId}/api-keys`, `.../{keyId}/rotate`, `.../bulk-revoke` |
-| Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights}` |
+| Analytics | `/orgs/{orgId}/analytics`, `.../emails-per-day`, `.../insights`, `.../domain-series`, `.../range`, `.../range/export`, and the team-scoped `/orgs/{orgId}/teams/{teamId}/analytics{,/emails-per-day,/insights,/range,/range/export}` |
 | Audit | `/orgs/{orgId}/audit`, `/orgs/{orgId}/audit/export` |
 | Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
@@ -321,6 +341,17 @@ after `defaults.webhook_disable_after` consecutive failed deliveries (default
 is; a success or re-activating it resets the streak. `failure_count` is the
 lifetime number of failed deliveries and is never reset.
 
+**Where a webhook may point.** URLs must use `https`, and both the API (when
+the webhook is saved) and the delivery dialer refuse a host that resolves
+into internal address space: private, carrier-grade NAT, unique-local,
+loopback, link-local and so on. The dialer connects to the address it
+checked, so a DNS answer that changes later cannot redirect a delivery. A
+receiver on your own private network can be allowed with
+`security.webhook_allowed_cidrs` (`BB_SECURITY_WEBHOOK_ALLOWED_CIDRS`, e.g.
+`10.20.0.0/16`); set it on both the API and smtpd. Loopback, link-local
+(including the cloud metadata service), multicast and broadcast can never be
+listed.
+
 ## Frontend routes
 
 | Route | Description |
@@ -338,8 +369,8 @@ lifetime number of failed deliveries and is never reset.
 | `/domains`, `/domains/[domainId]` | Domains and DNS verification |
 | `/teams` | Teams and domain assignments |
 | `/webhooks`, `/api-keys` | Integrations |
-| `/audit`, `/analytics` | Audit log and analytics |
-| `/settings` | Organization settings, members, roles, SSO, system config |
+| `/audit`, `/analytics` | Audit log and analytics (`?range=7d`, or `?range=custom&from=…&to=…`) |
+| `/settings` | Organization settings, members, roles, SSO, system config; one section at a time, linkable as `/settings?section=general\|users\|roles\|sso\|system` |
 | `/profile`, `/profile/sessions`, `/profile/delete` | Account management |
 | `/admin` | Platform administration |
 
@@ -359,7 +390,7 @@ lifetime number of failed deliveries and is never reset.
 
 - **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go, Prometheus
 - **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
-  Zustand, TanStack Query, Recharts, next-intl
+  Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
@@ -369,7 +400,7 @@ lifetime number of failed deliveries and is never reset.
 
 ## Database
 
-61 migrations produce 37 tables, 91 indexes and 10 triggers. Migrations are
+63 migrations produce 39 tables, 92 indexes and 9 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -384,7 +415,7 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
 `daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
-`storage_deletion_queue`
+`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`
 
 </details>
 
@@ -405,6 +436,10 @@ for Docker and Kubernetes secrets; a non-empty `<NAME>` wins over it. See
 [`config.example.yaml`](config.example.yaml) for the file form. Mailer, storage,
 SSO and platform settings can also be changed at runtime from the admin UI and
 take effect without a restart.
+
+The bundled MinIO is a convenience too: to keep attachments in AWS S3 or any
+other S3-compatible store, enter it under **Settings → System → Object
+Storage** (or in the setup wizard). The bundled MinIO keeps running, unused.
 
 The bundled Postgres and Redis containers are a convenience, not a requirement.
 To run against managed instances, set `EXTERNAL_DATABASE_URL` and

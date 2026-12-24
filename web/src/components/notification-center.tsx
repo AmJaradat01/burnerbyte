@@ -10,7 +10,7 @@ import { Bell, Check, ChevronDown, ChevronRight, Clock, Inbox, Mail, Trash2, X }
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useFaviconBadge } from "@/hooks/use-favicon-badge";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { createReconnectingSocket } from "@/lib/reconnecting-socket";
 import { errorMessage } from "@/lib/errors";
 import { notificationHref } from "@/lib/notifications";
@@ -126,7 +126,7 @@ function isGroup(item: Notification | GroupedNotification): item is GroupedNotif
 export function NotificationCenter() {
   const user = useAuthStore((s) => s.user);
   const userId = user?.id;
-  const router = useRouter();
+  const router = useGuardedRouter();
   const routerRef = useRef(router);
   useEffect(() => {
     routerRef.current = router;
@@ -299,7 +299,8 @@ export function NotificationCenter() {
           variant="ghost"
           size="sm"
           className="relative h-9 w-9 p-0"
-          aria-label="Notifications"
+          // The visible count is part of the name (WCAG 2.5.3, label in name).
+          aria-label={unread > 0 ? `Notifications, ${unread > 99 ? "99+" : unread} unread` : "Notifications"}
         >
           <Bell className="h-4 w-4" />
           {unread > 0 && (
@@ -380,39 +381,42 @@ export function NotificationCenter() {
                 return (
                   <div key={item.key}>
                     {/* Group header */}
-                    <div
-                      className={`flex items-center gap-3 px-4 py-3 border-b cursor-pointer transition-colors duration-150 hover:bg-muted/50 ${!item.isRead ? "bg-primary/5" : ""}`}
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      className={`flex w-full items-center gap-3 px-4 py-3 border-b text-left cursor-pointer transition-colors duration-150 hover:bg-muted/50 outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50 ${!item.isRead ? "bg-primary/5" : ""}`}
                       onClick={() => toggleGroup(item.key)}
                     >
-                      <div className={`mt-0.5 shrink-0 ${cfg.color}`}>
+                      <span className={`mt-0.5 shrink-0 ${cfg.color}`} aria-hidden="true">
                         <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p
-                            className={`text-sm truncate ${!item.isRead ? "font-semibold" : "font-medium"}`}
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span className="flex items-center gap-2">
+                          <span
+                            className={`block text-sm truncate ${!item.isRead ? "font-semibold" : "font-medium"}`}
                           >
                             {item.latestMessage}
-                          </p>
+                          </span>
                           {!item.isRead && (
-                            <div className="h-2 w-2 rounded-full bg-primary shrink-0" />
+                            <span className="h-2 w-2 rounded-full bg-primary shrink-0" aria-hidden="true" />
                           )}
-                        </div>
-                        <p className="text-[10px] text-muted-foreground mt-1">
+                          {!item.isRead && <span className="sr-only">(unread)</span>}
+                        </span>
+                        <span className="block text-[10px] text-muted-foreground mt-1">
                           {formatTime(item.latestCreatedAt)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
                         <Badge variant="secondary" className="text-[10px] px-1.5">
                           {item.notifications.length}
                         </Badge>
                         {expanded ? (
-                          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                          <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                          <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                         )}
-                      </div>
-                    </div>
+                      </span>
+                    </button>
                     {/* Expanded group items */}
                     {expanded &&
                       item.notifications.map((n) => {
@@ -424,31 +428,37 @@ export function NotificationCenter() {
                         return (
                           <div
                             key={n.id}
-                            className={`group flex items-start gap-3 pl-8 pr-4 py-2.5 border-b last:border-0 transition-colors duration-150 cursor-pointer hover:bg-muted/50 ${!n.is_read ? "bg-primary/5" : "bg-muted/20"}`}
-                            onClick={() => openNotification(n)}
+                            className={`group flex items-start gap-1 pr-4 border-b last:border-0 transition-colors duration-150 hover:bg-muted/50 ${!n.is_read ? "bg-primary/5" : "bg-muted/20"}`}
                           >
-                            <div className={`mt-0.5 shrink-0 ${nCfg.color}`}>
-                              <NIcon className="h-3.5 w-3.5" />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p
-                                className={`text-xs truncate ${!n.is_read ? "font-semibold" : "font-medium"}`}
-                              >
-                                {n.title === "email.received"
-                                  ? "New email received"
-                                  : n.title}
-                              </p>
-                              <p className="text-[10px] text-muted-foreground truncate mt-0.5">
-                                {n.message}
-                              </p>
-                              <p className="text-[10px] text-muted-foreground mt-0.5">
-                                {formatTime(n.created_at)}
-                              </p>
-                            </div>
+                            <button
+                              type="button"
+                              className="flex flex-1 min-w-0 items-start gap-3 pl-8 py-2.5 text-left cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
+                              onClick={() => openNotification(n)}
+                            >
+                              <span className={`mt-0.5 shrink-0 ${nCfg.color}`} aria-hidden="true">
+                                <NIcon className="h-3.5 w-3.5" />
+                              </span>
+                              <span className="flex-1 min-w-0">
+                                <span
+                                  className={`block text-xs truncate ${!n.is_read ? "font-semibold" : "font-medium"}`}
+                                >
+                                  {n.title === "email.received"
+                                    ? "New email received"
+                                    : n.title}
+                                  {!n.is_read && <span className="sr-only"> (unread)</span>}
+                                </span>
+                                <span className="block text-[10px] text-muted-foreground truncate mt-0.5">
+                                  {n.message}
+                                </span>
+                                <span className="block text-[10px] text-muted-foreground mt-0.5">
+                                  {formatTime(n.created_at)}
+                                </span>
+                              </span>
+                            </button>
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-5 w-5 p-0 shrink-0 text-muted-foreground hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                              className="mt-2 h-6 w-6 p-0 shrink-0 text-muted-foreground hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                               aria-label="Dismiss notification"
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -473,36 +483,42 @@ export function NotificationCenter() {
               return (
                 <div
                   key={item.id}
-                  className={`group flex items-start gap-3 px-4 py-3 border-b last:border-0 transition-colors duration-150 cursor-pointer hover:bg-muted/50 ${!item.is_read ? "bg-primary/5" : ""}`}
-                  onClick={() => openNotification(item)}
+                  className={`group flex items-start gap-1 pr-4 border-b last:border-0 transition-colors duration-150 hover:bg-muted/50 ${!item.is_read ? "bg-primary/5" : ""}`}
                 >
-                  <div className={`mt-0.5 shrink-0 ${cfg.color}`}>
-                    <Icon className="h-4 w-4" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p
-                        className={`text-sm truncate ${!item.is_read ? "font-semibold" : "font-medium"}`}
-                      >
-                        {item.title === "email.received"
-                          ? "New email received"
-                          : item.title}
-                      </p>
-                      {!item.is_read && (
-                        <div className="h-2 w-2 rounded-full bg-primary shrink-0" />
-                      )}
-                    </div>
-                    <p className="text-xs text-muted-foreground truncate mt-0.5">
-                      {item.message}
-                    </p>
-                    <p className="text-[10px] text-muted-foreground mt-1">
-                      {formatTime(item.created_at)}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    className="flex flex-1 min-w-0 items-start gap-3 pl-4 py-3 text-left cursor-pointer outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/50"
+                    onClick={() => openNotification(item)}
+                  >
+                    <span className={`mt-0.5 shrink-0 ${cfg.color}`} aria-hidden="true">
+                      <Icon className="h-4 w-4" />
+                    </span>
+                    <span className="flex-1 min-w-0">
+                      <span className="flex items-center gap-2">
+                        <span
+                          className={`block text-sm truncate ${!item.is_read ? "font-semibold" : "font-medium"}`}
+                        >
+                          {item.title === "email.received"
+                            ? "New email received"
+                            : item.title}
+                        </span>
+                        {!item.is_read && (
+                          <span className="h-2 w-2 rounded-full bg-primary shrink-0" aria-hidden="true" />
+                        )}
+                        {!item.is_read && <span className="sr-only">(unread)</span>}
+                      </span>
+                      <span className="block text-xs text-muted-foreground truncate mt-0.5">
+                        {item.message}
+                      </span>
+                      <span className="block text-[10px] text-muted-foreground mt-1">
+                        {formatTime(item.created_at)}
+                      </span>
+                    </span>
+                  </button>
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 w-6 p-0 shrink-0 text-muted-foreground hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                    className="mt-2.5 h-6 w-6 p-0 shrink-0 text-muted-foreground hover:text-foreground opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
                     aria-label="Dismiss notification"
                     onClick={(e) => {
                       e.stopPropagation();

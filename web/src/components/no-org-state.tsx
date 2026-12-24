@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { useAuthStore } from "@/stores/auth-store";
 import { EmptyState } from "@/components/empty-state";
 import { Building2 } from "lucide-react";
@@ -14,7 +14,7 @@ import { Building2 } from "lucide-react";
  * before the org is resolved.
  */
 export function NoOrgState() {
-  const router = useRouter();
+  const router = useGuardedRouter();
   const isSystemAdmin = useAuthStore((s) => s.user?.is_system_admin);
 
   if (isSystemAdmin) {

@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API",
-    "version": "1.28.1",
+    "version": "1.29.0",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -166,6 +166,20 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "domain_name": {
+            "type": "string"
+          },
+          "email_count": {
+            "type": "integer"
+          },
+          "unread_count": {
+            "type": "integer"
+          },
+          "last_email_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest stored email arrived; omitted when the inbox has none"
           }
         }
       },
@@ -1168,6 +1182,360 @@
             "enum": [
               "concurrent_changes"
             ]
+          }
+        }
+      },
+      "EmailSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from_address": {
+            "type": "string"
+          },
+          "from_name": {
+            "type": "string",
+            "description": "Display name from the From header; omitted when there is none"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string",
+            "description": "Text around the first body match when searching (prefixed with an ellipsis when it starts mid-body), otherwise the start of the body"
+          },
+          "has_attachments": {
+            "type": "boolean"
+          },
+          "is_read": {
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BulkRequest": {
+        "type": "object",
+        "required": [
+          "action",
+          "ids"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Emails: mark_read, mark_unread or delete. Inboxes: delete, extend or mark_read (marks every email read)."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "At most 100 distinct ids; repeats are ignored"
+          },
+          "duration": {
+            "type": "string",
+            "description": "Inbox extend only: how far from now to move each expiry (e.g. 1h). Omit to apply each inbox's renewal policy.",
+            "example": "1h"
+          }
+        }
+      },
+      "BulkItemResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "forbidden",
+              "not_found",
+              "failed"
+            ]
+          },
+          "error": {
+            "type": "string",
+            "description": "Why a failed item was refused"
+          }
+        }
+      },
+      "BulkResult": {
+        "type": "object",
+        "description": "One entry per requested id, in request order. not_found covers ids that do not exist, that the caller cannot reach, and items removed while the request ran.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkItemResult"
+            }
+          },
+          "ok": {
+            "type": "integer"
+          },
+          "forbidden": {
+            "type": "integer"
+          },
+          "not_found": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "BulkAssignRequest": {
+        "type": "object",
+        "required": [
+          "team_id",
+          "domain_ids"
+        ],
+        "properties": {
+          "team_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "domain_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "minItems": 1,
+            "maxItems": 50
+          },
+          "access_level": {
+            "type": "string",
+            "enum": [
+              "full",
+              "create_inbox",
+              "read_only"
+            ],
+            "description": "bulk-assign only; defaults to full"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "bulk-unassign only: expire the assignment's active inboxes instead of reporting the domain failed"
+          }
+        }
+      },
+      "ActivityRange": {
+        "type": "object",
+        "description": "Analytics for a date range, bucketed in the requested time zone, next to the previous period of the same length.",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "org",
+              "team"
+            ]
+          },
+          "range": {
+            "$ref": "#/components/schemas/ActivityWindow"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/ActivityComparison"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ActivityRangeLimits"
+          },
+          "metrics": {
+            "type": "array",
+            "description": "emails_received, inboxes_created, storage_bytes and avg_email_bytes, in that order.",
+            "items": {
+              "$ref": "#/components/schemas/ActivityMetric"
+            }
+          },
+          "series": {
+            "type": "array",
+            "description": "The current period up to range.current_until, one item per bucket including empty ones.",
+            "items": {
+              "$ref": "#/components/schemas/ActivitySeriesItem"
+            }
+          },
+          "previous_series": {
+            "type": "array",
+            "description": "The whole previous period, bucketed the same way; item i matches series item i.",
+            "items": {
+              "$ref": "#/components/schemas/ActivitySeriesItem"
+            }
+          },
+          "peak_hours": {
+            "type": "array",
+            "description": "Emails received in the current period per local hour of the day (0-23).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "hour": {
+                  "type": "integer"
+                },
+                "count": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ActivityWindow": {
+        "type": "object",
+        "properties": {
+          "preset": {
+            "type": "string",
+            "enum": [
+              "24h",
+              "7d",
+              "30d",
+              "90d",
+              "12m",
+              "custom"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First instant of the range, with the zone's offset."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the range (exclusive)."
+          },
+          "current_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Where the data of the current period ends: now while the range is running, otherwise to."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA zone the buckets follow."
+          },
+          "granularity": {
+            "type": "string",
+            "enum": [
+              "hour",
+              "day",
+              "week",
+              "month"
+            ]
+          },
+          "days": {
+            "type": "integer",
+            "description": "Length of the range in calendar days."
+          }
+        }
+      },
+      "ActivityComparison": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "compared_until": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The metric totals of the previous period stop here, as far into it as the current period has run."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Part of the previous period is older than the retention window, so it holds no data."
+          }
+        }
+      },
+      "ActivityRangeLimits": {
+        "type": "object",
+        "properties": {
+          "earliest": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true,
+            "description": "Start of the analytics retention window; null when data is kept forever."
+          },
+          "max_days": {
+            "type": "integer",
+            "description": "Longest custom range in days."
+          }
+        }
+      },
+      "ActivityMetric": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "emails_received",
+              "inboxes_created",
+              "storage_bytes",
+              "avg_email_bytes"
+            ]
+          },
+          "current": {
+            "type": "integer"
+          },
+          "previous": {
+            "type": "integer"
+          },
+          "delta": {
+            "type": "integer"
+          },
+          "delta_pct": {
+            "type": "number",
+            "nullable": true,
+            "description": "Percentage change; null when the previous value is 0."
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down",
+              "flat",
+              "new"
+            ],
+            "description": "new: the previous value was 0 and the current one is not."
+          },
+          "higher_is_better": {
+            "type": "boolean",
+            "nullable": true,
+            "description": "Whether an increase is good for this metric; null when neither direction is."
+          }
+        }
+      },
+      "ActivitySeriesItem": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "First instant of the bucket, with the zone's offset."
+          },
+          "emails_received": {
+            "type": "integer"
+          },
+          "inboxes_created": {
+            "type": "integer"
+          },
+          "storage_bytes": {
+            "type": "integer"
           }
         }
       }
@@ -2992,7 +3360,8 @@
         "tags": [
           "Emails"
         ],
-        "summary": "Download attachment",
+        "summary": "Get a download URL for an attachment",
+        "description": "Returns a presigned URL for the attachment, valid for defaults.presigned_url_ttl. The URL names the storage endpoint the API itself uses, so it only works where that endpoint is reachable by the client (with local storage it is the API's /files endpoint, which needs the same Authorization header). To download through the API instead, use .../content.",
         "parameters": [
           {
             "$ref": "#/components/parameters/emailId"
@@ -3002,8 +3371,72 @@
           }
         ],
         "responses": {
-          "302": {
-            "description": "Redirect to presigned URL"
+          "200": {
+            "description": "Download URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key without the team.emails.view scope, or a team role without team.emails.view"
+          },
+          "404": {
+            "description": "No such attachment, or not visible to the caller"
+          },
+          "501": {
+            "description": "Attachments are not configured"
+          }
+        }
+      }
+    },
+    "/emails/{emailId}/attachments/{attachmentId}/content": {
+      "get": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Download an attachment",
+        "description": "Streams the attachment through the API, with the same authorization as the download URL endpoint. Always sent as application/octet-stream with Content-Disposition: attachment and the file's name (RFC 6266, UTF-8 names encoded per RFC 5987), so the client needs no access to object storage. The email in the path must be the one the attachment belongs to.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/emailId"
+          },
+          {
+            "$ref": "#/components/parameters/attachmentId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The attachment's bytes",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "API key without the team.emails.view scope, or a team role without team.emails.view"
+          },
+          "404": {
+            "description": "No such attachment on this email, or not visible to the caller"
+          },
+          "501": {
+            "description": "Attachments are not configured"
           }
         }
       }
@@ -3048,7 +3481,7 @@
         "tags": [
           "Inboxes"
         ],
-        "summary": "List my inboxes",
+        "summary": "List, search and filter my inboxes",
         "parameters": [
           {
             "$ref": "#/components/parameters/page"
@@ -3059,11 +3492,12 @@
           {
             "name": "status",
             "in": "query",
-            "description": "Filter by inbox status",
+            "description": "active; expiring (active and expiring within 10 minutes); expired; or all",
             "schema": {
               "type": "string",
               "enum": [
                 "active",
+                "expiring",
                 "expired",
                 "all"
               ],
@@ -3077,11 +3511,79 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "domain_id",
+            "in": "query",
+            "description": "Only inboxes on this domain",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "team_id",
+            "in": "query",
+            "description": "Only inboxes on this team's domain assignments",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "has_unread",
+            "in": "query",
+            "description": "true: only inboxes with unread email",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Sort order; ties by id",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "created_desc",
+                "created_asc",
+                "expires_asc",
+                "expires_desc",
+                "last_email_desc",
+                "last_email_asc"
+              ],
+              "default": "created_desc"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Inbox list"
+            "description": "Inbox list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Inbox"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter value"
           }
         }
       }
@@ -3125,7 +3627,7 @@
         "tags": [
           "Emails"
         ],
-        "summary": "List emails in inbox",
+        "summary": "List, search and filter emails in an inbox",
         "parameters": [
           {
             "$ref": "#/components/parameters/inboxId"
@@ -3135,13 +3637,99 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search (at most 200 characters)",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "read",
+            "in": "query",
+            "description": "true: only read emails; false: only unread",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "has_attachments",
+            "in": "query",
+            "description": "true: only emails with attachments; false: only without",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "received_from",
+            "in": "query",
+            "description": "Received at or after this time (RFC 3339, or YYYY-MM-DD for midnight UTC)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "received_before",
+            "in": "query",
+            "description": "Received before this time (RFC 3339, or YYYY-MM-DD for midnight UTC); must be after received_from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "Order by received time; ties by id",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "newest",
+                "oldest"
+              ],
+              "default": "newest"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Email list"
+            "description": "Email list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/EmailSummary"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter value"
+          },
+          "403": {
+            "description": "The caller's team role may not view emails"
+          },
+          "404": {
+            "description": "Inbox not found"
           }
-        }
+        },
+        "description": "Server-side search and filters, paginated. `q` is a literal, case-insensitive substring match (`%` and `_` match themselves) over the sender address, the From header (display name), the subject and the first 16384 characters of the text body; HTML markup and attachments are not searched."
       }
     },
     "/inboxes/{inboxId}/emails/mark-all-read": {
@@ -3676,6 +4264,183 @@
           },
           "404": {
             "description": "Not found"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/analytics/range": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Org analytics for a date range",
+        "description": "Emails received, inboxes created and storage added in the range, bucketed in the requested time zone (hourly up to 2 days, daily up to 92, weekly up to 190, monthly beyond), with the same metrics for the previous period of equal length and their changes. Requires org.analytics.view.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "90d",
+                "12m",
+                "custom"
+              ],
+              "default": "30d"
+            },
+            "description": "Preset range. 24h is the last 24 hours to the end of the current hour; 7d, 30d and 90d are that many calendar days ending today; 12m is the last 12 calendar months including the current one. Sending from and to without range means custom."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "First day of a custom range (YYYY-MM-DD, in tz). Not before the start of the retention window."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "Last day of a custom range, included (YYYY-MM-DD, in tz). Not after today; at most 366 days after from."
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "UTC"
+            },
+            "description": "IANA time zone for the bucket boundaries, e.g. Europe/Berlin."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Range analytics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, dates or time zone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing org.analytics.view"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/analytics/range/export": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Export org range analytics as CSV",
+        "description": "The series of the range view as CSV: one row per bucket with bucket_start, emails_received, inboxes_created and storage_bytes, followed by the matching bucket of the previous period. Same parameters and permission (org.analytics.view) as the range view.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "90d",
+                "12m",
+                "custom"
+              ],
+              "default": "30d"
+            },
+            "description": "Preset range. 24h is the last 24 hours to the end of the current hour; 7d, 30d and 90d are that many calendar days ending today; 12m is the last 12 calendar months including the current one. Sending from and to without range means custom."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "First day of a custom range (YYYY-MM-DD, in tz). Not before the start of the retention window."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "Last day of a custom range, included (YYYY-MM-DD, in tz). Not after today; at most 366 days after from."
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "UTC"
+            },
+            "description": "IANA time zone for the bucket boundaries, e.g. Europe/Berlin."
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv"
+              ],
+              "default": "csv"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV file",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, dates, time zone or format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing org.analytics.view"
           }
         }
       }
@@ -4773,6 +5538,189 @@
         "responses": {
           "200": {
             "description": "Success"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/teams/{teamId}/analytics/range": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Team analytics for a date range",
+        "description": "Emails received, inboxes created and storage added in the range, bucketed in the requested time zone (hourly up to 2 days, daily up to 92, weekly up to 190, monthly beyond), with the same metrics for the previous period of equal length and their changes. Requires team.analytics.view.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "$ref": "#/components/parameters/teamId"
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "90d",
+                "12m",
+                "custom"
+              ],
+              "default": "30d"
+            },
+            "description": "Preset range. 24h is the last 24 hours to the end of the current hour; 7d, 30d and 90d are that many calendar days ending today; 12m is the last 12 calendar months including the current one. Sending from and to without range means custom."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "First day of a custom range (YYYY-MM-DD, in tz). Not before the start of the retention window."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "Last day of a custom range, included (YYYY-MM-DD, in tz). Not after today; at most 366 days after from."
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "UTC"
+            },
+            "description": "IANA time zone for the bucket boundaries, e.g. Europe/Berlin."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Range analytics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityRange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, dates or time zone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing team.analytics.view"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/teams/{teamId}/analytics/range/export": {
+      "get": {
+        "tags": [
+          "Analytics"
+        ],
+        "summary": "Export team range analytics as CSV",
+        "description": "The series of the range view as CSV: one row per bucket with bucket_start, emails_received, inboxes_created and storage_bytes, followed by the matching bucket of the previous period. Same parameters and permission (team.analytics.view) as the range view.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/orgId"
+          },
+          {
+            "$ref": "#/components/parameters/teamId"
+          },
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "24h",
+                "7d",
+                "30d",
+                "90d",
+                "12m",
+                "custom"
+              ],
+              "default": "30d"
+            },
+            "description": "Preset range. 24h is the last 24 hours to the end of the current hour; 7d, 30d and 90d are that many calendar days ending today; 12m is the last 12 calendar months including the current one. Sending from and to without range means custom."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "First day of a custom range (YYYY-MM-DD, in tz). Not before the start of the retention window."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "Last day of a custom range, included (YYYY-MM-DD, in tz). Not after today; at most 366 days after from."
+          },
+          {
+            "name": "tz",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "default": "UTC"
+            },
+            "description": "IANA time zone for the bucket boundaries, e.g. Europe/Berlin."
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "csv"
+              ],
+              "default": "csv"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV file",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid range, dates, time zone or format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing team.analytics.view"
           }
         }
       }
@@ -6179,6 +7127,200 @@
             "description": "Rate limited"
           }
         }
+      }
+    },
+    "/emails/bulk": {
+      "post": {
+        "tags": [
+          "Emails"
+        ],
+        "summary": "Bulk mark read, mark unread or delete emails",
+        "description": "Applies one action to up to 100 emails, which may be in different inboxes. Each inbox is authorized like the single-email routes (team.emails.manage). Deletions are audited as email.deleted and read changes as email.bulk_marked, with bulk: true. Open inbox streams receive an emails.changed event.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          }
+        }
+      }
+    },
+    "/inboxes/bulk": {
+      "post": {
+        "tags": [
+          "Inboxes"
+        ],
+        "summary": "Bulk delete, extend or mark read inboxes",
+        "description": "Applies one action to up to 100 of the caller's inboxes. delete and extend need team.inboxes.manage and mark_read team.emails.manage on each inbox's team. Deletion runs in one transaction on the global lock order (the caller's access lock, then the inbox rows in id order). Each change is audited like the single action, with bulk: true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          }
+        }
+      }
+    },
+    "/orgs/{orgId}/domains/bulk-assign": {
+      "post": {
+        "tags": [
+          "Domain Assignments"
+        ],
+        "summary": "Bulk assign domains to a team",
+        "description": "Assigns up to 50 of the org's domains to one of its teams (org.domains.manage). Each domain is reported ok, not_found or failed with the reason (DNS not verified, already assigned).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAssignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change (code `concurrent_changes`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/orgs/{orgId}/domains/bulk-unassign": {
+      "post": {
+        "tags": [
+          "Domain Assignments"
+        ],
+        "summary": "Bulk unassign domains from a team",
+        "description": "Removes up to 50 domains from one team (org.domains.manage). Without force, a domain whose assignment has active inboxes is reported failed and stays assigned; with force they are expired.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkAssignRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-id report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body, unknown action, no ids or more than the limit; nothing was changed"
+          },
+          "403": {
+            "description": "API key without the needed scope"
+          },
+          "404": {
+            "description": "Team not found"
+          },
+          "409": {
+            "description": "Other requests kept changing the data this operation was about to change (code `concurrent_changes`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConcurrentChanges"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

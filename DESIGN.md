@@ -16,19 +16,19 @@ colors:
   muted-foreground: "oklch(0.46 0.018 265)"
   accent: "oklch(0.945 0.012 265)"
   accent-foreground: "oklch(0.30 0.02 265)"
-  destructive: "oklch(0.577 0.245 27)"
+  destructive: "oklch(0.53 0.22 27)"
   destructive-foreground: "oklch(0.985 0 0)"
-  success: "oklch(0.60 0.17 155)"
+  success: "oklch(0.48 0.13 155)"
   success-foreground: "oklch(0.985 0 0)"
-  warning: "oklch(0.75 0.16 70)"
+  warning: "oklch(0.50 0.11 65)"
   warning-foreground: "oklch(0.25 0.04 70)"
-  info: "oklch(0.60 0.15 245)"
+  info: "oklch(0.50 0.12 245)"
   info-foreground: "oklch(0.985 0 0)"
   border: "oklch(0.90 0.006 265)"
   ring: "oklch(0.52 0.215 264)"
   sidebar: "oklch(0.972 0.006 265)"
   sidebar-foreground: "oklch(0.16 0.028 265)"
-  sidebar-primary: "oklch(0.65 0.19 45)"
+  sidebar-primary: "oklch(0.52 0.15 45)"
   sidebar-primary-foreground: "oklch(0.985 0 0)"
   sidebar-accent: "oklch(0.945 0.01 265)"
   sidebar-accent-foreground: "oklch(0.30 0.02 265)"
@@ -168,7 +168,7 @@ BurnerByte is honest infrastructure laid out the way an experienced operator wou
 
 The aesthetic rejects four neighbouring patterns. Marketing-led SaaS dashboards lean on promotional chrome and competing colors; BurnerByte is infrastructure, not a funnel. Screenshot-driven dev tools use dark mode as a fashion statement and gradients as decoration; BurnerByte chooses light and reserves color for meaning. Undifferentiated enterprise consoles deliver everything at one weight; BurnerByte ranks information visibly. Ad-supported disposable inbox services surround the mailbox with ad units and offer no access control; BurnerByte should be something a security team can defend in a procurement review.
 
-The system is light only: the app is locked to the light theme via the theme provider (`forcedTheme="light"`), and a dark theme is intentionally not shipped at this time. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
+The system is light-only by design: there is no theme provider and no dark styles, and a dark theme is intentionally not shipped. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
 
 **Key Characteristics:**
 - Restrained color strategy: tinted neutrals plus one accent at ≤10% surface coverage
@@ -180,13 +180,13 @@ The system is light only: the app is locked to the light theme via the theme pro
 
 ## 2. Colors
 
-A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges. The app currently ships only the light token set below; a dark theme is not implemented (the theme provider forces light).
+A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges. The app ships only the light token set below; there are no dark tokens or dark styles.
 
 ### Primary
 - **Indigo Accent** (`oklch(0.52 0.215 264)`). Primary actions, focus rings, active selection indicators, links. The single dominant accent, deep and confident. Used on ≤10% of any given screen; its rarity is the point.
 
 ### Secondary
-- **Sidebar Amber** (`oklch(0.65 0.19 45)`). Sidebar active background tint, chart-1 series only. Reserved. Never competes with indigo on the same surface; never used for buttons, badges, links, or general accent.
+- **Sidebar Amber** (`oklch(0.52 0.15 45)` in the sidebar, where it is the active item's text on its own tint and must reach 4.5:1; the brighter `oklch(0.65 0.19 45)` as the chart-1 series). Sidebar active state and chart-1 only. Reserved. Never competes with indigo on the same surface; never used for buttons, badges, links, or general accent.
 
 ### Neutral
 - **Ink** (`oklch(0.16 0.028 265)`). Primary text. Indigo-tinted near-black, never pure black.
@@ -198,10 +198,10 @@ A cool-tinted neutral palette built on a single indigo accent, with a warm amber
 - **Wire** (`oklch(0.90 0.006 265)`). Borders, dividers, input strokes. Deliberately soft: cards lean on elevation, not heavy lines.
 
 ### Semantic
-- **Destructive** (`oklch(0.577 0.245 27)`). Errors, delete actions, critical alerts.
-- **Success** (`oklch(0.60 0.17 155)`). Confirmed states. Always paired with an icon.
-- **Warning** (`oklch(0.75 0.16 70)`). Cautionary states. Always paired with an icon.
-- **Info** (`oklch(0.60 0.15 245)`). Neutral notices. Always paired with an icon.
+- **Destructive** (`oklch(0.53 0.22 27)`). Errors, delete actions, critical alerts. Dark enough for 4.5:1 as text on its own 10% tint.
+- **Success** (`oklch(0.48 0.13 155)`). Confirmed states. Always paired with an icon. Dark enough for 4.5:1 as text on its own 15% tint (the success badge).
+- **Warning** (`oklch(0.50 0.11 65)`). Cautionary states. Always paired with an icon. A deep amber, so it reads at 4.5:1 as text on its own 15% tint.
+- **Info** (`oklch(0.50 0.12 245)`). Neutral notices. Always paired with an icon. Reads at 4.5:1 as text on its own 15% tint.
 
 ### Chart Series
 Five series, deliberately not in a single hue family. Used in `recharts` visualizations only.
@@ -304,6 +304,13 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Section dividers:** `border-t` at 50% opacity, never full-width rules.
 - **Collapsed state:** Items center, label hidden, tooltip on hover.
 
+### Section Navigation (Settings)
+
+- **Layout:** Large screens (`lg`, 1024px and up) get a 220px sticky section list to the left of the content; each item is an icon, a label and a one-line description, grouped under small uppercase group labels ("Organization", "Platform") only when both groups are present. Below `lg` the list becomes a full-width "Section" select.
+- **Active state:** `bg-muted` fill and foreground text with `aria-current="page"`; no amber (that stays with the sidebar) and no left-edge bar.
+- **URL is the state:** the active section is `?section=<key>`, pushed as a history entry, so a reload keeps it, links can point at it and back/forward step through sections. Items are real links (open in a new tab works). Sections the viewer may not use are not rendered at all, and a URL naming one falls back to the first allowed section.
+- **Unsaved changes:** a form with edits registers itself as dirty. Leaving it (another section, back/forward, an in-app link, navigation started in code such as the command palette, a notification or the organization switcher, reload or close) asks "Discard unsaved changes?" with "Keep editing" as the safe default and "Discard changes" as the destructive action. Reload and close use the browser's own prompt. Navigation that starts in code goes through `useGuardedRouter` (or `guardNavigation` for actions that do more than navigate), never `useRouter` directly. Back and Forward are held by one extra history entry for the current URL while a form is dirty; it is removed again on save or discard, so history is unchanged when nothing is pending.
+
 ### Command Palette
 
 - **Trigger:** Cmd+K / Ctrl+K, also available via the help shortcut sheet.
@@ -317,6 +324,34 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Numeric columns:** Always tabular-nums; right-aligned for values, left-aligned for labels and identifiers.
 - **Action columns:** Ghost buttons (`button-ghost`) for inline actions; do not nest cards or use raised buttons inside table cells.
 - **Density:** Default row height matches input height (36px) for visual alignment between editable and read-only data.
+
+### Search, Filters and Bulk Selection
+
+- **Filter state lives in the URL.** Search text, filter chips, date range, sort and page are query parameters (defaults left out), so a filtered list survives a reload and can be shared. The search box is debounced (300 ms) and the server does the filtering and paging.
+- **Filter chips:** Pill buttons with `aria-pressed`; a segmented group for mutually exclusive choices (All / Unread / Read, inbox status). Active chips use the primary tint. "Clear filters" appears only while something narrows the list, and the empty state for a filtered list says so and offers the same action.
+- **Matches are highlighted** with `<mark>` (amber tint) in the sender, subject and snippet. The search is taken literally: no wildcards, no regex.
+- **Selection:** A native checkbox per row (keyboard and screen readers treat it as one), a page-level checkbox that is mixed when part of the page is selected, and Shift-click to select a range from the last row clicked. Changing a filter clears the selection.
+- **Action bar:** While rows are selected, a toolbar (`role="toolbar"`) shows the count and the actions; it is sticky and wraps to two lines in narrow places. Destructive actions confirm with the count in the title and on the button ("Delete 5"). While an action runs, the bar shows its progress.
+- **Results:** One toast summarising what happened ("13 inboxes renewed, 2 failed"); when anything was not processed, the toast carries a Details button listing each item and the reason.
+
+### Change Badges
+
+- **Use:** The change of a KPI against the previous period, next to the figure ("+4.6% vs 18,569").
+- **Shape:** Rounded-md, 1px border, 11px semibold tabular figures, a trend arrow before the number.
+- **Tone follows meaning, not direction:** each metric says whether a rise is good. A rise in emails received is success-toned; a rise in storage added is destructive-toned; a metric with no better direction (average email size) stays neutral. The arrow always shows the direction, so tone is never the only signal.
+- **Edge cases:** "New" when the previous period was zero (never "+∞%"), "No change" for zero, and ">999%" past three digits. The full sentence ("Up 4.6% from 18,569 in the previous period") is the accessible label.
+- **Charts:** the previous period is a dashed `muted-foreground` line over the current series, never a second brand colour; tooltips list both values with their dates.
+
+### Loading Skeletons
+
+- **Shape the page, not a spinner.** A route's `loading.tsx` renders the page's own skeleton: the real header (icon, title, description where they are static), then blocks sized like the cards, rows and toolbars that will replace them, at every breakpoint. A skeleton that jumps when data arrives is a bug.
+- **One loader at a time.** The page keeps showing the same skeleton until its first query settles, so the route skeleton hands over without a flash. The top progress bar hides while a skeleton is on screen. Later refetches keep the old data on screen and do not bring the skeleton back.
+- **Accessible:** the wrapper is `aria-busy`, a polite `role="status"` names what is loading ("Loading domains"), and the blocks themselves are `aria-hidden`.
+
+### Not-Found States
+
+- **Unknown address:** the 404 page, served with HTTP 404, gives one way home (dashboard, inboxes or the home page, whichever the visitor can use), a way back when there is history, and the command palette. No breadcrumbs, since they would link to pages that do not exist.
+- **Missing record:** an inbox, email or domain that is gone, never existed or is not shared with the user gets an in-page state that says which of those applies and links to the list it belongs to. Errors that are not about the record (network, server) get a retry instead.
 
 ### Toasts (Sonner)
 

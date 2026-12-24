@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // Concurrent failed deliveries must each be counted (the counters were
@@ -13,6 +15,7 @@ import (
 // be disabled exactly once, with a reason, when the streak hits the limit.
 func TestIntegration_WebhookFailureAccounting(t *testing.T) {
 	pool := testPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewWebhookRepo(pool)
 	orgID := seedOrg(t, pool)

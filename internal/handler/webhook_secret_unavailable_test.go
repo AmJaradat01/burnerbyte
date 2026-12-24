@@ -17,6 +17,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 func webhookRequest(method string, orgID, teamID, webhookID uuid.UUID, body string) *http.Request {
@@ -36,6 +37,7 @@ func webhookRequest(method string, orgID, teamID, webhookID uuid.UUID, body stri
 // and the webhook can then be enabled.
 func TestWebhook_SecretUnavailable_RefusesEnableUntilRotated(t *testing.T) {
 	pool := handlerTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	prev := RBAC
 	t.Cleanup(func() { RBAC = prev })

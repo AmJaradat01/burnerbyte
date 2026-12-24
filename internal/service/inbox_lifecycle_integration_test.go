@@ -18,6 +18,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/smtp"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // ── Reserved local parts (role addresses) ──
@@ -109,6 +110,7 @@ func TestIntegration_ExtendTTL_HonoursTeamMaxTTL(t *testing.T) {
 // and then drop the message.
 func TestIntegration_ExtendTTL_RefusesInactiveInbox(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	f := seedInboxFixture(t, pool)
 	redis := newFakeRedisInbox()
 	svc := newInboxSvcDB(pool, redis, testCfg())

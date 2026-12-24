@@ -4,6 +4,75 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.29
+
+### MinIO is built from source
+
+Nothing to do. MinIO no longer publishes free images, and
+`quay.io/minio/minio` now refuses anonymous pulls, so the stack builds MinIO
+from upstream source (`deploy/minio/Dockerfile`). The first
+`docker compose up -d --build` after upgrading compiles it, which adds a few
+minutes once; it needs `proxy.golang.org` and `sum.golang.org` (or a `GOPROXY`
+you set) during the build.
+
+- **Version.** The server moves from RELEASE.2025-09-07T16-13-09Z to the last
+  upstream commit (`7aac2a2c`, 2026-02-12), which fixes CVE-2025-62506, and is
+  built against patched libraries (see the CHANGELOG). `minio --version` now
+  reads `DEVELOPMENT.2026-02-12T20-18-48Z`: upstream stopped tagging releases,
+  and that is what its own build reports for an untagged commit.
+- **Your data.** The on-disk format is the same (`format.json` xl-single v1,
+  erasure format v3, object metadata XL2 v1.3), and upstream did not change
+  the storage code in between, so the existing `miniodata` volume is used as
+  it is: no data moves and file ownership does not change (root, as before).
+  Upgrading a volume with attachments kept every object, ETag and checksum,
+  and the app downloads them as before.
+- **Going back.** Safe: the 2025-09-07 release reads a volume the new build
+  has written to, including objects written after the upgrade. To go back,
+  check out 1.28.x; its compose file still names the quay.io image, so you
+  need that image cached or an equivalent build.
+- **`minio-init`.** If it ever failed with "secret file secret_key is missing"
+  (with the official image it did on every start since 1.25.0, and the API did
+  not start), that is fixed: the job now names the stack's root password file.
+
+To stop using the bundled MinIO, point storage at AWS S3 or another
+S3-compatible service under **Settings → System → Object Storage**. Objects
+already in MinIO stay there: copy them across first (for example with
+`mc mirror`) if old attachments must stay downloadable. The bundled service
+keeps running, unused.
+
+### Email search index
+
+Nothing to do beyond the usual upgrade, but plan for a short pause in mail
+storage. Migration `000062` replaces the English full-text vector on `emails`
+with a trigram index: it adds a generated column, which rewrites the table, and
+builds the index, both under an exclusive lock on `emails`. Measured on
+PostgreSQL 16: about 4 seconds for the rewrite and 20 seconds for the index per
+50,000 stored emails. While it runs, smtpd waits to store mail (and retries
+from its spool if it waits too long) and inbox pages wait to load; nothing is
+lost. The migration needs the `pg_trgm` and `btree_gin` extensions, which ship
+with PostgreSQL's contrib package (included in the bundled image and in the
+common managed services); with `EXTERNAL_DATABASE_URL`, the database user must
+be allowed to create them, or an administrator creates them first.
+
+### Analytics activity rollups
+
+Nothing to do by hand. Migration 000063 adds `org_activity_buckets` and
+`team_activity_buckets` and fills them from the existing daily and hourly
+rollups as part of the normal `migrate` step, so the new date-range view
+shows history from the first page load.
+
+- The backfill reads each rollup table once; on large installs expect the
+  migration to take about as long as a scan of `daily_email_stats`.
+- Emails keep their hour where `hourly_email_stats` has one. Older figures
+  (inboxes, storage, team activity) only have a day, so they are placed at
+  12:00 UTC of that day: daily, weekly and monthly views are exact, while the
+  24-hour view shows that history at noon.
+- The new rows are pruned after `BB_WORKERS_ANALYTICS_ACTIVITY_RETENTION`
+  (default `17544h`, two years; `0` keeps them forever). A custom range cannot
+  start before that window.
+- Rolling back with `make migrate-down` (one step) drops both tables; the older
+  analytics views do not read them.
+
 ## 1.28: PostgreSQL 19, Redis 8, Node 26
 
 | Component | 1.27 | 1.28 | Supported |

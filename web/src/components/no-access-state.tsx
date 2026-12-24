@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { ShieldOff } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -13,7 +13,7 @@ import { orgFallbackHref } from "@/lib/permissions";
  * otherwise.
  */
 export function NoAccessState({ what = "this page", fallback }: { what?: string; fallback?: "/teams" | "/" }) {
-  const router = useRouter();
+  const router = useGuardedRouter();
   const { ctx } = usePermissions();
   const target = fallback ?? orgFallbackHref(ctx);
   return (

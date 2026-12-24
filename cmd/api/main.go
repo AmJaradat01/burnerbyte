@@ -38,6 +38,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/installer"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
 	mw "github.com/amjaradat01/burnerbyte/internal/middleware"
+	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -252,8 +253,17 @@ func main() {
 	emailSvc := service.NewEmailService(emailRepo, inboxRepo, attachmentRepo, emailAttachmentCleaner)
 	webhookSvc := service.NewWebhookService(webhookRepo)
 	webhookSvc.SetDisableAfter(cfg.Defaults.WebhookDisableAfter)
+	webhookGuard, err := netguard.NewGuard(cfg.Security.WebhookAllowedCIDRs)
+	if err != nil {
+		slog.Error("invalid security.webhook_allowed_cidrs", "error", err)
+		os.Exit(1)
+	}
+	if allowed := webhookGuard.Allowed(); len(allowed) > 0 {
+		slog.Warn("webhooks may deliver to these internal ranges (security.webhook_allowed_cidrs)", "ranges", allowed)
+	}
+	webhookSvc.SetNetGuard(webhookGuard)
 	webhookDispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter), webhook.WithNetGuard(webhookGuard),
 		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	// Permission cache & RBAC
 	roleRepo := postgres.NewRoleRepo(pool)
@@ -322,6 +332,8 @@ func main() {
 	notifRepo := postgres.NewNotificationRepo(pool)
 	realtime.Subscribe(ctx, rdb, hub, notifHub, notifRepo, counterRepo)
 	inboxEventPublisher := realtime.NewPublisher(rdb)
+	// Bulk email changes are announced to the inbox's open streams.
+	emailSvc.SetChangePublisher(inboxEventPublisher)
 
 	// Handlers
 	ssoMgr := auth.NewSSOManager(cfg, enc)
@@ -350,11 +362,12 @@ func main() {
 	assignmentHandler := handler.NewDomainAssignmentHandler(assignmentSvc, inboxRepo, teamSvc)
 	inboxHandler := handler.NewInboxHandler(inboxSvc)
 	emailHandler := handler.NewEmailHandler(emailSvc, attachmentSvc, inboxSvc)
+	bulkHandler := handler.NewBulkHandler(inboxSvc, emailSvc)
 	tryHandler := handler.NewTryHandler(inboxSvc, emailSvc, cfg)
 	webhookHandler := handler.NewWebhookHandler(webhookSvc)
 	apikeyHandler := handler.NewAPIKeyHandler(apikeySvc)
 	auditHandler := handler.NewAuditHandler(auditSvc)
-	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays)
+	analyticsHandler := handler.NewAnalyticsHandler(analyticsSvc, cfg.Defaults.AnalyticsDefaultDays, func() time.Duration { return cfg.Workers.AnalyticsActivityRetention })
 	adminHandler := handler.NewAdminHandler(analyticsSvc, orgSvc, authSvc, sysConfigRepo, ssoProviderRepo, ssoDomainMappingRepo, teamRepo, ssoMgr, enc, cfg, pool, rdb, storageMgr, cfg.MinIO.Bucket, ml)
 	setupHandler := handler.NewSetupHandler(pool, userRepo, orgRepo, domainRepo, teamRepo, sessionRepo, sysConfigRepo, tokenMgr, ml, cfg)
 	// Every open socket re-checks its session or API key and its stream's
@@ -516,6 +529,8 @@ func main() {
 			r.With(auth.RequireSystemAdmin).Post("/orgs/{orgId}/domains/{domainId}/transfer", domainHandler.TransferDomain)
 			r.Post("/orgs/{orgId}/domains/bulk-verify", domainHandler.BulkVerify)
 			r.Post("/orgs/{orgId}/domains/bulk-delete", domainHandler.BulkDelete)
+			r.Post("/orgs/{orgId}/domains/bulk-assign", assignmentHandler.BulkAssign)
+			r.Post("/orgs/{orgId}/domains/bulk-unassign", assignmentHandler.BulkUnassign)
 
 			// Teams
 			r.Post("/orgs/{orgId}/teams", teamHandler.CreateTeam)
@@ -568,9 +583,13 @@ func main() {
 			r.Get("/orgs/{orgId}/analytics/emails-per-day", analyticsHandler.OrgEmailsPerDay)
 			r.Get("/orgs/{orgId}/analytics/insights", analyticsHandler.OrgInsights)
 			r.Get("/orgs/{orgId}/analytics/domain-series", analyticsHandler.OrgDomainTimeSeries)
+			r.Get("/orgs/{orgId}/analytics/range", analyticsHandler.OrgRange)
+			r.Get("/orgs/{orgId}/analytics/range/export", analyticsHandler.OrgRangeExport)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics", analyticsHandler.TeamAnalytics)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/emails-per-day", analyticsHandler.TeamEmailsPerDay)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/insights", analyticsHandler.TeamInsights)
+			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range", analyticsHandler.TeamRange)
+			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range/export", analyticsHandler.TeamRangeExport)
 
 			// Audit
 			r.Get("/orgs/{orgId}/audit", auditHandler.List)
@@ -581,6 +600,7 @@ func main() {
 			// User-scoped inboxes
 			r.Get("/inboxes", inboxHandler.ListMyInboxes)
 			r.Post("/inboxes", inboxHandler.CreateInboxFlat)
+			r.Post("/inboxes/bulk", bulkHandler.BulkInboxes)
 			r.Get("/inboxes/{inboxId}", inboxHandler.GetInbox)
 			r.Delete("/inboxes/{inboxId}", inboxHandler.DeleteInbox)
 			r.Post("/inboxes/{inboxId}/extend", inboxHandler.ExtendTTL)
@@ -588,10 +608,12 @@ func main() {
 			// Emails
 			r.Get("/inboxes/{inboxId}/emails", emailHandler.ListEmails)
 			r.Post("/inboxes/{inboxId}/emails/mark-all-read", emailHandler.MarkAllRead)
+			r.Post("/emails/bulk", bulkHandler.BulkEmails)
 			r.Get("/emails/{emailId}", emailHandler.GetEmail)
 			r.Patch("/emails/{emailId}", emailHandler.MarkReadUnread)
 			r.Delete("/emails/{emailId}", emailHandler.DeleteEmail)
 			r.Get("/emails/{emailId}/attachments/{attachmentId}", emailHandler.DownloadAttachment)
+			r.Get("/emails/{emailId}/attachments/{attachmentId}/content", emailHandler.AttachmentContent)
 
 			// Admin
 			r.With(auth.RequireSystemAdmin).Get("/admin/stats", adminHandler.Stats)
@@ -1009,8 +1031,9 @@ func main() {
 				AuditLogs:         cfg.Workers.AuditLogRetention,
 				WebhookDeliveries: cfg.Workers.WebhookDeliveryRetention,
 				UnverifiedDomains: cfg.Workers.UnverifiedDomainTTL,
+				ActivityBuckets:   service.EffectiveActivityRetention(cfg.Workers.AnalyticsActivityRetention),
 			}
-		}))
+		}, worker.WithActivityPurge(counterRepo)))
 	// Backstop for the pub/sub invalidation: a replica that missed a reload
 	// message (e.g. across a Redis reconnect) converges within this interval.
 	wm.Add("rbac_cache_refresh", 5*time.Minute, func(ctx context.Context) error { return permCache.Refresh(ctx) })

@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -148,8 +149,143 @@ func (e *ErrBlocked) Error() string {
 //
 // An input that is already an IP literal is checked and returned as-is.
 func ResolveSafe(ctx context.Context, host string) ([]net.IP, error) {
+	return (*Guard)(nil).ResolveSafe(ctx, host)
+}
+
+// DialContext returns a dial function that resolves the target, rejects it if
+// any answer is internal, and then connects to the validated address literal.
+// Because the literal is what reaches the kernel, a second DNS answer cannot
+// redirect the connection.
+func DialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return (*Guard)(nil).DialContext(timeout)
+}
+
+// Dial connects to host:port through the same validation, for callers that
+// are not driving an http.Transport.
+func Dial(ctx context.Context, host string, port int, timeout time.Duration) (net.Conn, error) {
+	ips, err := ResolveSafe(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	return dialer.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].String(), fmt.Sprint(port)))
+}
+
+// Guard is the blocklist with an operator's exceptions: address ranges inside
+// internal space that a deployment deliberately lets a target reach, such as
+// a webhook receiver on the same private network. A nil Guard, or one built
+// from no ranges, blocks exactly what IsBlocked blocks.
+//
+// Some space is never allowed, whatever the operator lists: loopback, the
+// unspecified and "this network" addresses, link-local (which holds the
+// cloud metadata service at 169.254.169.254), multicast and broadcast, and
+// the IPv6 transition prefixes that tunnel to an embedded IPv4 address.
+// NewGuard refuses a range that overlaps any of it.
+type Guard struct {
+	allowed []*net.IPNet
+}
+
+// neverAllowed is the space no exception may open.
+var neverAllowed = func() []*net.IPNet {
+	cidrs := []string{
+		"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+		"::/96", "::1/128", "64:ff9b::/96", "64:ff9b:1::/48",
+		"2001::/32", "2002::/16", "fe80::/10", "ff00::/8",
+	}
+	nets := make([]*net.IPNet, 0, len(cidrs))
+	for _, c := range cidrs {
+		nets = append(nets, mustCIDR(c))
+	}
+	return nets
+}()
+
+// NewGuard builds a Guard that lets targets reach the given CIDR ranges.
+// Each entry must be a CIDR ("10.20.0.0/16", "fd00:1::/64") or a single
+// address, which is taken as a /32 or /128. A range outside internal space
+// is pointless and refused, as is one that overlaps space that is never
+// allowed.
+func NewGuard(cidrs []string) (*Guard, error) {
+	g := &Guard{}
+	for _, raw := range cidrs {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if !strings.Contains(c, "/") {
+			ip := net.ParseIP(c)
+			if ip == nil {
+				return nil, fmt.Errorf("%q is not an IP address or CIDR range", c)
+			}
+			if ip.To4() != nil {
+				c += "/32"
+			} else {
+				c += "/128"
+			}
+		}
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an IP address or CIDR range", raw)
+		}
+		if v4 := n.IP.To4(); v4 != nil {
+			n = &net.IPNet{IP: v4, Mask: n.Mask[len(n.Mask)-net.IPv4len:]}
+		}
+		for _, never := range neverAllowed {
+			if overlaps(n, never) {
+				return nil, fmt.Errorf("%s overlaps %s, which can never be allowed", n, never)
+			}
+		}
+		if !IsBlocked(n.IP) {
+			return nil, fmt.Errorf("%s is not internal address space, so it needs no exception", n)
+		}
+		g.allowed = append(g.allowed, n)
+	}
+	return g, nil
+}
+
+func overlaps(a, b *net.IPNet) bool {
+	return a.Contains(b.IP) || b.Contains(a.IP)
+}
+
+// Allowed reports the ranges the Guard opens, for logging.
+func (g *Guard) Allowed() []string {
+	if g == nil {
+		return nil
+	}
+	out := make([]string, len(g.allowed))
+	for i, n := range g.allowed {
+		out[i] = n.String()
+	}
+	return out
+}
+
+// Blocked reports whether a target may not reach ip.
+func (g *Guard) Blocked(ip net.IP) bool {
+	if !IsBlocked(ip) {
+		return false
+	}
+	if g == nil || len(g.allowed) == 0 || ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, never := range neverAllowed {
+		if never.Contains(ip) {
+			return true
+		}
+	}
+	for _, n := range g.allowed {
+		if n.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveSafe is the package-level ResolveSafe with the Guard's exceptions.
+func (g *Guard) ResolveSafe(ctx context.Context, host string) ([]net.IP, error) {
 	if literal := net.ParseIP(host); literal != nil {
-		if IsBlocked(literal) {
+		if g.Blocked(literal) {
 			return nil, &ErrBlocked{Host: host, IP: literal.String()}
 		}
 		return []net.IP{literal}, nil
@@ -163,7 +299,7 @@ func ResolveSafe(ctx context.Context, host string) ([]net.IP, error) {
 	}
 	ips := make([]net.IP, 0, len(addrs))
 	for _, a := range addrs {
-		if IsBlocked(a.IP) {
+		if g.Blocked(a.IP) {
 			return nil, &ErrBlocked{Host: host, IP: a.IP.String()}
 		}
 		ips = append(ips, a.IP)
@@ -171,32 +307,18 @@ func ResolveSafe(ctx context.Context, host string) ([]net.IP, error) {
 	return ips, nil
 }
 
-// DialContext returns a dial function that resolves the target, rejects it if
-// any answer is internal, and then connects to the validated address literal.
-// Because the literal is what reaches the kernel, a second DNS answer cannot
-// redirect the connection.
-func DialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+// DialContext is the package-level DialContext with the Guard's exceptions.
+func (g *Guard) DialContext(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: timeout}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		ips, err := ResolveSafe(ctx, host)
+		ips, err := g.ResolveSafe(ctx, host)
 		if err != nil {
 			return nil, err
 		}
 		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
 	}
-}
-
-// Dial connects to host:port through the same validation, for callers that
-// are not driving an http.Transport.
-func Dial(ctx context.Context, host string, port int, timeout time.Duration) (net.Conn, error) {
-	ips, err := ResolveSafe(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	dialer := &net.Dialer{Timeout: timeout}
-	return dialer.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].String(), fmt.Sprint(port)))
 }

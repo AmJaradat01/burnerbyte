@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef, type ElementType } from "react";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useAuthStore } from "@/stores/auth-store";
@@ -66,12 +66,21 @@ function readRecents(): string[] {
   }
 }
 
+/** Window event that opens the palette from a button elsewhere in the app
+ *  (the not-found page, for one). */
+export const OPEN_COMMAND_PALETTE_EVENT = "bb:open-command-palette";
+
+/** Opens the command palette of the app shell. */
+export function openCommandPalette(): void {
+  window.dispatchEvent(new Event(OPEN_COMMAND_PALETTE_EVENT));
+}
+
 export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recents, setRecents] = useState<string[]>(readRecents);
-  const router = useRouter();
+  const router = useGuardedRouter();
   const manageHrefs = useManageNav();
   const logout = useAuthStore((s) => s.logout);
   const listRef = useRef<HTMLDivElement>(null);
@@ -83,8 +92,13 @@ export function CommandPalette() {
         setOpen((v) => !v);
       }
     };
+    const openPalette = () => setOpen(true);
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    window.addEventListener(OPEN_COMMAND_PALETTE_EVENT, openPalette);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      window.removeEventListener(OPEN_COMMAND_PALETTE_EVENT, openPalette);
+    };
   }, []);
 
   const allItems = buildPaletteItems(manageHrefs);
@@ -138,6 +152,9 @@ export function CommandPalette() {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(i - 1, 0));
     } else if (e.key === "Enter" && groupedFiltered.length > 0) {
+      // The Enter is used up here: it must not go on to press a button that
+      // takes focus meanwhile (the unsaved-changes prompt).
+      e.preventDefault();
       executeItem(groupedFiltered[selectedIndex]);
     }
   };
@@ -169,7 +186,7 @@ export function CommandPalette() {
           {/* Recent actions when no query */}
           {!query && recents.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Recent
               </div>
               {recents.map((label) => {
@@ -199,7 +216,7 @@ export function CommandPalette() {
           )}
           {navFiltered.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Navigation
               </div>
               {navFiltered.map((item) => {
@@ -227,7 +244,7 @@ export function CommandPalette() {
           )}
           {actionFiltered.length > 0 && (
             <>
-              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground/50 uppercase tracking-widest">
+              <div className="px-4 py-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
                 Actions
               </div>
               {actionFiltered.map((item) => {

@@ -6,7 +6,6 @@ import { useAuthStore } from "@/stores/auth-store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { NotificationCenter } from "@/components/notification-center";
-import { useTranslations } from "next-intl";
 import { Home, BookOpen, LogOut } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { docsUrl } from "@/lib/docs-url";
@@ -17,13 +16,11 @@ export function TopNav() {
   const pathname = usePathname();
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
-  const t = useTranslations("nav");
-  const tc = useTranslations("common");
   const multipleOrgs = useOrgStore((s) => s.orgs.length > 1);
 
   const links = [
-    { href: "/", label: t("home"), icon: Home },
-    { href: docsUrl(), label: t("docs"), icon: BookOpen, external: true },
+    { href: "/", label: "Home", icon: Home },
+    { href: docsUrl(), label: "Docs", icon: BookOpen, external: true },
   ];
 
   const userInitial = user?.display_name?.charAt(0).toUpperCase() || user?.email?.charAt(0).toUpperCase() || "?";
@@ -89,8 +86,8 @@ export function TopNav() {
             size="sm"
             className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive transition-colors duration-150"
             onClick={() => logout()}
-            title={tc("signOut")}
-            aria-label={tc("signOut")}
+            title="Sign out"
+            aria-label="Sign out"
           >
             <LogOut className="h-4 w-4" />
           </Button>

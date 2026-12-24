@@ -5,9 +5,10 @@ import { timeAgo } from "@/lib/time";
 import { buildSandboxedHtml, hasRemoteContent, hasInsecureRemoteContent, EMAIL_IFRAME_SANDBOX } from "@/lib/email-html";
 import { extractVerificationCode } from "@/lib/verification-code";
 import { copyToClipboard } from "@/lib/clipboard";
-import { api, getAccessToken } from "@/lib/api";
+import { API_BASE } from "@/lib/api";
+import { downloadError, fetchAuthenticated, saveBlob } from "@/lib/download";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
@@ -68,7 +69,7 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
       {/* Header */}
       <div className="shrink-0 bg-background px-5 py-4 border-b border-border">
         {/* Mobile back */}
-        <button onClick={onBack} className="md:hidden flex items-center gap-1.5 text-xs text-muted-foreground mb-3 hover:text-foreground transition-colors duration-150">
+        <button onClick={onBack} className="md:hidden -my-1.5 mb-1.5 flex items-center gap-1.5 py-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors duration-150">
           <ArrowLeft className="h-3.5 w-3.5" /> Back to list
         </button>
 
@@ -99,7 +100,8 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
             <Button
               variant={email.is_read ? "ghost" : "outline"} size="sm"
               className={`h-8 gap-1.5 text-xs px-2.5 ${!email.is_read ? "border-primary/30 text-primary" : ""}`}
-              aria-label={email.is_read ? "Mark as unread" : "Mark as read"}
+              // The words shown beside the icon on wider screens.
+              aria-label={email.is_read ? "Mark unread" : "Mark read"}
               onClick={onToggleRead}
             >
               {email.is_read ? <MailOpen className="h-4 w-4" /> : <Mail className="h-4 w-4" />}
@@ -153,28 +155,26 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
       )}
 
       {/* Body with tabs */}
-      <div className="flex-1 flex flex-col min-h-0">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col min-h-0 gap-0">
         <div className="shrink-0 px-5 pt-3">
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList variant="line" className="h-8">
-              {hasHtml && (
-                <TabsTrigger value="html" className="text-xs gap-1.5 px-3">
-                  <Globe className="h-3 w-3" /> HTML
-                </TabsTrigger>
-              )}
-              <TabsTrigger value="text" className="text-xs gap-1.5 px-3">
-                <FileText className="h-3 w-3" /> Plain Text
+          <TabsList variant="line" className="h-8">
+            {hasHtml && (
+              <TabsTrigger value="html" className="text-xs gap-1.5 px-3">
+                <Globe className="h-3 w-3" /> HTML
               </TabsTrigger>
-              <TabsTrigger value="headers" className="text-xs gap-1.5 px-3">
-                <Code className="h-3 w-3" /> Headers
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+            )}
+            <TabsTrigger value="text" className="text-xs gap-1.5 px-3">
+              <FileText className="h-3 w-3" /> Plain Text
+            </TabsTrigger>
+            <TabsTrigger value="headers" className="text-xs gap-1.5 px-3">
+              <Code className="h-3 w-3" /> Headers
+            </TabsTrigger>
+          </TabsList>
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          {activeTab === "html" && hasHtml && (
-            <div className="p-5 h-full">
+          {hasHtml && (
+            <TabsContent value="html" className="p-5 h-full">
               {remoteBlocked && (
                 <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2">
                   <span className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -201,28 +201,24 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
                 sandbox={EMAIL_IFRAME_SANDBOX}
                 referrerPolicy="no-referrer"
               />
-            </div>
+            </TabsContent>
           )}
-          {activeTab === "text" && (
-            <div className="p-5">
-              <pre className="whitespace-pre-wrap text-sm font-sans leading-relaxed text-foreground bg-muted/30 rounded-lg p-4">
-                {email.body_text || "(empty body)"}
-              </pre>
-            </div>
-          )}
-          {activeTab === "headers" && (
-            <div className="p-5">
-              <pre className="whitespace-pre-wrap text-xs font-mono leading-relaxed text-muted-foreground bg-muted/30 rounded-lg p-4 max-h-[500px] overflow-auto">
-                {typeof email.raw_headers === "string"
-                  ? email.raw_headers
-                  : email.raw_headers
-                    ? JSON.stringify(email.raw_headers, null, 2)
-                    : "(no headers available)"}
-              </pre>
-            </div>
-          )}
+          <TabsContent value="text" className="p-5">
+            <pre className="whitespace-pre-wrap text-sm font-sans leading-relaxed text-foreground bg-muted/30 rounded-lg p-4">
+              {email.body_text || "(empty body)"}
+            </pre>
+          </TabsContent>
+          <TabsContent value="headers" className="p-5">
+            <pre className="whitespace-pre-wrap text-xs font-mono leading-relaxed text-muted-foreground bg-muted/30 rounded-lg p-4 max-h-[500px] overflow-auto">
+              {typeof email.raw_headers === "string"
+                ? email.raw_headers
+                : email.raw_headers
+                  ? JSON.stringify(email.raw_headers, null, 2)
+                  : "(no headers available)"}
+            </pre>
+          </TabsContent>
         </div>
-      </div>
+      </Tabs>
     </>
   );
 }
@@ -235,38 +231,14 @@ function AttachmentChip({ attachment, emailId }: { attachment: Attachment; email
   const download = async () => {
     setDownloading(true);
     try {
-      const res = await api.get<{ url: string }>(`/emails/${emailId}/attachments/${attachment.id}`);
-      if (!res.url.startsWith('http://') && !res.url.startsWith('https://')) {
-        toast.error('Invalid download URL');
-        return;
-      }
-      // Local-FS URLs (/api/v1/files) require the JWT — browser anchor navigation
-      // can't carry the Authorization header, so we fetch+blob instead. MinIO
-      // presigned URLs are self-contained credentials; direct anchor is fine.
-      if (res.url.includes('/api/v1/files')) {
-        const token = getAccessToken();
-        const resp = await fetch(res.url, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-        });
-        if (!resp.ok) { toast.error("Failed to download"); return; }
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = blobUrl;
-        a.download = attachment.filename;
-        a.click();
-        URL.revokeObjectURL(blobUrl);
-      } else {
-        const a = document.createElement("a");
-        a.href = res.url;
-        a.download = attachment.filename;
-        a.rel = "noopener";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
-    } catch {
-      toast.error("Failed to download");
+      // Through the API, with the session's token: a presigned storage URL
+      // names an endpoint the browser may not reach (MinIO on a private
+      // network), and the local-storage URL needs the token anyway.
+      const res = await fetchAuthenticated(`${API_BASE}/emails/${emailId}/attachments/${attachment.id}/content`);
+      if (!res.ok) throw await downloadError(res, "Failed to download");
+      saveBlob(await res.blob(), attachment.filename);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to download");
     } finally {
       setDownloading(false);
     }

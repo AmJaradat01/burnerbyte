@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // ===========================================================================
@@ -143,14 +144,25 @@ func TestIntegration_OrgStatsLiveCountsUnaffected(t *testing.T) {
 func TestIntegration_SystemStatsInboxesCreatedMatchesOrgCounters(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	repo := NewAnalyticsRepo(pool)
+	orgID := seedOrg(t, pool)
+
+	// Other packages' tests create and delete orgs and inboxes in the same
+	// database meanwhile, which moves the platform totals. Reading both
+	// totals and writing the counters in one repeatable-read transaction
+	// sees one snapshot plus this test's own write, so the difference is
+	// exactly what the test added.
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	repo := NewAnalyticsRepo(tx)
 
 	before, err := repo.GetSystemStats(ctx)
 	if err != nil {
 		t.Fatalf("GetSystemStats: %v", err)
 	}
-	orgID := seedOrg(t, pool)
-	if _, err := pool.Exec(ctx,
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO org_analytics_counters (org_id, total_emails_received, total_inboxes_created, total_storage_bytes)
 		 VALUES ($1, 0, 682, 0)`, orgID); err != nil {
 		t.Fatalf("seed counters: %v", err)
@@ -168,5 +180,8 @@ func TestIntegration_SystemStatsInboxesCreatedMatchesOrgCounters(t *testing.T) {
 	}
 	if org.TotalInboxesCreated != 682 {
 		t.Errorf("org TotalInboxesCreated = %d, want 682", org.TotalInboxesCreated)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
 	}
 }

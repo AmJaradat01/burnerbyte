@@ -31,6 +31,22 @@ type InboxEvent struct {
 	TeamID       uuid.UUID `json:"team_id"`
 	Hour         int       `json:"hour"`
 	Message      Message   `json:"message"`
+	// StreamOnly marks an event for the inbox's live streams alone (a
+	// change made through the API, such as a bulk delete, that open views
+	// of the inbox should reflect). It is not a user notification and
+	// counts toward no statistics.
+	StreamOnly bool `json:"stream_only,omitempty"`
+}
+
+// EmailsChangedType is the realtime event published to an inbox's streams
+// after emails in it were marked read or unread or deleted through the API.
+const EmailsChangedType = "emails.changed"
+
+// EmailsChangedData is the payload of an "emails.changed" event.
+type EmailsChangedData struct {
+	InboxID  uuid.UUID   `json:"inbox_id"`
+	Action   string      `json:"action"`
+	EmailIDs []uuid.UUID `json:"email_ids"`
 }
 
 // Publisher — used by smtpd to publish events to Redis.
@@ -62,6 +78,24 @@ func (p *Publisher) PublishInboxEvent(ctx context.Context, inboxID, userID, orgI
 	}
 }
 
+// PublishInboxChange sends msg to the live streams of inboxID on every API
+// instance. Unlike PublishInboxEvent it creates no notification and updates
+// no counters.
+func (p *Publisher) PublishInboxChange(ctx context.Context, inboxID uuid.UUID, msg Message) {
+	data, err := json.Marshal(InboxEvent{InboxID: inboxID, Message: msg, StreamOnly: true})
+	if err != nil {
+		slog.Error("redis: failed to marshal inbox change", "type", msg.Type, "error", err)
+		return
+	}
+	if len(data) > MaxPublishBytes {
+		slog.Error("redis: inbox change too large, not published", "type", msg.Type, "inbox_id", inboxID, "bytes", len(data))
+		return
+	}
+	if err := p.rdb.Publish(ctx, ChannelInbox, data).Err(); err != nil {
+		slog.Error("redis: failed to publish inbox change", "error", err)
+	}
+}
+
 // NotificationPersister is the interface the bridge needs to persist notifications.
 type NotificationPersister interface {
 	Create(ctx context.Context, userID uuid.UUID, typ, title, message string, inboxID *uuid.UUID) error
@@ -76,6 +110,7 @@ type CounterPersister interface {
 	UpsertSenderDomainStat(ctx context.Context, orgID uuid.UUID, senderDomain string) error
 	UpsertDailyTeamStat(ctx context.Context, teamID uuid.UUID, emailsReceived, inboxesCreated int, storageBytes int64) error
 	IncrementTeamEmail(ctx context.Context, teamID uuid.UUID, sizeBytes int64) error
+	AddActivity(ctx context.Context, at time.Time, orgID, teamID uuid.UUID, emailsReceived, inboxesCreated int, storageBytes int64) error
 }
 
 // notificationFor builds the stored notification for an inbox event: its
@@ -134,6 +169,9 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 				if hub != nil {
 					hub.Broadcast(evt.InboxID, evt.Message)
 				}
+				if evt.StreamOnly {
+					continue
+				}
 				if notifHub != nil {
 					notifHub.Notify(evt.UserID, evt.Message)
 				}
@@ -149,6 +187,11 @@ func Subscribe(ctx context.Context, rdb *redis.Client, hub *Hub, notifHub *Notif
 					}
 					if err := counterRepo.UpsertDailyStat(ctx, evt.OrgID, 1, 0, evt.SizeBytes); err != nil {
 						slog.Error("failed to upsert daily stat", "error", err)
+					}
+					// The org's (and team's) quarter-hour bucket for the
+					// analytics range view; TeamID is Nil for org-only inboxes.
+					if err := counterRepo.AddActivity(ctx, time.Now(), evt.OrgID, evt.TeamID, 1, 0, evt.SizeBytes); err != nil {
+						slog.Error("failed to add activity bucket", "error", err)
 					}
 					if evt.Hour >= 0 {
 						if err := counterRepo.UpsertHourlyStat(ctx, evt.OrgID, evt.Hour); err != nil {

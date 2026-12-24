@@ -16,6 +16,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
+	"github.com/amjaradat01/burnerbyte/internal/netguard"
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -152,8 +153,16 @@ func main() {
 	// SMTP components
 	publisher := realtime.NewPublisher(rdb)
 	router := smtp.NewRouter(domainRepo, inboxRepoRedis, inboxRepoPG)
+	webhookGuard, err := netguard.NewGuard(cfg.Security.WebhookAllowedCIDRs)
+	if err != nil {
+		slog.Error("invalid security.webhook_allowed_cidrs", "error", err)
+		os.Exit(1)
+	}
+	if allowed := webhookGuard.Allowed(); len(allowed) > 0 {
+		slog.Warn("webhooks may deliver to these internal ranges (security.webhook_allowed_cidrs)", "ranges", allowed)
+	}
 	dispatcher := webhook.NewDispatcher(webhookRepo, cfg.Defaults.WebhookTimeout, cfg.Defaults.WebhookMaxRetries,
-		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter),
+		webhook.WithDisableAfter(cfg.Defaults.WebhookDisableAfter), webhook.WithNetGuard(webhookGuard),
 		webhook.WithWorkers(cfg.Defaults.WebhookWorkers), webhook.WithQueueSize(cfg.Defaults.WebhookQueueSize))
 	auditRepo := postgres.NewAuditRepo(pool)
 	auditSvc := service.NewAuditService(auditRepo)

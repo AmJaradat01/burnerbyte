@@ -435,6 +435,13 @@ type SecurityConfig struct {
 	// alone throttles guessing per IP; this ends the session a stolen access
 	// token rides on. 0 disables it.
 	ReauthMaxFailures int `mapstructure:"reauth_max_failures"`
+	// WebhookAllowedCIDRs lets webhooks reach these ranges of internal
+	// address space (private, carrier-grade NAT, unique-local), for a
+	// receiver on the deployment's own network. Empty by default: every
+	// internal address is refused. Loopback, link-local (the cloud metadata
+	// service), multicast and broadcast can never be listed. Each entry is a
+	// CIDR or a single address.
+	WebhookAllowedCIDRs []string `mapstructure:"webhook_allowed_cidrs"`
 }
 
 // WSRevalidateEvery returns security.ws_revalidate_interval, defaulting to
@@ -484,6 +491,11 @@ type WorkersConfig struct {
 	AuditLogRetention time.Duration `mapstructure:"audit_log_retention"`
 	// WebhookDeliveryRetention: webhook delivery logs older than this are deleted.
 	WebhookDeliveryRetention time.Duration `mapstructure:"webhook_delivery_retention"`
+	// AnalyticsActivityRetention: the 15-minute activity rollups behind the
+	// analytics range view are deleted after this long, and custom ranges
+	// must lie inside the window. A non-zero value below 366 days is raised
+	// to 366 days so the 12-month preset always fits.
+	AnalyticsActivityRetention time.Duration `mapstructure:"analytics_activity_retention"`
 	// UnverifiedDomainTTL: a domain whose ownership (TXT) was never verified,
 	// and which holds no assignments or inboxes, is released after this long
 	// so the name can be claimed by an organization that can prove ownership.
@@ -720,6 +732,7 @@ func Load() (*Config, error) {
 	v.SetDefault("security.reauth_max_age", "10m")
 	v.SetDefault("security.ws_revalidate_interval", "30s")
 	v.SetDefault("security.reauth_max_failures", 5)
+	v.SetDefault("security.webhook_allowed_cidrs", []string{})
 	v.SetDefault("metrics.enabled", true)
 	v.SetDefault("metrics.path", "/metrics")
 	v.SetDefault("metrics.token", "")
@@ -734,6 +747,7 @@ func Load() (*Config, error) {
 	v.SetDefault("workers.retention_interval", "6h")
 	v.SetDefault("workers.audit_log_retention", "8760h")
 	v.SetDefault("workers.webhook_delivery_retention", "720h")
+	v.SetDefault("workers.analytics_activity_retention", "17544h")
 	v.SetDefault("workers.unverified_domain_ttl", "168h")
 	v.SetDefault("workers.dns_downgrade_threshold", 2)
 	v.SetDefault("workers.dns_lookup_timeout", "5s")

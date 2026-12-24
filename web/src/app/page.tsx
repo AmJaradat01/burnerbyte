@@ -22,13 +22,13 @@ import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { PullToRefreshIndicator } from "@/components/pull-to-refresh-indicator";
 import { Pagination } from "@/components/pagination";
 import { Check, ChevronDown, Clock, Copy, ExternalLink, Mail, RefreshCw, Search, Timer, Trash2, Zap } from "lucide-react";
-import { useTranslations } from "next-intl";
 import { copyToClipboard } from "@/lib/clipboard";
 import { myDomainLabel } from "@/lib/assignments";
 import { pickAssignment, readLastAssignment, rememberLastAssignment } from "@/lib/last-assignment";
 import { useOrgStore } from "@/stores/org-store";
 import { LandingPage } from "@/components/landing/landing-page";
-import type { Inbox, PaginatedResponse, DomainAssignment } from "@/types";
+import { runBulk, summarizeBulk } from "@/lib/bulk";
+import type { BulkResult, Inbox, PaginatedResponse, DomainAssignment } from "@/types";
 
 export default function RootPage() {
   const user = useAuthStore((s) => s.user);
@@ -100,14 +100,13 @@ const ALL_PRESETS = [
 function HomePage() {
   const user = useAuthStore((s) => s.user);
   const qc = useQueryClient();
-  const t = useTranslations("home");
 
   // Computed once on mount so render stays pure (the hour does not change mid-session).
   const [greeting] = useState(() => {
     const h = new Date().getHours();
-    if (h < 12) return t("goodMorning");
-    if (h < 18) return t("goodAfternoon");
-    return t("goodEvening");
+    if (h < 12) return "Good morning";
+    if (h < 18) return "Good afternoon";
+    return "Good evening";
   });
 
   const [page, setPage] = useState(1);
@@ -149,11 +148,11 @@ function HomePage() {
 
   const extend = useMutation({
     mutationFn: (id: string) => api.post(`/inboxes/${id}/extend`, {}),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["home-inboxes"] }); toast.success(t("extendedBy1h")); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["home-inboxes"] }); toast.success("Inbox renewed"); },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 404) {
         qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-        toast.error(t("inboxExpired"));
+        toast.error("Inbox has expired and was removed");
       } else {
         toast.error(err instanceof Error ? err.message : "Failed");
       }
@@ -162,46 +161,35 @@ function HomePage() {
 
   const remove = useMutation({
     mutationFn: (id: string) => api.del(`/inboxes/${id}`),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["home-inboxes"] }); qc.invalidateQueries({ queryKey: ["notifications"] }); toast.success(t("inboxDeleted")); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["home-inboxes"] }); qc.invalidateQueries({ queryKey: ["notifications"] }); toast.success("Inbox deleted"); },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 404) {
         // Inbox was already removed (expired), just refresh the list
         qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-        toast.success(t("inboxDeleted"));
+        toast.success("Inbox deleted");
       } else {
         toast.error(err instanceof Error ? err.message : "Failed");
       }
     },
   });
 
-  const bulkDelete = useCallback(async () => {
+  // One request per 100 inboxes (POST /inboxes/bulk); the result says, per
+  // inbox, whether it went through. The /inboxes page has the full tools.
+  const runHomeBulk = useCallback(async (action: "delete" | "extend") => {
     if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
     try {
-      await Promise.allSettled(ids.map((id) => api.del(`/inboxes/${id}`)));
-      qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-      toast.success(`${ids.length} inbox${ids.length > 1 ? "es" : ""} deleted`);
+      const res = await runBulk(action, Array.from(selectedIds), (ids) => api.post<BulkResult>("/inboxes/bulk", { action, ids }));
+      const summary = summarizeBulk(res, ["inbox", "inboxes"], action === "delete" ? "deleted" : "renewed");
+      if (res.ok === res.results.length) toast.success(summary);
+      else toast.warning(summary);
       setSelectedIds(new Set());
-    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed"); }
-  }, [selectedIds, qc]);
-
-  const bulkRenew = useCallback(async () => {
-    if (selectedIds.size === 0) return;
-    const ids = Array.from(selectedIds);
-    try {
-      const results = await Promise.allSettled(ids.map((id) => api.post(`/inboxes/${id}/extend`, {})));
-      const failed = results.filter((r) => r.status === "rejected");
-      const expired = failed.filter((r) => r.reason instanceof ApiError && r.reason.status === 404);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed");
+    } finally {
       qc.invalidateQueries({ queryKey: ["home-inboxes"] });
-      if (expired.length > 0 && expired.length === failed.length) {
-        toast.error(`${expired.length} inbox${expired.length > 1 ? "es" : ""} already expired`);
-      } else if (failed.length > 0) {
-        toast.error(`${failed.length} inbox${failed.length > 1 ? "es" : ""} failed to renew`);
-      } else {
-        toast.success(`${ids.length} inbox${ids.length > 1 ? "es" : ""} renewed`);
-      }
-      setSelectedIds(new Set());
-    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed"); }
+      qc.invalidateQueries({ queryKey: ["inboxes"] });
+      if (action === "delete") qc.invalidateQueries({ queryKey: ["notifications"] });
+    }
   }, [selectedIds, qc]);
 
   const toggleSelect = useCallback((id: string) => {
@@ -223,7 +211,7 @@ function HomePage() {
       {/* Greeting */}
       <div className={showInboxSection ? "" : "text-center"}>
         <h1 className="text-headline">{greeting}, {user?.display_name?.split(" ").slice(0, 2).join(" ") || "there"}</h1>
-        <p className="text-sm text-muted-foreground mt-1.5">{t("quickCreateDesc")}</p>
+        <p className="text-sm text-muted-foreground mt-1.5">Instantly create a disposable inbox. Emails auto-delete when it expires.</p>
       </div>
 
       {/* Quick Create Hero */}
@@ -234,21 +222,22 @@ function HomePage() {
         <div>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div className="flex items-baseline gap-2 min-w-0">
-              <h2 className="text-subhead shrink-0">{t("recentInboxes")}</h2>
+              <h2 className="text-subhead shrink-0">Your Inboxes</h2>
               {data && data.total > 0 && !search && (
                 <span className="text-sm font-medium text-muted-foreground tabular-nums">
                   {data.total}
                 </span>
               )}
+              <Link href="/inboxes" className="text-xs font-medium text-primary hover:underline">View all</Link>
             </div>
             <div className="relative w-44 sm:w-56 shrink-0">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" aria-hidden="true" />
               <Input
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder={t("searchInboxes")}
+                  placeholder="Search inboxes…"
                   className="h-9 pl-8"
-                  aria-label={t("searchInboxesLabel")}
+                  aria-label="Search inboxes by address"
                 />
             </div>
           </div>
@@ -265,12 +254,19 @@ function HomePage() {
               {selectedIds.size > 0 && (
                 <div className="flex items-center gap-2 mb-3 p-2 rounded-lg border bg-muted/30 animate-in fade-in duration-150">
                   <span className="text-xs font-medium text-muted-foreground">{selectedIds.size} selected</span>
-                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={bulkRenew}>
+                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => runHomeBulk("extend")}>
                     <Timer className="h-3 w-3" /> Renew all
                   </Button>
-                  <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive hover:text-destructive" onClick={bulkDelete}>
-                    <Trash2 className="h-3 w-3" /> Delete all
-                  </Button>
+                  <ConfirmDialog
+                    trigger={
+                      <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive hover:text-destructive">
+                        <Trash2 className="h-3 w-3" /> Delete all
+                      </Button>
+                    }
+                    title={`Delete ${selectedIds.size} ${selectedIds.size === 1 ? "inbox" : "inboxes"}?`}
+                    description={`Permanently delete ${selectedIds.size} ${selectedIds.size === 1 ? "inbox" : "inboxes"} and all their emails.`}
+                    onConfirm={() => runHomeBulk("delete")}
+                  />
                   <button className="ml-auto text-xs text-muted-foreground hover:text-foreground transition-colors duration-150" onClick={() => setSelectedIds(new Set())}>Clear</button>
                 </div>
               )}
@@ -358,7 +354,7 @@ function AnimatedLocalPart({ alias, fallbackText }: { alias: string; fallbackTex
   return (
     <span
       key={animKey}
-      className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground/50 local-part-enter inline-block"
+      className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground local-part-enter inline-block"
     >
       {reduced ? fallbackText : preview}
     </span>
@@ -392,8 +388,6 @@ function QuickCreateCard() {
   const [copied, setCopied] = useState(false);
   const qc = useQueryClient();
   const router = useRouter();
-  const t = useTranslations("home");
-  const ti = useTranslations("createInbox");
   const perms = usePermissions();
 
   const { data: assignments } = useQuery({
@@ -492,8 +486,8 @@ function QuickCreateCard() {
   };
 
   const presetLabels: Record<string, string> = {
-    "10m": ti("10m"), "30m": ti("30m"), "1h": ti("1h"),
-    "6h": ti("6h"), "12h": ti("12h"), "24h": ti("24h"),
+    "10m": "10 minutes", "30m": "30 minutes", "1h": "1 hour",
+    "6h": "6 hours", "12h": "12 hours", "24h": "24 hours",
   };
 
   const noDomains = assignments?.data?.length === 0;
@@ -502,9 +496,9 @@ function QuickCreateCard() {
   if (noDomains) {
     return (
       <div className="text-center py-12 space-y-3">
-        <p className="text-sm font-medium text-muted-foreground">{t("noDomains")}</p>
+        <p className="text-sm font-medium text-muted-foreground">No domains are ready for new inboxes yet.</p>
         <p className="text-xs text-muted-foreground">
-          {canManageDomains ? t("noDomainsManageHint") : t("noDomainsMemberHint")}
+          {canManageDomains ? "Add a domain, assign it to a team and verify its DNS records to start creating inboxes." : "A domain becomes usable once it is assigned to one of your teams and its DNS records verify. Ask an org admin if you expected one."}
         </p>
         {canManageDomains && (
           <div className="flex justify-center gap-2">
@@ -525,18 +519,18 @@ function QuickCreateCard() {
       <div className="text-center space-y-6 py-4 generate-success">
         <div className="inline-flex items-center gap-2 rounded-full border bg-success/10 border-success/20 px-3.5 py-1.5">
           <span className="h-2 w-2 rounded-full bg-success dot-pulse" />
-          <span className="text-xs font-semibold text-success">{t("addressReady")}</span>
+          <span className="text-xs font-semibold text-success">Ready to receive emails</span>
         </div>
 
         <div>
-          <p className="text-xs text-muted-foreground mb-3 uppercase tracking-wider font-medium">{t("yourAddress")}</p>
+          <p className="text-xs text-muted-foreground mb-3 uppercase tracking-wider font-medium">Your temporary email address</p>
           <button
             onClick={copyAddress}
             className="group inline-flex items-center gap-4 rounded-2xl border border-primary/15 bg-primary/[0.03] px-6 py-4 sm:px-8 sm:py-5 transition-all duration-200 hover:border-primary/30 hover:bg-primary/[0.06] hover:shadow-md cursor-pointer max-w-full"
           >
             <span className="font-mono text-2xl sm:text-3xl lg:text-4xl font-extrabold truncate tracking-tight">
               <span>{localPart}</span>
-              <span className="text-muted-foreground/50">@</span>
+              <span className="text-muted-foreground">@</span>
               <span className="text-primary">{domainPart}</span>
             </span>
             <span className="shrink-0 flex items-center justify-center h-10 w-10 rounded-xl bg-primary/10 group-hover:bg-primary/15 transition-colors duration-150">
@@ -558,7 +552,7 @@ function QuickCreateCard() {
             {copied ? "Copied" : "Copy"}
           </Button>
           <Button size="sm" className="gap-2 h-9" onClick={() => router.push(`/inboxes/${createdInbox.id}`)}>
-            <ExternalLink className="h-3.5 w-3.5" /> {t("openInbox")}
+            <ExternalLink className="h-3.5 w-3.5" /> Open Inbox
           </Button>
           <Button variant="outline" size="sm" className="gap-2 h-9" onClick={reset}>
             <RefreshCw className="h-3.5 w-3.5" /> New
@@ -582,7 +576,7 @@ function QuickCreateCard() {
                 onChange={(e) => setAlias(e.target.value)}
                 placeholder="custom"
                 autoFocus
-                className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold shadow-none placeholder:text-muted-foreground/40 w-28 sm:w-36 focus-visible:ring-0"
+                className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold shadow-none placeholder:text-muted-foreground w-28 sm:w-36 focus-visible:ring-0"
                 aria-label="Custom email alias"
               />
               {!alias && (
@@ -590,12 +584,12 @@ function QuickCreateCard() {
               )}
             </div>
           ) : (
-            <AnimatedLocalPart alias={alias} fallbackText={t("randomPlaceholder")} />
+            <AnimatedLocalPart alias={alias} fallbackText="random" />
           )}
-          <span className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground/40">@</span>
+          <span className="font-mono text-xl sm:text-2xl font-bold text-muted-foreground">@</span>
           {(assignments?.data?.length ?? 0) > 1 ? (
             <Select value={assignmentId} onValueChange={chooseAssignment}>
-              <SelectTrigger className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold text-primary shadow-none gap-1 w-auto">
+              <SelectTrigger aria-label="Domain" className="h-auto border-0 bg-transparent p-0 font-mono text-xl sm:text-2xl font-bold text-primary shadow-none gap-1 w-auto">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -609,7 +603,7 @@ function QuickCreateCard() {
           )}
         </div>
         {showAdvanced && (
-          <p className="text-[11px] text-muted-foreground animate-in fade-in duration-150">{t("aliasHint")}</p>
+          <p className="text-[11px] text-muted-foreground animate-in fade-in duration-150">Leave empty for a random address</p>
         )}
       </div>
 
@@ -617,21 +611,21 @@ function QuickCreateCard() {
       <div className="flex flex-wrap items-center justify-center gap-2">
         <Button onClick={create} disabled={!assignmentId || creating || isCustomInvalid} size="lg" className="gap-2 px-6 h-11 text-sm font-semibold rounded-lg shadow-sm hover:shadow-md w-full sm:w-auto">
           {creating ? (
-            <><RefreshCw className="h-4 w-4 animate-spin" /> {t("generating")}</>
+            <><RefreshCw className="h-4 w-4 animate-spin" /> Generating…</>
           ) : (
-            <><Zap className="h-4 w-4" /> {t("generate")}</>
+            <><Zap className="h-4 w-4" /> Generate Email Address</>
           )}
         </Button>
 
         {/* TTL chip — inline Select dropdown */}
         <Select value={ttlPreset === "custom" ? "custom" : ttlPreset} onValueChange={(v) => { setTtlPreset(v); if (v !== "custom") setTtlError(null); }}>
-          <SelectTrigger className="h-9 w-auto gap-1.5 rounded-lg border bg-muted/40 px-3 text-xs font-medium shadow-none">
-            <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+          <SelectTrigger aria-label="Inbox lifetime" className="h-9 w-auto gap-1.5 rounded-lg border bg-muted/40 px-3 text-xs font-medium shadow-none">
+            <Clock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <SelectValue placeholder="1h" />
           </SelectTrigger>
           <SelectContent>
             {availablePresets.map((p) => <SelectItem key={p.value} value={p.value}>{presetLabels[p.key]}</SelectItem>)}
-            <SelectItem value="custom">{ti("custom")}</SelectItem>
+            <SelectItem value="custom">Custom</SelectItem>
           </SelectContent>
         </Select>
 
@@ -646,7 +640,7 @@ function QuickCreateCard() {
           )}
         >
           <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${showAdvanced ? "rotate-180" : ""}`} />
-          {t("customize")}
+          Customize
         </button>
       </div>
 
@@ -656,7 +650,7 @@ function QuickCreateCard() {
           <Input
             value={customTtl}
             onChange={(e) => handleCustomTtlChange(e.target.value)}
-            placeholder={ti("customPlaceholder")}
+            placeholder="e.g. 2h30m"
             className={`h-8 text-sm font-mono text-center ${ttlError ? "border-destructive focus-visible:ring-destructive/20" : ""}`}
             aria-invalid={!!ttlError}
             aria-describedby={ttlError ? "ttl-error" : "ttl-hint"}
@@ -671,7 +665,7 @@ function QuickCreateCard() {
 
       {/* Keyboard shortcut hint — reduces perceived effort for power users */}
       {!showAdvanced && ttlPreset !== "custom" && (
-        <p className="text-[10px] text-muted-foreground/60 hidden sm:block">
+        <p className="text-[10px] text-muted-foreground hidden sm:block">
           Press <kbd className="inline-flex items-center justify-center h-4 min-w-[1rem] px-1 rounded border border-border/60 bg-muted/50 font-mono text-[9px] font-medium">N</kbd> to generate instantly
         </p>
       )}
@@ -682,8 +676,6 @@ function QuickCreateCard() {
 /* ── Inbox card ── */
 
 function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inbox: Inbox; onExtend: () => void; onDelete: () => void; selected?: boolean; onToggleSelect?: () => void }) {
-  const tc = useTranslations("common");
-  const t = useTranslations("home");
   const router = useRouter();
   const [copied, setCopied] = useState(false);
 
@@ -691,7 +683,7 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
     e.stopPropagation();
     copyToClipboard(inbox.full_address || inbox.address);
     setCopied(true);
-    toast.success(tc("copied"));
+    toast.success("Copied");
     setTimeout(() => setCopied(false), 1500);
   };
 
@@ -731,7 +723,7 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 checked={!!selected}
                 onChange={(e) => { e.stopPropagation(); onToggleSelect(); }}
                 onClick={(e) => e.stopPropagation()}
-                className="h-4 w-4 rounded border-input accent-primary shrink-0"
+                className="m-1 h-4 w-4 rounded border-input accent-primary shrink-0"
                 aria-label={`Select ${addr}`}
               />
             )}
@@ -742,8 +734,8 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 "hover:bg-primary/5 active:scale-[0.98]",
                 copied && "bg-success/5",
               )}
-              aria-label={`Copy ${addr}`}
             >
+              <span className="sr-only">Copy </span>
               <div className={cn(
                 "h-8 w-8 rounded-md flex items-center justify-center shrink-0 transition-colors duration-150 relative",
                 copied ? "bg-success/10" : hasUnread ? "bg-primary/10" : "bg-muted",
@@ -761,10 +753,10 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 <p className="font-mono text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">
                   <span>{localPart}</span>
                   <span className="text-muted-foreground">@</span>
-                  <span className="text-primary/80">{domainPart}</span>
+                  <span className="text-primary">{domainPart}</span>
                 </p>
-                <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                  {copied ? tc("copied") : isEmpty && inbox.is_active ? "Waiting for mail" : !isEmpty ? `${inbox.email_count} email${inbox.email_count === 1 ? "" : "s"}` : "Expired"}
+                <p className="text-[10px] text-muted-foreground mt-0.5">
+                  {copied ? "Copied" : isEmpty && inbox.is_active ? "Waiting for mail" : !isEmpty ? `${inbox.email_count} email${inbox.email_count === 1 ? "" : "s"}` : "Expired"}
                 </p>
               </div>
             </button>
@@ -798,7 +790,7 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
         <div className="flex items-center gap-1 pt-1 border-t" onClick={(e) => e.stopPropagation()}>
           {inbox.is_active && (
             <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs flex-1" onClick={(e) => { e.stopPropagation(); onExtend(); }}>
-              <Timer className="h-3 w-3" /> {t("renew")}{inbox.original_ttl ? ` (${formatTtlLabel(inbox.original_ttl)})` : ""}
+              <Timer className="h-3 w-3" /> Renew{inbox.original_ttl ? ` (${formatTtlLabel(inbox.original_ttl)})` : ""}
             </Button>
           )}
           <Button variant="ghost" size="sm" className="h-7 gap-1 text-xs flex-1" onClick={(e) => { e.stopPropagation(); router.push(`/inboxes/${inbox.id}`); }}>
@@ -810,8 +802,8 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
                 <Trash2 className="h-3 w-3" />
               </Button>
             }
-            title={t("deleteInbox")}
-            description={t("deleteInboxDesc", { address: addr })}
+            title="Delete inbox?"
+            description={`Permanently delete ${addr} and all its emails.`}
             onConfirm={onDelete}
           />
         </div>
@@ -823,8 +815,6 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
 /* ── Inbox row (compact list view for 7+ inboxes) ── */
 
 function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inbox: Inbox; onExtend: () => void; onDelete: () => void; selected?: boolean; onToggleSelect?: () => void }) {
-  const tc = useTranslations("common");
-  const t = useTranslations("home");
   const router = useRouter();
   const [copied, setCopied] = useState(false);
 
@@ -843,7 +833,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
     e.stopPropagation();
     copyToClipboard(addr);
     setCopied(true);
-    toast.success(tc("copied"));
+    toast.success("Copied");
     setTimeout(() => setCopied(false), 1500);
   };
 
@@ -865,7 +855,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
           checked={!!selected}
           onChange={(e) => { e.stopPropagation(); onToggleSelect(); }}
           onClick={(e) => e.stopPropagation()}
-          className="h-4 w-4 rounded border-input accent-primary shrink-0"
+          className="m-1 h-4 w-4 rounded border-input accent-primary shrink-0"
           aria-label={`Select ${addr}`}
         />
       )}
@@ -874,8 +864,8 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
       <button
         onClick={copyAddress}
         className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-md px-1.5 py-0.5 -mx-1.5 hover:bg-primary/5 active:scale-[0.99] transition-all duration-150"
-        aria-label={`Copy ${addr}`}
       >
+        <span className="sr-only">Copy </span>
         <span className={cn(
           "h-6 w-6 rounded-md flex items-center justify-center shrink-0 relative",
           copied ? "bg-success/10" : hasUnread ? "bg-primary/10" : "bg-muted",
@@ -889,7 +879,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
         <span className="font-mono text-sm font-medium truncate group-hover:text-primary transition-colors duration-150">
           <span>{localPart}</span>
           <span className="text-muted-foreground">@</span>
-          <span className="text-primary/80">{domainPart}</span>
+          <span className="text-primary">{domainPart}</span>
         </span>
         {hasUnread && (
           <Badge className="shrink-0 text-[10px] px-1.5 py-0 ml-1">{inbox.unread_count}</Badge>
@@ -925,8 +915,8 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
           }
-          title={t("deleteInbox")}
-          description={t("deleteInboxDesc", { address: addr })}
+          title="Delete inbox?"
+          description={`Permanently delete ${addr} and all its emails.`}
           onConfirm={onDelete}
         />
       </div>

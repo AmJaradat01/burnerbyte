@@ -147,6 +147,32 @@ func (m *Manager) ListObjects(ctx context.Context, bucket, prefix, startAfter st
 	}
 }
 
+// OpenObject opens a stored object for reading and returns its size. The
+// API streams attachments through it, so a browser never needs to reach the
+// storage endpoint itself (in the bundled compose stack it cannot: MinIO is
+// only on the internal network).
+func (m *Manager) OpenObject(ctx context.Context, bucket, key string) (io.ReadCloser, int64, error) {
+	switch b := m.current().(type) {
+	case *minio.Client:
+		obj, err := b.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+		if err != nil {
+			return nil, 0, err
+		}
+		// GetObject is lazy; Stat surfaces a missing object or a refused
+		// request before anything is written to the client.
+		info, err := obj.Stat()
+		if err != nil {
+			_ = obj.Close()
+			return nil, 0, err
+		}
+		return obj, info.Size, nil
+	case *LocalFS:
+		return b.OpenObject(bucket, key)
+	default:
+		return nil, 0, fmt.Errorf("storage backend %T cannot read objects", b)
+	}
+}
+
 // IsNotFound reports whether err means the object does not exist, which a
 // deleter should treat as success.
 func IsNotFound(err error) bool {

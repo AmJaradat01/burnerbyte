@@ -15,6 +15,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/mailer"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // newInviteSvcDB is the org service with a no-op mailer and the production
@@ -238,6 +239,7 @@ func TestIntegration_DirectAdd_RequiresRelationship(t *testing.T) {
 // the same team-role grant check as creating the invite.
 func TestIntegration_ResendInvite(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	bypassDNS(t)
 	svc := newInviteSvcDB(t, pool)
 	org := seedOrg2(t, pool)

@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { DashboardPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { ErrorState } from "@/components/error-state";
 import { ChartTooltip } from "../analytics/chart-tooltip";
 import { computeTrend } from "@/lib/trend";
@@ -106,7 +107,9 @@ export default function DashboardPage() {
   }, [accessKnown, isAdmin, redirectTo, router]);
 
   if (!org) return <NoOrgState />;
-  if (!accessKnown || !isAdmin) return null;
+  // While the role loads, and while a member without the dashboard is
+  // being redirected, the placeholder the route showed stays on screen.
+  if (!accessKnown || !isAdmin) return <DashboardPageSkeleton />;
 
   return <AdminDashboard org={org} user={user} greeting={greeting} />;
 }
@@ -125,7 +128,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
     refetchInterval: autoRefresh ? 30_000 : false,
   });
 
-  const { data: chart, isError: chartError } = useQuery({
+  const { data: chart, isError: chartError, isLoading: chartLoading } = useQuery({
     queryKey: ["org-emails-per-day", org.id],
     queryFn: () => api.get<{ data: EmailsPerDay[] }>(`/orgs/${org.id}/analytics/emails-per-day`, { days: "30" }),
   });
@@ -135,7 +138,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
     queryFn: () => api.get<{ data: EmailsPerDay[] }>(`/orgs/${org.id}/analytics/emails-per-day`, { days: "7" }),
   });
 
-  const { data: insights } = useQuery({
+  const { data: insights, isLoading: insightsLoading } = useQuery({
     queryKey: ["org-insights-dashboard", org.id],
     queryFn: () => api.get<Insights>(`/orgs/${org.id}/analytics/insights`, { days: "7" }),
   });
@@ -182,6 +185,10 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
   }, [peakHours]);
 
   if (isError) return <ErrorState message="Failed to load dashboard" onRetry={() => refetch()} />;
+  // The cards below appear only for data that exists (peak hours, top
+  // senders, domains), so the page waits for its first answers rather
+  // than growing card by card. Later refreshes keep the cards in place.
+  if (isLoading || chartLoading || insightsLoading) return <DashboardPageSkeleton />;
 
   return (
     <div className="space-y-6">
@@ -205,6 +212,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
         <div className="flex items-center gap-2">
           <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none">
             <Switch
+              aria-label="Auto-refresh"
               checked={autoRefresh}
               onCheckedChange={(checked) => {
                 setAutoRefresh(checked);
@@ -357,7 +365,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
                           <span className="font-mono text-xs truncate block">{sd.domain}</span>
                         </div>
                         <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">{sd.count}</span>
-                        <span className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
+                        <span className="text-[10px] text-muted-foreground tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
                       </div>
                     );
                   })}
@@ -385,7 +393,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
                           <span className="font-mono text-xs truncate block">{d.domain}</span>
                         </div>
                         <span className="text-[11px] text-muted-foreground tabular-nums shrink-0">{d.count}</span>
-                        <span className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
+                        <span className="text-[10px] text-muted-foreground tabular-nums shrink-0 w-8 text-right">{pct.toFixed(0)}%</span>
                       </div>
                     );
                   })}

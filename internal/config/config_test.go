@@ -327,3 +327,22 @@ func TestReauthMaxFailures(t *testing.T) {
 		t.Errorf("security.reauth_max_failures = %d with the env set to 0, want 0", cfg.Security.ReauthMaxFailures)
 	}
 }
+
+// security.webhook_allowed_cidrs is empty by default and takes a
+// comma-separated list from the environment.
+func TestWebhookAllowedCIDRs(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Security.WebhookAllowedCIDRs; len(l) != 0 {
+		t.Errorf("default webhook_allowed_cidrs = %v, want none", l)
+	}
+	t.Setenv("BB_SECURITY_WEBHOOK_ALLOWED_CIDRS", "10.20.0.0/16,fd00:1::/64")
+	if cfg, err = Load(); err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if l := cfg.Security.WebhookAllowedCIDRs; len(l) != 2 || l[0] != "10.20.0.0/16" || l[1] != "fd00:1::/64" {
+		t.Errorf("env webhook_allowed_cidrs = %v, want [10.20.0.0/16 fd00:1::/64]", l)
+	}
+}

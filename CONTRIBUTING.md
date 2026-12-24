@@ -33,7 +33,7 @@ make dev-env
 # Infrastructure only — postgres, redis and minio, with their ports published
 # on 127.0.0.1. (`make docker-up` would run the whole stack including the API,
 # which you are about to run yourself.)
-make docker-infra
+make docker-infra    # the first run builds MinIO from source: a few minutes, once
 
 make migrate-up
 
@@ -71,6 +71,46 @@ Go tests include [`rapid`](https://github.com/flyingmutant/rapid) property
 tests. When one fails it writes a reproduction file under `testdata/rapid/`;
 those are local debugging artifacts and are not committed.
 
+### End-to-end tests
+
+`e2e/` holds a Playwright suite that drives the real product in a browser: the
+Go API and smtpd, a production build of the web app, Postgres, Redis, MinIO, and
+[Mailpit](https://mailpit.axllent.org) catching the mail the platform sends.
+Nothing is mocked. Mail arrives over SMTP, webhooks are delivered to a receiver
+the test starts, and accessibility is checked with axe-core on every main page.
+
+```bash
+(cd e2e && pnpm install && pnpm exec playwright install chromium)   # once
+make e2e                      # or: cd e2e && pnpm e2e
+make e2e ARGS="tests/auth.spec.ts --project=desktop"
+```
+
+`make e2e` builds the stack from your checkout with Docker Compose
+(`docker-compose.yml` plus `e2e/docker-compose.e2e.yml`), runs the suite, saves
+the container logs to `e2e/.stack/logs/` and removes the stack and its volumes.
+Every run starts from an empty database: the first test completes the setup
+wizard. The HTML report is in `e2e/playwright-report/`
+(`cd e2e && pnpm report`).
+
+To iterate faster, `E2E_MODE=local` builds api and smtpd with `go build` and
+the web app with `next build` on your machine and keeps only the data services
+in containers. Bring the stack up once, then rerun tests against it:
+
+```bash
+E2E_MODE=local scripts/e2e.sh up
+E2E_MODE=local scripts/e2e.sh test tests/inbox-mail.spec.ts
+E2E_MODE=local scripts/e2e.sh down
+```
+
+`scripts/e2e.sh` lists the ports it uses and the variables that change them.
+Tests run in parallel. Each builds its own team, users, verified domain and
+inboxes, so none depends on another or on their order. Retries are off
+locally; CI allows one and records a trace for it. The domain verification step
+is done with a database update from the test fixtures (`e2e/fixtures/db.ts`),
+because the suite has no DNS to verify against. The product has no backdoor
+for it. Webhook deliveries go to a private address that the stack allows through
+`BB_SECURITY_WEBHOOK_ALLOWED_CIDRS`, over TLS with a CA the script creates.
+
 ### Product screenshots
 
 The images in `web/public/screenshots/` (used by the README, by file name)
@@ -82,7 +122,7 @@ demo data. Two scripts do it:
   role, three domains, inboxes with received mail (plain text, HTML, a PDF
   attachment) sent through smtpd, two webhooks (one healthy with a secret
   rotation in progress, one in a failure streak), API keys, sign-ins from
-  several devices and 30 days of analytics history. What a local stack cannot
+  several devices and 13 months of analytics history. What a local stack cannot
   produce on its own (DNS verification of the demo domains, past analytics
   and webhook deliveries) it writes to the database with `psql`.
 - `web/scripts/capture-screenshots.mjs` signs in as the seeded owner and
@@ -242,11 +282,58 @@ issue references inline (`fixes #123`) rather than at the start of a line.
 Every pull request runs `.github/workflows/ci.yml` on GitHub Actions: `go build`,
 `go vet` and `go test -race` against real Postgres and Redis services, then
 `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build`, and finally a
-`docker compose build` to prove a clean checkout still produces all three
-images. It needs no secrets, so it runs on forks too.
+`docker compose build` to prove a clean checkout still produces every image
+(api, smtpd, frontend and MinIO), followed by a boot of the stack as shipped
+with every service checked healthy. Each image, MinIO included, is scanned with
+Trivy, and the end-to-end suite runs against the compose stack. It needs no
+secrets, so it runs on forks too.
 
 Run `make test`, `make web-test` and `make lint` locally and CI should be a
 formality.
+
+### MinIO
+
+MinIO no longer publishes free images, and upstream is no longer maintained:
+the `minio/minio` README says so, its source-only releases end at
+RELEASE.2025-10-15T17-29-55Z, and its last code change is from 2025-10-23
+(`minio/mc`'s last commit is from 2025-11-06). `deploy/minio/Dockerfile`
+therefore builds the last commit of each and patches their dependencies
+itself; nobody upstream will. Dependabot keeps the base images current; the
+MinIO commits and the dependency set are ours to maintain:
+
+| | commit | date |
+|---|---|---|
+| `minio/minio` | `7aac2a2c5b7c882e68c1ce017d8256be2feea27f` | 2026-02-12 |
+| `minio/mc` | `77f82e18b5401a65958f1619df6ebb994634bd88` | 2025-11-06 |
+
+`deploy/minio/build.sh` downloads each module at its commit, replaces its
+`go.mod` with `minio.go.mod` or `mc.go.mod`, builds from an empty `go.sum` so
+Go checks every module against sum.golang.org, and fails unless the result
+matches the committed `go.mod` and `.go.sum`.
+
+When the image scan reports a new advisory, or to move to a newer commit:
+
+1. Start from upstream's `go.mod` at the commit (`go mod download -json
+   github.com/minio/minio@<pseudo-version>` prints the directory).
+2. `go get` each vulnerable module at the lowest version that fixes all of its
+   advisories (the scan prints them; take a higher one only where Go says
+   another module requires it), then `go mod tidy`. Do this with the Go
+   version of the build image.
+3. Copy `go.mod`/`go.sum` to `deploy/minio/<name>.go.mod`/`.go.sum`, update
+   the commit and its UTC time in the Dockerfile, and raise the image tag in
+   `docker-compose.yml` and `scripts/e2e.sh` (the `.N` suffix counts
+   dependency revisions of one commit), so existing installs rebuild.
+4. Run upstream's tests for what the bumps touch, as a non-root user (some
+   check permission errors, which root never gets):
+   `go test ./internal/...` and, in `cmd`, at least
+   `-run 'Test(API|Object|Bucket|PutObject|GetObject|CopyObject|HeadObject|DeleteObject|ListObjects|Multipart|PostPolicy|IAM|Policy|Sig|Signature|Presign|Auth|Notification|STS|SSE|Compress|Encrypt|Erasure|XL|Format|Disk)'`;
+   `go test ./...` for mc. Known failures that are not ours:
+   `internal/http` `TestNewHTTPListener` needs IPv6, and `internal/grid`'s
+   test file fails `go vet` once the `go` directive is 1.26 (run it with
+   `-vet=off`).
+5. Prove an existing volume still opens: write attachments with the previous
+   image, switch, check the objects, their ETags and the app's downloads, and
+   say in UPGRADING.md whether going back is safe.
 
 ## Code style
 

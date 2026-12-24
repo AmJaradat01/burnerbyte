@@ -16,13 +16,18 @@ export interface InboxSocketOptions {
   onConnectFailed?: () => void;
 }
 
+/**
+ * Live events of one inbox. `onMessage` receives every parsed message:
+ * `email.received` (a new email), `emails.changed` (emails marked or deleted,
+ * in bulk or elsewhere) and `inbox.expired`; callers dispatch on `type`.
+ */
 export function useInboxSocket(
   inboxId: string | undefined,
-  onEmail: (email: unknown) => void,
+  onMessage: (message: unknown) => void,
   options: InboxSocketOptions = {}
 ): SocketStatus {
   const { enabled = true } = options;
-  const onEmailRef = useRef(onEmail);
+  const onMessageRef = useRef(onMessage);
   const onConnectFailedRef = useRef(options.onConnectFailed);
   // Keyed on the id: a profile update replaces the user object and must not
   // tear down and re-open the socket.
@@ -31,7 +36,7 @@ export function useInboxSocket(
 
   // Always use the latest callbacks without causing reconnects.
   useEffect(() => {
-    onEmailRef.current = onEmail;
+    onMessageRef.current = onMessage;
     onConnectFailedRef.current = options.onConnectFailed;
   });
 
@@ -41,7 +46,7 @@ export function useInboxSocket(
     const socket = createReconnectingSocket({
       getUrl: async () =>
         `${WS_BASE}/inboxes/${encodeURIComponent(inboxId)}?ticket=${encodeURIComponent(await getWsTicket())}`,
-      onMessage: (data) => onEmailRef.current(data),
+      onMessage: (data) => onMessageRef.current(data),
       onStatus: setStatus,
       onHandshakeFailure: () => onConnectFailedRef.current?.(),
     });

@@ -387,6 +387,9 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 		if err := s.counterRepo.UpsertDailyTeamStat(ctx, teamID, 0, 1, 0); err != nil {
 			slog.Error("failed to upsert daily team inbox stat", "team_id", teamID, "error", err)
 		}
+		if err := s.counterRepo.AddActivity(ctx, time.Now(), org.ID, teamID, 0, 1, 0); err != nil {
+			slog.Error("failed to add inbox activity bucket", "org_id", org.ID, "team_id", teamID, "error", err)
+		}
 	}
 
 	inbox.DomainName = dom.DomainName
@@ -605,14 +608,36 @@ func (s *InboxService) DeleteInbox(ctx context.Context, id, userID uuid.UUID) (*
 }
 
 func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUID, status, search string, page, perPage int) ([]domain.Inbox, int, error) {
+	return s.ListMine(ctx, userID, domain.InboxFilter{Status: status, Search: search}, page, perPage)
+}
+
+// ListMine lists the caller's inboxes narrowed by f. Only the teams whose
+// inboxes the caller could open count: the user is still a member and their
+// team role (or org-role fallback) holds team.inboxes.view. An API key
+// additionally sees only its own team, which RequireTeamPermissionCtx
+// enforces through the team binding. A team filter naming any other team
+// matches nothing.
+func (s *InboxService) ListMine(ctx context.Context, userID uuid.UUID, f domain.InboxFilter, page, perPage int) ([]domain.Inbox, int, error) {
 	if page < 1 {
 		page = 1
 	}
 	perPage = domain.ClampPerPage(perPage)
-	// Only the teams whose inboxes the caller could open count: the user is
-	// still a member and their team role (or org-role fallback) holds
-	// team.inboxes.view. An API key additionally sees only its own team,
-	// which RequireTeamPermissionCtx enforces through the team binding.
+	switch f.Status {
+	case "":
+		f.Status = domain.InboxStatusActive
+	case domain.InboxStatusActive, domain.InboxStatusExpiring, domain.InboxStatusExpired, domain.InboxStatusAll:
+	default:
+		return nil, 0, fmt.Errorf("invalid status %q: use active, expiring, expired or all", f.Status)
+	}
+	if f.Sort == "" {
+		f.Sort = domain.InboxSortCreatedDesc
+	} else if !domain.ValidInboxSort(f.Sort) {
+		return nil, 0, fmt.Errorf("invalid sort %q", f.Sort)
+	}
+	f.Search = strings.TrimSpace(f.Search)
+	if len([]rune(f.Search)) > domain.MaxEmailQueryRunes {
+		return nil, 0, fmt.Errorf("search too long (max %d characters)", domain.MaxEmailQueryRunes)
+	}
 	teams, err := s.inboxRepo.ListInboxTeamsForUser(ctx, userID)
 	if err != nil {
 		return nil, 0, err
@@ -628,7 +653,7 @@ func (s *InboxService) ListByUserWithStatus(ctx context.Context, userID uuid.UUI
 			allowed = append(allowed, t.TeamID)
 		}
 	}
-	return s.inboxRepo.ListByUserInTeamsWithStatus(ctx, userID, allowed, status, search, page, perPage)
+	return s.inboxRepo.ListForUser(ctx, userID, allowed, f, page, perPage)
 }
 
 func (s *InboxService) CreateInboxByAssignment(ctx context.Context, assignmentID, userID uuid.UUID, input domain.CreateInboxInput) (*domain.Inbox, error) {

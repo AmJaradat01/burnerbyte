@@ -25,7 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Skeleton } from "@/components/ui/skeleton";
+import { TeamGridSkeleton, TeamsPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -97,7 +97,7 @@ export default function TeamsPage() {
 
   const isOrgMember = !!currentRole || perms.isSystemAdmin;
   const canCreate = perms.can("org.teams.create");
-  if (!isOrgMember) return perms.loaded ? <NoAccessState what="this organization's teams" fallback="/" /> : null;
+  if (!isOrgMember) return perms.loaded ? <NoAccessState what="this organization's teams" fallback="/" /> : <TeamsPageSkeleton />;
 
   // Team detail view
   if (selectedTeam) {
@@ -379,27 +379,6 @@ function TeamMobileRow({ team, onSelect }: { team: Team; onSelect: () => void })
   );
 }
 
-function TeamGridSkeleton() {
-  return (
-    <div className="rounded-xl border overflow-hidden">
-      <div className="divide-y">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="flex items-center gap-4 px-4 py-3">
-            <Skeleton className="h-8 w-8 rounded-md shrink-0" />
-            <div className="space-y-1 flex-1">
-              <Skeleton className="h-4 w-32" />
-              <Skeleton className="h-3 w-20" />
-            </div>
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-8" />
-            <Skeleton className="h-4 w-16" />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssignDomains: boolean }) {
   const [name, setName] = useState("");
@@ -537,8 +516,8 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Team name</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Engineering, Marketing, Support" onKeyDown={(e) => e.key === "Enter" && !isDuplicate && nameValid && create()} />
+            <Label htmlFor="new-team-name">Team name</Label>
+            <Input id="new-team-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Engineering, Marketing, Support" onKeyDown={(e) => e.key === "Enter" && !isDuplicate && nameValid && create()} />
             {name.trim() && !nameValid && (
               <p className="text-xs text-destructive">Name must be at least 2 characters</p>
             )}
@@ -551,8 +530,8 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
           </div>
 
           <div className="space-y-2">
-            <Label>Description <span className="text-muted-foreground font-normal">(optional)</span></Label>
-            <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What does this team do?" />
+            <Label htmlFor="new-team-description">Description <span className="text-muted-foreground font-normal">(optional)</span></Label>
+            <Input id="new-team-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What does this team do?" />
           </div>
 
           {/* Initial Members */}
@@ -596,6 +575,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                 onChange={(e) => setMemberSearch(e.target.value)}
                 onFocus={() => { if (suggestions.length > 0) setShowSuggestions(true); }}
                 placeholder="Search org members to add..."
+                aria-label="Search org members to add"
                 autoComplete="off"
               />
               {showSuggestions && (
@@ -664,6 +644,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                   value={domainSearch}
                   onChange={(e) => setDomainSearch(e.target.value)}
                   placeholder="Search verified domains to assign..."
+                  aria-label="Search verified domains to assign"
                   autoComplete="off"
                 />
                 {(domainSearch || filteredAvailableDomains.length <= 6) && filteredAvailableDomains.length > 0 && (

@@ -16,6 +16,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // reopenSetup marks setup as not completed for the duration of a test and
@@ -105,6 +106,8 @@ func setupBody(suffix string) map[string]any {
 // now is, in the same transaction, with the defaults of a normal assignment.
 func TestIntegration_SetupComplete_AssignsDomainToTeam(t *testing.T) {
 	pool := handlerTestPool(t)
+	// The system admins made here must stay admins while the test runs.
+	sweeplock.Shared(t, pool)
 	reopenSetup(t, pool)
 	h := newSetupTestHandler(t, pool)
 	ctx := context.Background()
@@ -170,6 +173,8 @@ func TestIntegration_SetupComplete_AssignsDomainToTeam(t *testing.T) {
 // Without a team there is nothing to assign; setup still succeeds.
 func TestIntegration_SetupComplete_NoTeamNoAssignment(t *testing.T) {
 	pool := handlerTestPool(t)
+	// The system admins made here must stay admins while the test runs.
+	sweeplock.Shared(t, pool)
 	reopenSetup(t, pool)
 	h := newSetupTestHandler(t, pool)
 	suffix := uuid.NewString()[:8]
@@ -196,6 +201,8 @@ func TestIntegration_SetupComplete_NoTeamNoAssignment(t *testing.T) {
 // normal endpoints.
 func TestIntegration_SetupComplete_ValidatesLikeNormalEndpoints(t *testing.T) {
 	pool := handlerTestPool(t)
+	// The system admins made here must stay admins while the test runs.
+	sweeplock.Shared(t, pool)
 	reopenSetup(t, pool)
 	h := newSetupTestHandler(t, pool)
 

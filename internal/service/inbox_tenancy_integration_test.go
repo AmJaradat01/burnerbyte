@@ -14,6 +14,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 func newInboxSvcDB(pool *pgxpool.Pool, redis RedisInboxStore, cfg *config.Config) *InboxService {
@@ -118,6 +119,7 @@ func TestIntegration_CreateInbox_DefaultTTLCappedByMax(t *testing.T) {
 // inboxes are expired to stay within demo.max_inboxes.
 func TestIntegration_CreateInbox_DemoCapEvictsOldest(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	redis := newFakeRedisInbox()
 	f := seedInboxFixture(t, pool)

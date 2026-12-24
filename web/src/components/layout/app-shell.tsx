@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import { Menu } from "lucide-react";
 import { api } from "@/lib/api";
+import { isKnownAppPath } from "@/lib/app-routes";
 import { useQuery } from "@tanstack/react-query";
 
 /**
@@ -53,16 +54,17 @@ function matchesPath(pathname: string, base: string): boolean {
 
 /**
  * Public paths that should redirect authenticated users away to "/".
- * Paths NOT in this list (e.g. /onboarding, /invite, /setup)
+ * Paths NOT in this list (e.g. /onboarding, /invite, /setup, /verify-email)
  * remain accessible to authenticated users — they have legitimate reasons
- * to be there (completing onboarding, accepting invites, etc.).
+ * to be there (completing onboarding, accepting invites, etc.). Registration
+ * signs the new account in, so the verification link is usually opened by a
+ * signed-in user, who must see whether it worked.
  */
 const authBouncePaths = [
   "/login",
   "/register",
   "/forgot-password",
   "/reset-password",
-  "/verify-email",
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -74,6 +76,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
   const isBarePublic = barePublicPaths.some((p) => matchesPath(pathname, p));
   const isLanding = pathname === "/";
+  // A path outside every page of the app renders the not-found page; a
+  // signed-out visitor sees it right away instead of the sign-in page.
+  const isUnknownPath = !isKnownAppPath(pathname);
   const shouldBounceAuth = authBouncePaths.some((p) => matchesPath(pathname, p));
   const [setupChecked, setSetupChecked] = useState(false);
   const [setupCompleted, setSetupCompleted] = useState(true);
@@ -139,7 +144,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     // While the server cannot be reached to confirm a session that exists,
     // stay put: the store retries, and a definitive refusal clears
     // `reconnecting` and lands here again.
-    if (!user && !isPublic && !isLanding && !reconnecting) {
+    if (!user && !isPublic && !isLanding && !isUnknownPath && !reconnecting) {
       const here = `${window.location.pathname}${window.location.search}`;
       router.replace(here && here !== "/" ? `/login?redirect=${encodeURIComponent(here)}` : "/login");
       return;
@@ -151,7 +156,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       router.replace("/");
       return;
     }
-  }, [user, loading, reconnecting, isPublic, isLanding, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
+  }, [user, loading, reconnecting, isPublic, isLanding, isUnknownPath, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
 
   // Close mobile nav on route change
   useEffect(() => { setMobileOpen(false); }, [pathname]); // eslint-disable-line react-hooks/set-state-in-effect
@@ -170,7 +175,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   // A protected page whose session could not be confirmed yet (server
   // unreachable or rate limited): wait here rather than redirect to /login.
-  if (!user && reconnecting && !isPublic && !isLanding) {
+  if (!user && reconnecting && !isPublic && !isLanding && !isUnknownPath) {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-4 text-center px-4">
         <Logo size="lg" />
@@ -199,8 +204,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     </>
   );
 
-  // Other public pages for unauthenticated users — shared header & footer
-  if (isPublic && !user) return (
+  // Other public pages (and the not-found page) for unauthenticated users —
+  // shared header & footer
+  if ((isPublic || isUnknownPath) && !user) return (
     <UnauthPublicLayout>{children}</UnauthPublicLayout>
   );
 
@@ -229,7 +235,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Sidebar collapsed={false} onToggle={() => setMobileOpen(false)} />
           </SheetContent>
         </Sheet>
-        <div className="flex-1 flex flex-col min-h-0">
+        <div className="flex-1 flex flex-col min-h-0 min-w-0">
           <main id="main-content" className="flex-1 overflow-auto">
             <div className="flex flex-col min-h-full p-4 pt-14 md:p-6 md:pt-6">
               <div className="flex items-center justify-between mb-4">

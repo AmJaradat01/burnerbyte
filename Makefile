@@ -1,4 +1,4 @@
-.PHONY: dev-env run-api run-smtp build lint test web-test docker-up docker-infra docker-down docker-logs migrate-up migrate-down migrate-create migrate-test migrate-test-db
+.PHONY: dev-env run-api run-smtp build lint test web-test e2e docker-up docker-infra docker-down docker-logs migrate-up migrate-down migrate-create migrate-test migrate-test-db
 
 # Stamped into main.Version. The nearest tag, not the full `git describe`:
 # git-flow back-merges each release into develop, so develop always sits one
@@ -67,6 +67,11 @@ test:
 # typecheck covers the test files that lint and the image build do not.
 web-test:
 	cd web && pnpm test && pnpm lint && pnpm typecheck
+
+# Browser end-to-end suite (e2e/) against a throwaway stack built from this
+# checkout: up, test, down. Arguments after ARGS= go to Playwright.
+e2e:
+	scripts/e2e.sh run $(ARGS)
 
 # ── Docker ──
 

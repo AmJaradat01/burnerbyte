@@ -278,6 +278,12 @@ security:
   # lockout.duration) when confirming a password change, account deletion or
   # organization deletion. 0 disables it.
   reauth_max_failures: 5
+  # Internal address ranges webhooks may deliver to, for a receiver on the
+  # deployment's own network (e.g. ["10.20.0.0/16"]). Empty refuses every
+  # private, carrier-grade NAT and unique-local address. Loopback, link-local
+  # (including the cloud metadata service), multicast and broadcast can never
+  # be listed. Env: BB_SECURITY_WEBHOOK_ALLOWED_CIDRS="10.20.0.0/16,fd00:1::/64".
+  webhook_allowed_cidrs: []
 
 workers:
   dns_recheck_interval: 1h
@@ -291,6 +297,11 @@ workers:
   retention_interval: 6h           # how often the retention purge runs
   audit_log_retention: 8760h       # delete audit logs older than this (0 = keep forever)
   webhook_delivery_retention: 720h # delete webhook delivery logs older than this (0 = keep forever)
+  # Analytics range view: delete the 15-minute activity rollups older than
+  # this, and keep custom ranges inside it (0 = keep forever). The default is
+  # two years, so a 12-month range can still be compared with the 12 months
+  # before it. Values under 366 days are raised to 366 days.
+  analytics_activity_retention: 17544h
   unverified_domain_ttl: 168h      # release never-verified, unused domain claims after this (0 = never)
   # Consecutive negative DNS answers (record missing / NXDOMAIN) required
   # before the background recheck downgrades a verified record. Timeouts and

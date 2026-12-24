@@ -11,6 +11,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 func newTeamSvcDB(pool *pgxpool.Pool, redis RedisInboxDeleter) *TeamService {
@@ -96,6 +97,7 @@ func TestIntegration_TeamMembersMustBeOrgMembers(t *testing.T) {
 // Removing or losing team membership expires the member's inboxes there.
 func TestIntegration_TeamRemoveMember_ExpiresInboxes(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	redis := newFakeRedisInbox()
 	svc := newTeamSvcDB(pool, redis)

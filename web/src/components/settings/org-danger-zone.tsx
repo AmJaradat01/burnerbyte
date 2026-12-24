@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useGuardedRouter } from "@/hooks/use-guarded-router";
 import { AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, isSessionRevokedReauth } from "@/lib/api";
@@ -25,7 +25,7 @@ import type { Organization } from "@/types";
  * the browser back to /settings, which reopens this dialog.
  */
 export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted: () => void | Promise<void> }) {
-  const router = useRouter();
+  const router = useGuardedRouter();
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState("");
   const [password, setPassword] = useState("");
@@ -70,7 +70,8 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
         // switcher catches up on the next load.
         console.warn("org list refresh after delete failed", refreshErr);
       }
-      router.push("/");
+      // Nothing on the settings page can be saved any more.
+      router.push("/", { discard: true });
     } catch (err) {
       if (isSessionRevokedReauth(err)) {
         // Signed out for repeated wrong passwords: the sign-in page explains.

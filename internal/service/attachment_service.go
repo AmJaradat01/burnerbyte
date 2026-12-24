@@ -115,38 +115,38 @@ func NewAttachmentService(
 	}
 }
 
-func (s *AttachmentService) StoreAttachment(ctx context.Context, emailID uuid.UUID, filename, contentType string, data []byte) (*domain.Attachment, error) {
+// PutAttachment uploads an attachment's content and completes a, whose ID,
+// EmailID, Filename and ContentType the caller sets, with its size and
+// storage key. It does not store the attachment row: the caller inserts it
+// with its email in one transaction (EmailRepo.CreateWithAttachments). The
+// key is derived from the email and attachment IDs, so uploading the same
+// attachment again overwrites the object instead of adding one. An object
+// whose row is never committed is deleted by the storage orphan sweep.
+// Content over the platform cap is refused with domain.ErrAttachmentTooLarge.
+func (s *AttachmentService) PutAttachment(ctx context.Context, a *domain.Attachment, data []byte) error {
 	maxSizeMB := s.currentMaxSizeMB()
 	maxBytes := int64(maxSizeMB) * 1024 * 1024
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("attachment exceeds max size (%dMB)", maxSizeMB)
+		return fmt.Errorf("%w (%dMB)", domain.ErrAttachmentTooLarge, maxSizeMB)
 	}
+	a.StorageKey = fmt.Sprintf("attachments/%s/%s/%s", a.EmailID, a.ID, sanitizeFilename(a.Filename))
+	a.SizeBytes = int64(len(data))
+	if _, err := s.s3.PutObject(ctx, s.currentBucket(), a.StorageKey, bytes.NewReader(data), a.SizeBytes,
+		minio.PutObjectOptions{ContentType: a.ContentType}); err != nil {
+		return fmt.Errorf("upload to s3: %w", err)
+	}
+	return nil
+}
+
+// RemoveAttachments deletes uploaded objects whose rows will not be stored.
+// It is best-effort: the orphan sweep deletes any it misses.
+func (s *AttachmentService) RemoveAttachments(ctx context.Context, keys []string) {
 	bucket := s.currentBucket()
-
-	storageKey := fmt.Sprintf("attachments/%s/%s/%s", emailID, uuid.New(), sanitizeFilename(filename))
-
-	_, err := s.s3.PutObject(ctx, bucket, storageKey, bytes.NewReader(data), int64(len(data)),
-		minio.PutObjectOptions{ContentType: contentType})
-	if err != nil {
-		return nil, fmt.Errorf("upload to s3: %w", err)
+	for _, k := range keys {
+		if err := s.s3.RemoveObject(ctx, bucket, k, minio.RemoveObjectOptions{}); err != nil {
+			slog.Warn("remove unstored attachment object", "key", k, "error", err)
+		}
 	}
-
-	a := &domain.Attachment{
-		ID:          uuid.New(),
-		EmailID:     emailID,
-		Filename:    filename,
-		ContentType: contentType,
-		SizeBytes:   int64(len(data)),
-		StorageKey:  storageKey,
-	}
-
-	if err := s.attachmentRepo.Create(ctx, a); err != nil {
-		// Cleanup S3 on DB failure
-		_ = s.s3.RemoveObject(ctx, bucket, storageKey, minio.RemoveObjectOptions{})
-		return nil, err
-	}
-
-	return a, nil
 }
 
 func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, userID uuid.UUID) (string, error) {
@@ -170,6 +170,36 @@ func (s *AttachmentService) GetDownloadURL(ctx context.Context, attachmentID, us
 	}
 
 	return presignedURL.String(), nil
+}
+
+// objectOpener is implemented by *storage.Manager.
+type objectOpener interface {
+	OpenObject(ctx context.Context, bucket, key string) (io.ReadCloser, int64, error)
+}
+
+// OpenAttachment authorizes the caller exactly as GetDownloadURL does and
+// opens the attachment's content for the API to stream. emailID must be the
+// email the attachment belongs to. The caller closes the reader.
+func (s *AttachmentService) OpenAttachment(ctx context.Context, emailID, attachmentID, userID uuid.UUID) (*domain.Attachment, io.ReadCloser, int64, error) {
+	a, err := s.attachmentRepo.GetByID(ctx, attachmentID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if a.EmailID != emailID {
+		return nil, nil, 0, notFound("attachment not found")
+	}
+	if err := s.checkOwnership(ctx, a, userID); err != nil {
+		return nil, nil, 0, err
+	}
+	opener, ok := s.s3.(objectOpener)
+	if !ok {
+		return nil, nil, 0, fmt.Errorf("storage backend cannot stream attachments")
+	}
+	r, size, err := opener.OpenObject(ctx, s.currentBucket(), a.StorageKey)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("open attachment: %w", err)
+	}
+	return a, r, size, nil
 }
 
 // checkOwnership returns nil only when userID owns the inbox the attachment's

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ChevronRight } from "lucide-react";
+import { isKnownAppPath } from "@/lib/app-routes";
 
 const labels: Record<string, string> = {
   dashboard: "Dashboard",
@@ -41,7 +42,9 @@ export function Breadcrumbs() {
   const pathname = usePathname();
   const segments = pathname.split("/").filter(Boolean);
 
-  if (segments.length <= 1) return null;
+  // A path outside the app's pages is a "not found": its segments are not
+  // pages to link to.
+  if (segments.length <= 1 || !isKnownAppPath(pathname)) return null;
 
   return (
     <nav aria-label="Breadcrumb" className="mb-4 text-sm text-muted-foreground">

@@ -18,6 +18,7 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/smtp"
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // DB-backed tests for the account-deletion guards (last owner, last team
@@ -182,6 +183,9 @@ func TestAccountDeletion_LastTeamLeadIntegration(t *testing.T) {
 
 func TestAccountDeletion_LastSystemAdminIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	// isolateSystemAdmins demotes every system admin in the database, and the
+	// last-admin rule counts them all: no other test may hold or make one.
+	sweeplock.Exclusive(t, pool)
 	isolateSystemAdmins(t, pool)
 	f := newDeletionFixture(t, pool)
 	ctx := context.Background()
@@ -213,6 +217,9 @@ func TestAccountDeletion_LastSystemAdminIntegration(t *testing.T) {
 
 func TestAccountDeletion_ReportsEveryBlockerIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	// isolateSystemAdmins demotes every system admin in the database, and the
+	// last-admin rule counts them all: no other test may hold or make one.
+	sweeplock.Exclusive(t, pool)
 	isolateSystemAdmins(t, pool)
 	f := newDeletionFixture(t, pool)
 
@@ -242,6 +249,7 @@ func TestAccountDeletion_ReportsEveryBlockerIntegration(t *testing.T) {
 // inboxes are untouched.
 func TestAccountDeletion_InboxesStopReceivingIntegration(t *testing.T) {
 	pool := svcTestPool(t)
+	sweeplock.Exclusive(t, pool)
 	f := newDeletionFixture(t, pool)
 	ctx := context.Background()
 

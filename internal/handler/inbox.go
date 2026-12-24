@@ -2,7 +2,10 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,17 +76,45 @@ func (h *InboxHandler) ListMyInboxes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, perPage := parsePagination(r)
-	status := r.URL.Query().Get("status")
-	if status == "" {
-		status = "active"
-	}
-	search := strings.TrimSpace(r.URL.Query().Get("search"))
-	inboxes, total, err := h.svc.ListByUserWithStatus(r.Context(), uc.UserID, status, search, page, perPage)
+	filter, err := parseInboxFilter(r)
 	if err != nil {
-		writeInternalError(w, err)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	inboxes, total, err := h.svc.ListMine(r.Context(), uc.UserID, filter, page, perPage)
+	if err != nil {
+		writeServiceError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, paginatedResponse(inboxes, total, page, perPage))
+}
+
+// parseInboxFilter reads the inbox list's parameters: status
+// (active/expiring/expired/all), search (address substring), domain_id,
+// team_id, has_unread (true/false) and sort.
+func parseInboxFilter(r *http.Request) (domain.InboxFilter, error) {
+	q := r.URL.Query()
+	f := domain.InboxFilter{Status: q.Get("status"), Search: strings.TrimSpace(q.Get("search")), Sort: q.Get("sort")}
+	for _, p := range []struct {
+		name string
+		dst  **uuid.UUID
+	}{{"domain_id", &f.DomainID}, {"team_id", &f.TeamID}} {
+		if v := q.Get(p.name); v != "" {
+			id, err := uuid.Parse(v)
+			if err != nil {
+				return f, fmt.Errorf("invalid %s", p.name)
+			}
+			*p.dst = &id
+		}
+	}
+	if v := q.Get("has_unread"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return f, errors.New("invalid has_unread: use true or false")
+		}
+		f.HasUnread = b
+	}
+	return f, nil
 }
 
 func (h *InboxHandler) ListInboxes(w http.ResponseWriter, r *http.Request) {
