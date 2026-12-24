@@ -132,23 +132,25 @@ function MoveDialogBody({ onOpenChange, selection, matching, providers, defaultC
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">Old copies</legend>
           {(["delayed", "immediate", "keep"] as SourceDeletionMode[]).map((m) => (
-            <label key={m} className="flex items-start gap-3 text-sm">
-              <input type="radio" name="mv-deletion" value={m} checked={form.sourceDeletion === m} onChange={() => set("sourceDeletion", m)} className="mt-0.5 accent-primary" />
-              <span>
-                {DELETION_LABELS[m]}
-                {m === "immediate" && <span className="block text-xs text-muted-foreground">Download links already handed out keep working for a short safety window first.</span>}
-                {m === "keep" && <span className="block text-xs text-muted-foreground">They stay until you delete them from the move&apos;s details, and the old provider can&apos;t be removed meanwhile.</span>}
-              </span>
-            </label>
-          ))}
-          {form.sourceDeletion === "delayed" && (
-            <div className="flex items-center gap-2 pl-7">
-              <Label htmlFor="mv-days" className="text-sm">Days</Label>
-              <Input id="mv-days" type="number" min={1} max={365} value={Number.isFinite(form.deletionDays) ? form.deletionDays : ""}
-                onChange={(e) => set("deletionDays", e.target.valueAsNumber)} className="h-8 w-24" aria-invalid={!daysValid} />
-              {!daysValid && <span className="text-xs text-destructive">1 to 365</span>}
+            <div key={m} className="space-y-2">
+              <label className="flex items-start gap-3 text-sm">
+                <input type="radio" name="mv-deletion" value={m} checked={form.sourceDeletion === m} onChange={() => set("sourceDeletion", m)} className="mt-0.5 accent-primary" />
+                <span>
+                  {DELETION_LABELS[m]}
+                  {m === "immediate" && <span className="block text-xs text-muted-foreground">Download links already handed out keep working for a short safety window first.</span>}
+                  {m === "keep" && <span className="block text-xs text-muted-foreground">They stay until you delete them from the move&apos;s details, and the old provider can&apos;t be removed meanwhile.</span>}
+                </span>
+              </label>
+              {m === "delayed" && form.sourceDeletion === "delayed" && (
+                <div className="flex items-center gap-2 pl-7">
+                  <Label htmlFor="mv-days" className="text-sm">Days</Label>
+                  <Input id="mv-days" type="number" min={1} max={365} value={Number.isFinite(form.deletionDays) ? form.deletionDays : ""}
+                    onChange={(e) => set("deletionDays", e.target.valueAsNumber)} className="h-8 w-24" aria-invalid={!daysValid} aria-describedby={daysValid ? undefined : "mv-days-error"} />
+                  {!daysValid && <span id="mv-days-error" className="text-xs text-destructive">1 to 365</span>}
+                </div>
+              )}
             </div>
-          )}
+          ))}
         </fieldset>
 
         <fieldset className="space-y-2">

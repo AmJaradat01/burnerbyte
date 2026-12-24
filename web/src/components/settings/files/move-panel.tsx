@@ -36,12 +36,12 @@ export function MovePanel({ id, canControl, reauthenticated, onClose }: MovePane
   const { formatDateTime } = useDateFormat();
 
   if (isError && !p) {
-    return <Card><CardContent className="pt-6"><ErrorState message="Couldn't load the move's progress" onRetry={() => refetch()} /></CardContent></Card>;
+    return <Card><CardContent><ErrorState message="Couldn't load the move's progress" onRetry={() => refetch()} /></CardContent></Card>;
   }
   if (isLoading || !p) {
     return (
       <Card aria-busy="true">
-        <CardContent className="space-y-3 pt-6">
+        <CardContent className="space-y-3">
           <Skeleton className="h-5 w-48" />
           <Skeleton className="h-2 w-full" />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>

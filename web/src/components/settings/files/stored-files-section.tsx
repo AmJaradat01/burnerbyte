@@ -135,12 +135,12 @@ export function StoredFilesSection() {
       )}
 
       <Card>
-        <CardContent className="space-y-4 pt-6">
+        <CardContent className="space-y-4">
           <FileFilters filter={filter} onChange={setFilter} sort={sort} onSort={setSort} orgs={choices.data?.orgs ?? []} providers={providers} />
 
           <div className="flex flex-col gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between" aria-live="polite">
             <span className="tabular-nums">
-              {totals.isLoading ? "Counting…" : totals.data ? `${plural(totals.data.count, "file")} · ${formatBytes(totals.data.bytes)}${isFiltered(filter) ? " match" : " stored"}` : "—"}
+              {totals.isLoading ? "Counting…" : totals.data ? `${plural(totals.data.count, isFiltered(filter) ? "matching file" : "stored file")} · ${formatBytes(totals.data.bytes)}` : "—"}
             </span>
             {isOwner && selCount > 0 && (
               <span className="tabular-nums font-medium">{plural(selCount, "file")} selected · {formatBytes(selTotals?.bytes ?? 0)}</span>

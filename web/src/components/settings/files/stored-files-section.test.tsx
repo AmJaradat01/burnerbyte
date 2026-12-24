@@ -78,7 +78,7 @@ describe("StoredFilesSection", () => {
     expect(screen.getByText(/only the platform owner \(owner@acme\.test\) can move them/i)).toBeInTheDocument();
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /new files only/i })).not.toBeInTheDocument();
-    expect(await screen.findByText(/43 files · 120\.6 KB stored/)).toBeInTheDocument();
+    expect(await screen.findByText(/43 stored files · 120\.6 KB/)).toBeInTheDocument();
   });
 
   it("selects a page, then every matching file, and starts a move of the filter", async () => {
