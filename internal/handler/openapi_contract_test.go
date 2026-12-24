@@ -11,6 +11,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
+	"github.com/amjaradat01/burnerbyte/internal/service"
+	"github.com/amjaradat01/burnerbyte/internal/storage"
 )
 
 // The path/method check in docs/openapi_sync_test.go cannot see a body that
@@ -59,6 +62,20 @@ var schemaContracts = []schemaContract{
 	{schema: "BulkResult", typ: reflect.TypeOf(domain.BulkResult{})},
 	{schema: "BulkAssignRequest", typ: reflect.TypeOf(domain.BulkAssignRequest{})},
 	{schema: "ActivityRange", typ: reflect.TypeOf(domain.ActivityRange{})},
+	{schema: "StorageProviderConfig", typ: reflect.TypeOf(storage.ProviderConfig{})},
+	{schema: "StorageProviderSecret", typ: reflect.TypeOf(storage.ProviderSecret{})},
+	{schema: "StorageProviderInput", typ: reflect.TypeOf(service.StorageProviderInput{})},
+	{schema: "StorageProviderCreateInput", typ: reflect.TypeOf(storageProviderCreateRequest{})},
+	{schema: "StorageProviderUpdateInput", typ: reflect.TypeOf(storageProviderUpdateRequest{})},
+	{schema: "StorageConfirmInput", typ: reflect.TypeOf(storageConfirmRequest{})},
+	{schema: "PlatformOwnerTransferInput", typ: reflect.TypeOf(ownerTransferRequest{})},
+	{schema: "StorageProvider", typ: reflect.TypeOf(service.StorageProviderView{})},
+	{schema: "StorageUsage", typ: reflect.TypeOf(postgres.ProviderUsage{})},
+	{schema: "StorageProbeResult", typ: reflect.TypeOf(storage.ProbeResult{})},
+	{schema: "StorageProbeStep", typ: reflect.TypeOf(storage.ProbeStep{})},
+	{schema: "StorageKind", typ: reflect.TypeOf(storage.KindInfo{})},
+	{schema: "PlatformOwner", typ: reflect.TypeOf(postgres.PlatformOwner{})},
+	{schema: "SetupStorageInput", typ: reflect.TypeOf(setupStorageInput{})},
 }
 
 type oaSchema struct {
