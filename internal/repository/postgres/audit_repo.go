@@ -3,9 +3,11 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -19,7 +21,33 @@ func NewAuditRepo(db database.DBTX) *AuditRepo {
 	return &AuditRepo{db: db}
 }
 
+// ErrAuditSubjectGone is returned by CreateOnce when the entry's
+// organization or actor no longer exists.
+var ErrAuditSubjectGone = errors.New("audit entry's organization or actor no longer exists")
+
 func (r *AuditRepo) Create(ctx context.Context, e *domain.AuditEntry) error {
+	return r.create(ctx, e, false)
+}
+
+// CreateOnce stores e unless an entry with e.ID is already stored, so an
+// event recorded under a fixed ID (an outbox event's) is stored once however
+// often it is recorded. It reports whether e was stored, and returns
+// ErrAuditSubjectGone when its org or actor has been deleted since.
+func (r *AuditRepo) CreateOnce(ctx context.Context, e *domain.AuditEntry) (bool, error) {
+	err := r.create(ctx, e, true)
+	if errors.Is(err, errAuditExists) {
+		return false, nil
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		return false, ErrAuditSubjectGone
+	}
+	return err == nil, err
+}
+
+var errAuditExists = errors.New("audit entry exists")
+
+func (r *AuditRepo) create(ctx context.Context, e *domain.AuditEntry, once bool) error {
 	metadata, _ := json.Marshal(e.Metadata)
 	// Platform-level events (registration, login, password reset, …) have no
 	// owning org; store NULL rather than the zero UUID so they satisfy the FK
@@ -28,13 +56,19 @@ func (r *AuditRepo) Create(ctx context.Context, e *domain.AuditEntry) error {
 	if e.OrgID != uuid.Nil {
 		orgID = &e.OrgID
 	}
-	_, err := r.db.Exec(ctx,
-		`INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`,
+	q := `INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`
+	if once {
+		q += ` ON CONFLICT (id) DO NOTHING`
+	}
+	tag, err := r.db.Exec(ctx, q,
 		e.ID, orgID, e.ActorID, e.Action, e.ResourceType, e.ResourceID, metadata, e.IPAddress,
 		e.UserAgent, e.ResourceName, e.ActorDisplayName, e.Severity, e.Category)
 	if err != nil {
 		return fmt.Errorf("create audit: %w", err)
+	}
+	if once && tag.RowsAffected() == 0 {
+		return errAuditExists
 	}
 	return nil
 }

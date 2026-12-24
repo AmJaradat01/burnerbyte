@@ -6,7 +6,8 @@
 // cleanup, the expired session, token, invite and API key deletes, the
 // expired-email delete, audit, delivery-log and activity retention, the stale
 // unverified domain release, the storage deletion queue, the encryption of
-// plaintext webhook secrets. A test that runs one of them changes every
+// plaintext webhook secrets, the event outbox's claim of due rows and its
+// purge of completed ones. A test that runs one of them changes every
 // matching row in the database, including rows another package's test
 // created a moment ago and is about to check. Tests that demote every system
 // admin to check the last-admin rule are global in the same way.

@@ -41,6 +41,15 @@ func (r *EmailRepo) Create(ctx context.Context, e *domain.Email) error {
 // store each delivery once, however often it is attempted. The attachments'
 // objects must already be uploaded under their StorageKey.
 func (r *EmailRepo) CreateWithAttachments(ctx context.Context, e *domain.Email, atts []*domain.Attachment) (bool, error) {
+	return r.CreateWithAttachmentsAnd(ctx, e, atts, nil)
+}
+
+// CreateWithAttachmentsAnd is CreateWithAttachments that also runs also, when
+// set, in the same transaction once the email and its attachment rows are
+// inserted: writes that must commit with the email or not at all (its
+// outbox event, notification and analytics counters). also does not run
+// when the email already exists.
+func (r *EmailRepo) CreateWithAttachmentsAnd(ctx context.Context, e *domain.Email, atts []*domain.Attachment, also func(ctx context.Context, tx pgx.Tx) error) (bool, error) {
 	db, ok := r.db.(TxStarter)
 	if !ok {
 		return false, errors.New("create email: transactions unavailable")
@@ -65,6 +74,11 @@ func (r *EmailRepo) CreateWithAttachments(ctx context.Context, e *domain.Email, 
 		attRepo := NewAttachmentRepo(tx)
 		for _, a := range atts {
 			if err := attRepo.Create(ctx, a); err != nil {
+				return err
+			}
+		}
+		if also != nil {
+			if err := also(ctx, tx); err != nil {
 				return err
 			}
 		}
