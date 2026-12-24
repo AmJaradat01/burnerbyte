@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Fixed
+- **Events lost when smtpd crashed right after storing an email.** A received email's webhooks, audit entry and live update ran after the email was committed, so a crash, a restart or a Redis outage in between lost them for good. They are now written to a transactional outbox (`event_outbox`, migration 000068) in the same statement as the email, performed right after the commit, and repeated by a worker in every smtpd replica until each has succeeded: webhooks and live updates at least once, the audit entry exactly once. Crash tests cover a crash after the commit, between two effects and before an event is marked done, and Redis being down at publish time.
+- **Received emails counted once per API replica.** Every API replica stored its own notification and analytics counts for each received email, so with two replicas the counters doubled, and an event lost on Redis pub/sub was never counted. smtpd now writes them with the email, exactly once; concurrent mail for one organization no longer queues on its counter rows, which are updated moments later from an append-only `email_count_deltas` table.
+- **Webhook retries missing from the delivery log.** A unique index on the delivery log's idempotency key made every attempt after the first fail to log. Migration 000068 drops it; each attempt is logged again.
+
+### Added
+- **Webhook event ids.** Every delivery carries `X-BurnerByte-Event-ID` and an `id` in the body, the same on every retry and redelivery of the event, with a byte-identical body, so receivers can de-duplicate. `X-BurnerByte-Delivery-ID` is `<event id>:<webhook id>`. Documented in the README and the OpenAPI document (`WebhookEventPayload`).
+- **Outbox dead-letter visibility.** Events whose effects keep failing for `workers.outbox_max_age` are dead-lettered. System administrators see the pending, overdue and dead counts in `GET /admin/health` (`event_outbox`) and `GET /admin/outbox`, list dead-lettered events with `GET /admin/outbox/dead`, and retry or discard them (`POST /admin/outbox/{id}/retry`, `DELETE /admin/outbox/{id}`, audited as `admin.outbox_event_retried` / `admin.outbox_event_discarded`). **Settings → System → Event delivery** shows the same.
+- **Outbox settings:** `workers.outbox_interval` (5s), `workers.outbox_batch_size` (100), `workers.outbox_max_age` (24h) and `workers.outbox_retention` (168h; completed events are deleted by the retention worker).
+
+### Changed
+- The inbox page and the notification center announce a repeated `email.received` live event once.
+- An ingest benchmark, `go test -run '^$' -bench Ingest ./internal/smtp`, measures smtpd's storing throughput against real PostgreSQL and Redis.
+
 ## v1.29.0 (December 2026) — Search, bulk actions, analytics ranges, end-to-end tests and installs that start again
 
 ### Security

@@ -41,7 +41,8 @@ and expire under organization and team permissions.
 Two binaries that scale independently and share the same database:
 
 - **`cmd/api`** — HTTP API, WebSocket hub, and seven background workers
-- **`cmd/smtpd`** — SMTP ingest server that accepts inbound mail
+- **`cmd/smtpd`** — SMTP ingest server that accepts inbound mail and performs
+  each stored email's webhooks, audit entry and live update at least once
 
 ## Quick start
 
@@ -290,13 +291,14 @@ per-endpoint reference.
 
 ### Webhook delivery and signature verification
 
-Each event is `POST`ed as JSON (`{"event", "timestamp", "data"}`) with these
-headers:
+Each event is `POST`ed as JSON (`{"id", "event", "timestamp", "data"}`) with
+these headers:
 
 | Header | Meaning |
 |---|---|
 | `X-BurnerByte-Event` | Event name, e.g. `email.received` |
-| `X-BurnerByte-Delivery-ID` | Same value on every retry of one delivery; use it to de-duplicate |
+| `X-BurnerByte-Event-ID` | The event's id, also the body's `id`. The same on every retry and every redelivery of the event; de-duplicate on it |
+| `X-BurnerByte-Delivery-ID` | `<event id>:<webhook id>`: the same on every attempt and redelivery of the event to this webhook |
 | `X-BurnerByte-Timestamp` | Unix seconds at which this attempt was signed |
 | `X-BurnerByte-Signature-V1` | `v1=` + hex HMAC-SHA256 of `timestamp + "." + body`, keyed with the webhook secret. During a secret rotation's overlap window: a comma-separated list, `v1=<new>,v1=<old>` |
 | `X-BurnerByte-Signature` | Legacy: hex HMAC-SHA256 of the body only, with the current secret. Kept for existing receivers; it does not cover the timestamp, so it cannot prevent replay |
@@ -316,6 +318,13 @@ def verify(secret: bytes, ts: str, body: bytes, header: str, tolerance=300) -> b
     sigs = [e.strip()[3:] for e in header.split(",") if e.strip().startswith("v1=")]
     return any(hmac.compare_digest(want, s) for s in sigs)
 ```
+
+**Delivery is at least once.** An event can reach your endpoint more than
+once: failed attempts are retried, and smtpd sends an `email.received` event
+again when a crash or a restart cut its delivery short (see below). Every copy
+carries the same event id and a byte-identical body (`timestamp` is when the
+event happened, the email's receive time for `email.received`), so keep the
+ids you have handled for a day or so and ignore repeats.
 
 **Rotating the secret.** `POST /api/v1/orgs/{orgId}/teams/{teamId}/webhooks/{webhookId}/rotate-secret`
 (same permission as managing the webhook, `team.webhooks.manage`) returns the
@@ -351,6 +360,42 @@ receiver on your own private network can be allowed with
 `10.20.0.0/16`); set it on both the API and smtpd. Loopback, link-local
 (including the cloud metadata service), multicast and broadcast can never be
 listed.
+
+### Events of received mail
+
+When smtpd stores an email it also has to fire its webhooks, record
+`email.received` in the audit log and push the live update to open inboxes.
+These used to run after the email was committed, so a crash or a Redis outage
+in between lost them. They now go through a transactional outbox:
+
+1. The email, its notification, a record of its analytics counts and an
+   `event_outbox` row naming the pending effects (`webhook`, `audit`,
+   `realtime`) are written in one statement and commit together.
+2. Right after the commit smtpd performs the effects and marks the row done:
+   on the normal path nothing waits for the worker.
+3. A worker in every smtpd replica (`workers.outbox_interval`, default 5s)
+   claims rows the first attempt did not finish, with `FOR UPDATE SKIP LOCKED`
+   and a lease that outlasts a webhook's retries, so replicas never run the
+   same row at once. A failed effect is retried with exponential backoff
+   (5s doubling up to 10 minutes); only the effects still pending are
+   repeated.
+4. A row whose effects still fail after `workers.outbox_max_age` (default
+   24h) is dead-lettered. System administrators see the pending, overdue and
+   dead counts in `GET /admin/health` (`event_outbox`) and under **Settings →
+   System → Event delivery**, where dead-lettered events can be retried once
+   the cause is fixed or discarded (`GET /admin/outbox/dead`,
+   `POST /admin/outbox/{id}/retry`, `DELETE /admin/outbox/{id}`, both audited).
+5. Completed rows are deleted after `workers.outbox_retention` (default 7
+   days) by the API's retention worker.
+
+What each effect guarantees:
+
+| Effect | Guarantee |
+|---|---|
+| Webhook | At least once, with a stable event id (see above) |
+| Audit entry | Exactly once: it is stored under the event id |
+| Live update | At least once; the web app ignores a repeated event |
+| Notification, analytics counters | Exactly once: written in the email's transaction (the counts are folded into the counters moments later) |
 
 ## Frontend routes
 
@@ -400,7 +445,7 @@ listed.
 
 ## Database
 
-63 migrations produce 39 tables, 92 indexes and 9 triggers. Migrations are
+64 migrations produce 41 tables, 96 indexes and 9 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -415,7 +460,8 @@ applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 `sso_domain_mappings`, `user_sso_identities`, `hourly_email_stats`,
 `daily_email_stats`, `daily_team_email_stats`, `daily_domain_email_stats`,
 `daily_sender_domain_stats`, `org_analytics_counters`, `team_analytics_counters`,
-`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`
+`org_activity_buckets`, `team_activity_buckets`, `storage_deletion_queue`,
+`event_outbox`, `email_count_deltas`
 
 </details>
 
