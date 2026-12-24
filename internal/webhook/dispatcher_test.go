@@ -314,7 +314,7 @@ func TestShutdownAbandonedDeliveryIsNotAFailure(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		d.deliver(parent, st.hooks[0], "email.received", []byte(`{}`))
+		d.deliver(parent, st.hooks[0], "email.received", uuid.New(), []byte(`{}`))
 	}()
 	for hits.Load() == 0 {
 		time.Sleep(5 * time.Millisecond)
