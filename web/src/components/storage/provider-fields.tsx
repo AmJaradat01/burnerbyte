@@ -305,7 +305,7 @@ function ServiceAccountKeyField({ id, value, stored, error, onChange, onBlur, di
             onChange={(e) => onChange(e.target.value)}
             onBlur={onBlur}
             rows={4}
-            placeholder={stored ? "A key is stored — leave blank to keep it, or paste a new one" : '{"type": "service_account", ...}'}
+            placeholder={stored ? "A key is stored — leave blank to keep it, or paste a new one" : "Paste the contents of the key's JSON file"}
             className="max-h-40 font-mono text-xs"
             aria-invalid={!!msg}
             aria-describedby={[helpId, msg ? `${id}-error` : ""].filter(Boolean).join(" ")}
