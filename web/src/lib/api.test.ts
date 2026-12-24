@@ -297,3 +297,40 @@ describe("api error messages", () => {
   });
 });
 
+
+describe("api.getConditional", () => {
+  beforeEach(() => {
+    setAccessToken("tok");
+    window.history.pushState({}, "", "/settings");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const respond = (status: number, json: unknown, etag: string | null) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => json,
+    headers: { get: (h: string) => (h.toLowerCase() === "etag" ? etag : null) },
+  }) as unknown as Response;
+
+  it("returns the body with its ETag, then sends it back and reports a 304 as unchanged", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(respond(200, { n: 1 }, '"v1"'))
+      .mockResolvedValueOnce(respond(304, {}, '"v1"'));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = await api.getConditional<{ n: number }>("/admin/storage/migrations/m1");
+    expect(first).toEqual({ modified: true, data: { n: 1 }, etag: '"v1"' });
+    const init0 = fetchMock.mock.calls[0][1] as RequestInit;
+    expect((init0.headers as Record<string, string>)["If-None-Match"]).toBeUndefined();
+    expect(init0.cache).toBe("no-store");
+
+    const second = await api.getConditional<{ n: number }>("/admin/storage/migrations/m1", '"v1"');
+    expect(second).toEqual({ modified: false });
+    expect(((fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>)["If-None-Match"]).toBe('"v1"');
+  });
+
+  it("still throws server errors", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(respond(404, { error: "not found" }, null)));
+    await expect(api.getConditional("/admin/storage/migrations/gone", '"v1"')).rejects.toBeInstanceOf(ApiError);
+  });
+});

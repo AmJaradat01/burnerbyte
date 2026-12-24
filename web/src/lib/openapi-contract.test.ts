@@ -6,6 +6,7 @@ import { teamSettingsPatch } from "./team-settings";
 import { buildAdminUserPatch, formFromUser } from "./user-edit";
 import type { ActivityRange } from "./analytics-range";
 import { createWebhookBody, rotateSecretBody, updateWebhookBody, ROTATION_OVERLAP_HOURS } from "./webhook-health";
+import { EMPTY_SELECTION, controlBody, filterBody, moveBody, newFilesOnlyBody, toggleRow } from "./stored-files";
 
 // The request bodies the web app builds must be valid against the schemas in
 // the API document, which a Go test (internal/handler/openapi_contract_test.go)
@@ -143,5 +144,18 @@ describe("analytics range", () => {
     expect(props("ActivityComparison")).toEqual(Object.keys(response.previous).sort());
     expect(props("ActivityMetric")).toEqual(Object.keys(response.metrics[0]).sort());
     expect(props("ActivitySeriesItem")).toEqual(Object.keys(response.series[0]).sort());
+  });
+});
+
+describe("stored files and moves", () => {
+  const filter = { orgId: TEAM, type: "image" as const, providerId: TEAM, age: "newer:30", search: "scan" };
+  const form = { targetId: TEAM, sourceDeletion: "delayed" as const, deletionDays: 14, includeNewFiles: true, activateTarget: true, concurrency: 6, bandwidthMBps: 1.5 };
+
+  it("builds valid move, new-files-only and control bodies", () => {
+    valid("StoredFileFilter", filterBody(filter));
+    valid("StorageMigrationCreateInput", moveBody({ kind: "all", filter }, form, "pw", "Target"));
+    valid("StorageMigrationCreateInput", moveBody(toggleRow(EMPTY_SELECTION, { id: TEAM, size_bytes: 1 }), { ...form, sourceDeletion: "immediate" }, "", "Target"));
+    valid("StorageMigrationCreateInput", newFilesOnlyBody(TEAM, "pw", "Target"));
+    valid("StorageMigrationControlInput", controlBody("pw", "pause"));
   });
 });

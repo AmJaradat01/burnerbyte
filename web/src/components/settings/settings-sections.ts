@@ -1,11 +1,11 @@
-import { Activity, Key, Settings, Shield, Users, type LucideIcon } from "lucide-react";
+import { Activity, HardDrive, Key, Settings, Shield, Users, type LucideIcon } from "lucide-react";
 
 /**
  * The sections of the settings page, in display order. Org sections need an
  * organization; platform sections are for system admins only and work without
  * one, so a system admin can manage the platform with no org of their own.
  */
-export type SettingsSectionKey = "general" | "users" | "roles" | "sso" | "system";
+export type SettingsSectionKey = "general" | "users" | "roles" | "sso" | "system" | "files";
 
 export interface SettingsSection {
   key: SettingsSectionKey;
@@ -21,6 +21,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { key: "roles", label: "Roles", description: "Org and team roles", icon: Shield, group: "platform" },
   { key: "sso", label: "SSO", description: "Single sign-on providers", icon: Key, group: "platform" },
   { key: "system", label: "System", description: "Platform settings and health", icon: Activity, group: "platform" },
+  { key: "files", label: "Stored files", description: "Files and moves between providers", icon: HardDrive, group: "platform" },
 ];
 
 /** Older links used the tab values of the previous settings layout. */
