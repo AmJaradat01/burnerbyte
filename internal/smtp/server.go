@@ -3,6 +3,7 @@ package smtp
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,9 +34,15 @@ var (
 // to the durable spool, then parsed and stored by a fixed pool of workers.
 // A message leaves the spool only once every recipient has been stored (or
 // has failed permanently), so a crash, restart or database outage after the
-// 250 reply delays delivery instead of losing it. Delivery is at-least-once:
-// a crash between storing and updating the spool can store a recipient's
-// copy twice.
+// 250 reply delays delivery instead of losing it.
+//
+// Each message has one owner at a time (see inflight), and a job records the
+// recipients it stored before giving the message up, so a retry only
+// delivers the recipients still pending. A crash after a recipient is
+// stored but before the spool records it replays that recipient on the next
+// start; the replay carries the message's DeliveryKey, which makes the
+// store idempotent (Handler.Process keys the email row on it), so the
+// recipient still gets one copy.
 type Server struct {
 	cfg     config.SMTPConfig
 	limits  Limits
@@ -45,14 +52,31 @@ type Server struct {
 
 	queue       chan *spoolJob
 	queuedBytes atomic.Int64
-	inflight    sync.Map // spool id -> struct{}
-	stopped     atomic.Bool
+	// inflight holds the IDs of messages that are queued or being processed.
+	// A message has at most one owner: Accept claims a new message before
+	// its metadata is committed, the scanner claims a listed one with
+	// claim (never a plain Store), and only the owner's job releases it,
+	// after its last write to the spool.
+	inflight sync.Map // spool id -> struct{}
+	stopped  atomic.Bool
 
 	processTimeout time.Duration
 	// sanitizeTimeout bounds each sanitiser pass over a message's HTML
 	// body (see sanitizeBodyHTML).
 	sanitizeTimeout time.Duration
 	now             func() time.Time
+
+	// Test hooks, nil outside tests: afterSpoolWrite runs in Accept once
+	// the message is committed to the spool and before it is queued;
+	// afterSpoolList runs in scanSpool between listing the spool and
+	// claiming what it found. Both mark windows where another goroutine
+	// can see the spool change.
+	afterSpoolWrite func(id string)
+	afterSpoolList  func()
+	// beforeSpoolUpdate runs in processJob after the recipients are
+	// processed and before the spool is updated; returning true ends the
+	// job there without touching the spool, as a crash at that point would.
+	beforeSpoolUpdate func() bool
 }
 
 type spoolJob struct {
@@ -111,6 +135,20 @@ func (s *Server) reserve(n int64) bool {
 
 func (s *Server) release(n int64) { s.queuedBytes.Add(-n) }
 
+// claim makes the caller the owner of a spool message. It fails if the
+// message is already queued or being processed.
+func (s *Server) claim(id string) bool {
+	_, taken := s.inflight.LoadOrStore(id, struct{}{})
+	return !taken
+}
+
+func (s *Server) unclaim(id string) { s.inflight.Delete(id) }
+
+func (s *Server) owned(id string) bool {
+	_, ok := s.inflight.Load(id)
+	return ok
+}
+
 // Accept makes a message durable and queues it for processing. It returns
 // only after the message is fsynced to the spool, so the caller may answer
 // 250. ErrQueueFull and ErrUnavailable mean the caller should answer 451.
@@ -122,24 +160,32 @@ func (s *Server) Accept(from string, rcpts []string, data []byte, remoteIP strin
 	if len(s.queue) >= cap(s.queue) || !s.reserve(size) {
 		return "", ErrQueueFull
 	}
+	// Own the message before its metadata is committed: from that moment a
+	// concurrent scan can list it, and must see it as taken rather than
+	// queue it a second time.
+	id := newSpoolID()
+	s.claim(id) // a fresh random ID; nobody else can hold it
 	meta, err := s.spool.Write(SpoolMeta{
-		From: from, Recipients: rcpts, RemoteIP: remoteIP, ReceivedAt: s.now().UTC(),
+		ID: id, From: from, Recipients: rcpts, RemoteIP: remoteIP, ReceivedAt: s.now().UTC(),
 	}, data)
 	if err != nil {
+		s.unclaim(id)
 		s.release(size)
 		slog.Error("smtp: failed to spool message", "error", err)
 		return "", ErrUnavailable
 	}
-	s.inflight.Store(meta.ID, struct{}{})
+	if s.afterSpoolWrite != nil {
+		s.afterSpoolWrite(id)
+	}
 	select {
 	case s.queue <- &spoolJob{meta: meta, data: data, size: size}:
 	default:
-		// Lost a race for the last slot. The message is durable; the spool
-		// scanner will pick it up.
+		// Lost a race for the last slot. The message is durable; releasing
+		// it lets the spool scanner pick it up.
 		s.release(size)
-		s.inflight.Delete(meta.ID)
+		s.unclaim(id)
 	}
-	return meta.ID, nil
+	return id, nil
 }
 
 // Start runs the workers and the spool scanner until ctx is cancelled. On
@@ -192,31 +238,49 @@ func (s *Server) spoolDir() string {
 // (all of them on startup, which is how mail accepted before a crash is
 // recovered). Queued items are loaded from disk lazily and still count
 // against the byte budget, so recovery cannot exhaust memory.
+//
+// The listing is only a snapshot: between reading it and claiming a
+// message, the message's previous owner may have finished with it, having
+// recorded deliveries, scheduled a later attempt or removed it. So each
+// message is claimed first and its metadata read again as its owner, and
+// only that copy decides whether, and with what state, it is queued.
 func (s *Server) scanSpool(startup bool) {
-	metas, err := s.spool.List()
+	metas, err := s.spool.List(s.owned)
 	if err != nil {
 		slog.Error("smtp spool: scan failed", "error", err)
 		return
 	}
-	now := s.now()
+	if s.afterSpoolList != nil {
+		s.afterSpoolList()
+	}
+	due := func(m SpoolMeta) bool { return startup || !m.NextAttempt.After(s.now()) }
 	queued := 0
-	for _, m := range metas {
-		if _, busy := s.inflight.Load(m.ID); busy {
+	for _, listed := range metas {
+		if !due(listed) || !s.claim(listed.ID) {
 			continue
 		}
-		if !startup && m.NextAttempt.After(now) {
+		m, err := s.spool.ReadMeta(listed.ID)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				slog.Error("smtp spool: cannot read metadata", "spool_id", listed.ID, "error", err)
+			}
+			s.unclaim(listed.ID)
+			continue
+		}
+		if !due(m) {
+			s.unclaim(m.ID)
 			continue
 		}
 		if len(s.queue) >= cap(s.queue) || !s.reserve(m.Size) {
+			s.unclaim(m.ID)
 			break // budget exhausted; the rest wait for the next scan
 		}
-		s.inflight.Store(m.ID, struct{}{})
 		select {
 		case s.queue <- &spoolJob{meta: m, size: m.Size}:
 			queued++
 		default:
 			s.release(m.Size)
-			s.inflight.Delete(m.ID)
+			s.unclaim(m.ID)
 		}
 	}
 	if queued > 0 {
@@ -250,10 +314,15 @@ func (s *Server) retryDelay(attempts int) time.Duration {
 // processJob parses a spooled message once and stores it for every
 // recipient not yet delivered, then removes it from the spool or schedules
 // a retry.
+//
+// The job owns the message until it returns. Ownership is released last,
+// after the delivered recipients and the retry state are written (or the
+// message is removed or parked), so whoever claims the message next reads
+// every recipient this attempt stored and never delivers it again.
 func (s *Server) processJob(workerID int, job *spoolJob) {
 	defer func() {
 		s.release(job.size)
-		s.inflight.Delete(job.meta.ID)
+		s.unclaim(job.meta.ID)
 	}()
 	meta := job.meta
 
@@ -282,6 +351,7 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 			Attachments:  pm.Attachments,
 			ReceivedAt:   meta.ReceivedAt,
 			ConnectingIP: meta.RemoteIP,
+			DeliveryKey:  meta.DeliveryKey,
 		}
 		sanitizeInbound(&base)
 		if base.BodyHTML != "" {
@@ -314,6 +384,9 @@ func (s *Server) processJob(workerID int, job *spoolJob) {
 		}
 	}
 
+	if s.beforeSpoolUpdate != nil && s.beforeSpoolUpdate() {
+		return
+	}
 	if lastErr == nil {
 		if err := s.spool.Remove(meta.ID); err != nil {
 			slog.Error("smtp spool: failed to remove processed message", "spool_id", meta.ID, "error", err)

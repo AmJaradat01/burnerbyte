@@ -34,9 +34,57 @@ func (r *EmailRepo) Create(ctx context.Context, e *domain.Email) error {
 	return nil
 }
 
-func (r *EmailRepo) SetHasAttachments(ctx context.Context, id uuid.UUID, has bool) error {
-	_, err := r.db.Exec(ctx, `UPDATE emails SET has_attachments = $1 WHERE id = $2`, has, id)
-	return err
+// CreateWithAttachments stores an email and its attachment rows in one
+// transaction, so the email is either stored complete or not at all. If an
+// email with e's ID already exists it stores nothing and reports false:
+// callers that derive the ID from what makes a delivery unique use this to
+// store each delivery once, however often it is attempted. The attachments'
+// objects must already be uploaded under their StorageKey.
+func (r *EmailRepo) CreateWithAttachments(ctx context.Context, e *domain.Email, atts []*domain.Attachment) (bool, error) {
+	db, ok := r.db.(TxStarter)
+	if !ok {
+		return false, errors.New("create email: transactions unavailable")
+	}
+	created := false
+	err := InTx(ctx, db, func(tx pgx.Tx) error {
+		created = false
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO emails (id, inbox_id, message_id, from_address, to_address, subject,
+			 body_text, body_html, has_attachments, raw_headers, size_bytes, spam_score, is_read, received_at, expires_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			 ON CONFLICT (id) DO NOTHING`,
+			e.ID, e.InboxID, e.MessageID, e.FromAddress, e.ToAddress, e.Subject,
+			e.BodyText, e.BodyHTML, e.HasAttachments, e.RawHeaders, e.SizeBytes,
+			e.SpamScore, e.IsRead, e.ReceivedAt, e.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("create email: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		attRepo := NewAttachmentRepo(tx)
+		for _, a := range atts {
+			if err := attRepo.Create(ctx, a); err != nil {
+				return err
+			}
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+// Exists reports whether an email with this ID is stored.
+func (r *EmailRepo) Exists(ctx context.Context, id uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM emails WHERE id = $1)`, id).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check email: %w", err)
+	}
+	return ok, nil
 }
 
 func (r *EmailRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Email, error) {
