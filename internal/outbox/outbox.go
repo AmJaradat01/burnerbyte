@@ -50,6 +50,7 @@ type Effect func(ctx context.Context, ev *Event) (<-chan error, error)
 type Store interface {
 	Claim(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]Event, error)
 	Settle(ctx context.Context, id uuid.UUID, s postgres.OutboxSettlement) error
+	Complete(ctx context.Context, ids []uuid.UUID, now time.Time) error
 }
 
 // Defaults for Config.
@@ -112,7 +113,20 @@ type Processor struct {
 
 	mu      sync.Mutex
 	running bool
+
+	// Completed rows waiting to be marked done, in batches, by one
+	// background task (see markDone).
+	doneMu    sync.Mutex
+	doneQueue []uuid.UUID
+	doneIdle  chan struct{} // open while a task is recording; closed when it is done
 }
+
+// maxDoneBatch caps how many rows one completion statement marks done.
+const maxDoneBatch = 500
+
+// doneDelay is how long completed rows wait to be marked done, so the rows
+// completing meanwhile are marked by the same statement.
+const doneDelay = 50 * time.Millisecond
 
 // New builds a processor over store. A nil store runs effects without
 // recording them (no persistence: tests and tools only).
@@ -344,12 +358,84 @@ func (p *Processor) settle(ev *Event, completed, failures []string, final bool) 
 				"attempts", ev.Attempts, "max_age", p.cfg.MaxAge.String(), "error", s.Error)
 		}
 	}
+	if final && len(failures) == 0 {
+		// Every effect is performed: the row is done. That is recorded in
+		// the background, batched with other rows completing meanwhile, so
+		// the caller (an SMTP worker) does not wait for it. Until it is
+		// recorded the row stays leased; a crash before then only repeats
+		// the effects.
+		p.markDone(ev.ID)
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := p.store.Settle(ctx, ev.ID, s); err != nil {
 		return fmt.Errorf("settle outbox event %s: %w", ev.ID, err)
 	}
 	return nil
+}
+
+// markDone queues id to be recorded done and makes sure a background task
+// is recording.
+func (p *Processor) markDone(id uuid.UUID) {
+	p.doneMu.Lock()
+	p.doneQueue = append(p.doneQueue, id)
+	start := p.doneIdle == nil
+	if start {
+		p.doneIdle = make(chan struct{})
+	}
+	p.doneMu.Unlock()
+	if start {
+		p.tasks.Go("outbox-complete", p.recordDone)
+	}
+}
+
+// recordDone marks queued rows done, a batch per statement, until the queue
+// is empty. Rows queued while a statement runs go into the next batch, so
+// the batches grow with the load.
+func (p *Processor) recordDone(ctx context.Context) {
+	for {
+		// Let the rows completing in the next moment join this batch.
+		select {
+		case <-ctx.Done():
+		case <-time.After(doneDelay):
+		}
+		p.doneMu.Lock()
+		n := min(len(p.doneQueue), maxDoneBatch)
+		if n == 0 {
+			close(p.doneIdle)
+			p.doneIdle = nil
+			p.doneMu.Unlock()
+			return
+		}
+		batch := append([]uuid.UUID(nil), p.doneQueue[:n]...)
+		p.doneQueue = p.doneQueue[n:]
+		p.doneMu.Unlock()
+		// Not tied to shutdown: a few rows more are worth recording, and
+		// the statement is bounded.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := p.store.Complete(ctx, batch, p.now()); err != nil {
+			slog.Error("outbox: failed to record completed events; their effects will be repeated", "count", len(batch), "error", err)
+		}
+		cancel()
+	}
+}
+
+// Flush waits until every row completed so far is recorded done (see
+// markDone), or ctx ends.
+func (p *Processor) Flush(ctx context.Context) error {
+	p.doneMu.Lock()
+	idle := p.doneIdle
+	p.doneMu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func truncate(s string, n int) string {

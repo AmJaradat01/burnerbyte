@@ -14,9 +14,12 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
+// settleCall is one settlement of a row, or (done) its marking as done
+// once every effect succeeded.
 type settleCall struct {
-	id uuid.UUID
-	s  postgres.OutboxSettlement
+	id   uuid.UUID
+	s    postgres.OutboxSettlement
+	done bool
 }
 
 type fakeStore struct {
@@ -39,9 +42,21 @@ func (f *fakeStore) Claim(_ context.Context, _ time.Time, _ time.Duration, limit
 
 func (f *fakeStore) Settle(_ context.Context, id uuid.UUID, s postgres.OutboxSettlement) error {
 	f.mu.Lock()
-	f.settled = append(f.settled, settleCall{id, s})
+	f.settled = append(f.settled, settleCall{id: id, s: s})
 	f.mu.Unlock()
 	f.signal <- struct{}{}
+	return nil
+}
+
+func (f *fakeStore) Complete(_ context.Context, ids []uuid.UUID, now time.Time) error {
+	f.mu.Lock()
+	for _, id := range ids {
+		f.settled = append(f.settled, settleCall{id: id, s: postgres.OutboxSettlement{Now: now}, done: true})
+	}
+	f.mu.Unlock()
+	for range ids {
+		f.signal <- struct{}{}
+	}
 	return nil
 }
 
@@ -110,8 +125,10 @@ func TestRunPerformsEffectsInOrderAndCompletes(t *testing.T) {
 	if len(ran) != 3 || ran[0] != "a" || ran[1] != "b" || ran[2] != "c" {
 		t.Fatalf("ran %v, want registration order", ran)
 	}
-	calls := st.calls()
-	if len(calls) != 1 || len(calls[0].s.Completed) != 3 || calls[0].s.Reschedule {
+	// A row whose effects all succeeded is marked done in the background,
+	// batched with others.
+	calls := st.waitSettled(t, 1)
+	if len(calls) != 1 || !calls[0].done || calls[0].id != ev.ID {
 		t.Fatalf("settlements %+v", calls)
 	}
 }
@@ -171,8 +188,8 @@ func TestRunAsyncEffectSettlesWhenItFinishes(t *testing.T) {
 	}
 	result <- nil
 	c = st.waitSettled(t, 2)
-	if len(c[1].s.Completed) != 1 || c[1].s.Completed[0] != "hook" || c[1].s.Reschedule {
-		t.Fatalf("second settlement %+v", c[1].s)
+	if !c[1].done || c[1].id != ev.ID {
+		t.Fatalf("second settlement %+v: want the row marked done", c[1])
 	}
 
 	// A background failure reschedules.
@@ -251,8 +268,13 @@ func TestDrainRunsClaimedEvents(t *testing.T) {
 		t.Fatalf("drain: %d, %v", n, err)
 	}
 	n, _ = p.Drain(context.Background())
-	if n != 1 || len(ran) != 3 || len(st.calls()) != 3 {
-		t.Fatalf("second drain %d, ran %d, settled %d", n, len(ran), len(st.calls()))
+	if n != 1 || len(ran) != 3 {
+		t.Fatalf("second drain %d, ran %d", n, len(ran))
+	}
+	for _, c := range st.waitSettled(t, 3) {
+		if !c.done {
+			t.Fatalf("settlement %+v: want every row marked done", c)
+		}
 	}
 }
 
