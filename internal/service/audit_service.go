@@ -22,6 +22,14 @@ func (s *AuditService) Record(ctx context.Context, entry *domain.AuditEntry) err
 	return s.repo.Create(ctx, entry)
 }
 
+// RecordOnce stores entry under its own ID (which the caller sets) unless
+// an entry with that ID is stored already, and reports whether it was
+// stored. Recording the same event twice, as an outbox redelivery does,
+// leaves one entry.
+func (s *AuditService) RecordOnce(ctx context.Context, entry *domain.AuditEntry) (bool, error) {
+	return s.repo.CreateOnce(ctx, entry)
+}
+
 func (s *AuditService) List(ctx context.Context, orgID uuid.UUID, filter domain.AuditFilter, page, perPage int) ([]domain.AuditEntry, int, error) {
 	if page < 1 {
 		page = 1
