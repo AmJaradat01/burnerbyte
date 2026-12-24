@@ -209,19 +209,17 @@ func TestAdminMailerConfig(t *testing.T) {
 	})
 }
 
-// TestAdminUpdateStorageConfigValidation checks the required-field guards, which
-// run before any database or storage access (so no backend is needed here).
-func TestAdminUpdateStorageConfigValidation(t *testing.T) {
+// The 1.29 storage editor (PUT /admin/config/storage) let any system admin
+// change storage without re-verification. It is retired: whatever the body,
+// it answers 410 and points at the owner-only provider API, and changes
+// nothing (the handler has no backend to change).
+func TestAdminUpdateStorageConfigIsRetired(t *testing.T) {
 	h := &AdminHandler{}
-	cases := []string{
-		`{"endpoint":"","access_key":"k"}`, // missing endpoint
-		`{"endpoint":"e","access_key":""}`, // missing access key
-	}
-	for _, body := range cases {
+	for _, body := range []string{`{"endpoint":"minio:9000","access_key":"k","secret_key":"s"}`, `{}`, `garbage`} {
 		rec := httptest.NewRecorder()
 		h.UpdateStorageConfig(rec, httptest.NewRequest(http.MethodPut, "/admin/config/storage", strings.NewReader(body)))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("body %s: status = %d, want 400", body, rec.Code)
+		if rec.Code != http.StatusGone || !strings.Contains(rec.Body.String(), "/api/v1/admin/storage/providers") {
+			t.Errorf("body %s: %d %s, want 410 pointing at the provider API", body, rec.Code, rec.Body.String())
 		}
 	}
 }

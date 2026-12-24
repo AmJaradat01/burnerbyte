@@ -139,11 +139,7 @@ func (h *Handler) uploadAttachments(ctx context.Context, email *InboundEmail, in
 			continue
 		}
 		if err != nil {
-			keys := make([]string, len(atts))
-			for j, done := range atts {
-				keys[j] = done.StorageKey
-			}
-			h.attachmentStorer.RemoveAttachments(ctx, keys)
+			h.attachmentStorer.RemoveAttachments(ctx, atts)
 			return nil, fmt.Errorf("store attachment %q: %w", att.Filename, err)
 		}
 		atts = append(atts, a)
@@ -189,13 +185,15 @@ type RealtimeHub interface {
 // AttachmentStorer uploads attachment content. The rows are stored with the
 // email, in one transaction, once every object is uploaded.
 type AttachmentStorer interface {
-	// PutAttachment uploads data and completes a (ID, EmailID, Filename and
-	// ContentType set by the caller) with its size and storage key, which
-	// depends only on the email ID, the attachment ID and the file name.
-	// Over the platform cap it returns domain.ErrAttachmentTooLarge.
+	// PutAttachment uploads data to the active storage provider and
+	// completes a (ID, EmailID, Filename and ContentType set by the caller)
+	// with its size, its provider and its storage key, which depends only on
+	// the email ID, the attachment ID and the file name. Over the platform
+	// cap it returns domain.ErrAttachmentTooLarge.
 	PutAttachment(ctx context.Context, a *domain.Attachment, data []byte) error
-	// RemoveAttachments deletes uploaded objects that will have no row.
-	RemoveAttachments(ctx context.Context, keys []string)
+	// RemoveAttachments deletes uploaded objects that will have no row, each
+	// from the provider it was uploaded to.
+	RemoveAttachments(ctx context.Context, atts []*domain.Attachment)
 }
 
 // SettingsChecker resolves settings from the cascade.

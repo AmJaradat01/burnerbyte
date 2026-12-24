@@ -12,7 +12,6 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/audit"
 	"github.com/amjaradat01/burnerbyte/internal/bgtask"
-	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/database"
@@ -22,7 +21,6 @@ import (
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 	"github.com/amjaradat01/burnerbyte/internal/smtp"
-	"github.com/amjaradat01/burnerbyte/internal/storage"
 	"github.com/amjaradat01/burnerbyte/internal/webhook"
 )
 
@@ -109,45 +107,17 @@ func main() {
 	// Load runtime configs from DB (overrides config.yaml/env for storage)
 	cfg.LoadFromDB(ctx, sysConfigRepo)
 
-	// Object storage with a hot-swappable backend (Manager). The admin storage
-	// editor (in the api process) broadcasts a reload over Redis; this process
-	// subscribes and rebuilds its client live, so incoming-mail attachments keep
-	// going to the same place the api serves them from. Optional: attachments are
-	// disabled when no backend is available.
-	var storageBackend storage.Backend
-	s3Client, err := storage.NewS3(ctx, cfg.MinIO)
+	// Object storage: the same providers the api uses, from
+	// storage_providers. New attachments go to the active provider; the
+	// registry reloads when the platform owner changes a provider (the api
+	// broadcasts over Redis), so incoming mail follows at once.
+	storageRT, err := service.StartStorage(ctx, cfg, postgres.NewStorageProviderRepo(pool, enc), rdb)
 	if err != nil {
-		slog.Warn("minio unavailable, using local filesystem for attachments", "error", err)
-		localFS, fsErr := storage.NewLocalFS("./data/attachments", cfg.Server.BaseURL+"/api/v1/files")
-		if fsErr == nil {
-			storageBackend = localFS
-			slog.Info("attachments enabled via local filesystem")
-		}
-	} else {
-		storageBackend = s3Client
+		slog.Error("storage", "error", err)
+		os.Exit(1)
 	}
-	var attachmentSvc *service.AttachmentService
-	if storageBackend != nil {
-		storageMgr := storage.NewManager(storageBackend)
-		storageMgr.SetBucket(cfg.MinIO.Bucket)
-		attachmentSvc = service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageMgr, cfg.MinIO, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
-		attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
-		cfgsync.Subscribe(ctx, rdb, func(key string) {
-			if key != "storage" {
-				return
-			}
-			var sc config.MinIOConfig
-			if err := sysConfigRepo.Get(ctx, "storage", &sc); err != nil {
-				slog.Error("storage reload: failed to load config", "error", err)
-				return
-			}
-			if err := storageMgr.Reload(ctx, sc); err != nil {
-				slog.Error("storage reload failed", "error", err)
-				return
-			}
-			slog.Info("storage backend reloaded", "endpoint", sc.Endpoint, "bucket", sc.Bucket)
-		})
-	}
+	attachmentSvc := service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageRT.Manager, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
+	attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
 	settingsResolver := service.NewSettingsResolver(assignmentRepo, domainRepo, orgRepo, cfg.Defaults)
 
 	// SMTP components
@@ -168,14 +138,7 @@ func main() {
 	auditSvc := service.NewAuditService(auditRepo)
 	auditRec := audit.NewRecorder(auditSvc)
 	limits := smtp.LimitsFromConfig(cfg.SMTP)
-	// Pass an explicit nil interface when attachments are disabled, so the
-	// handler's nil check works (a nil *AttachmentService in the interface
-	// would not compare equal to nil).
-	var attachmentStorer smtp.AttachmentStorer
-	if attachmentSvc != nil {
-		attachmentStorer = attachmentSvc
-	}
-	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentStorer, settingsResolver, publisher, auditRec)
+	handler := smtp.NewHandler(inboxRepoPG, inboxRepoRedis, emailRepo, assignmentRepo, dispatcher, nil, nil, attachmentSvc, settingsResolver, publisher, auditRec)
 	handler.SetSPFChecker(smtp.NewSPFChecker(nil, limits.SPFTimeout, limits.SPFCacheSize, limits.SPFCacheTTL))
 	handler.SetInboxLimits(limits.MaxEmailsPerInbox, limits.MaxInboxBytes)
 	router.SetQuota(emailRepo, limits.MaxEmailsPerInbox, limits.MaxInboxBytes)

@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	redisrepo "github.com/amjaradat01/burnerbyte/internal/repository/redis"
@@ -139,12 +138,16 @@ func newDeliveryRig(t *testing.T) *deliveryRig {
 	pool := deliveryTestPool(t)
 	keys := redisrepo.NewInboxRepo(redistest.Client(t))
 	storDir := t.TempDir()
-	lfs, err := storage.NewLocalFS(storDir, "http://files.test")
+	local, err := storage.NewLocal(filepath.Join(storDir, testBucket))
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The attachment rows name the bootstrap provider, which every database
+	// has; the objects go to this test's directory.
+	reg := storage.NewManager(nil, nil)
+	reg.Register(postgres.BootstrapStorageProviderID, local, true)
 	attSvc := service.NewAttachmentService(postgres.NewAttachmentRepo(pool), postgres.NewEmailRepo(pool),
-		postgres.NewInboxRepo(pool), lfs, config.MinIOConfig{Bucket: testBucket}, 10, time.Minute)
+		postgres.NewInboxRepo(pool), reg, 10, time.Minute)
 	audit := &countingAudit{}
 	h := NewHandler(postgres.NewInboxRepo(pool), keys, postgres.NewEmailRepo(pool), nil, nil, nil, nil,
 		attSvc, allowAttachments{}, nil, audit)
@@ -376,9 +379,11 @@ func (f *failingStorer) PutAttachment(ctx context.Context, a *domain.Attachment,
 	return nil
 }
 
-func (f *failingStorer) RemoveAttachments(ctx context.Context, keys []string) {
-	f.removed = append(f.removed, keys...)
-	f.AttachmentStorer.RemoveAttachments(ctx, keys)
+func (f *failingStorer) RemoveAttachments(ctx context.Context, atts []*domain.Attachment) {
+	for _, a := range atts {
+		f.removed = append(f.removed, a.StorageKey)
+	}
+	f.AttachmentStorer.RemoveAttachments(ctx, atts)
 }
 
 // An upload failure stores nothing: the recipient is retried (not stored
@@ -436,7 +441,7 @@ func TestIntegration_UncommittedAttachmentObjectsAreSweptAsOrphans(t *testing.T)
 	if len(keys) != 1 {
 		t.Fatalf("uploaded objects: %v", keys)
 	}
-	orphans, err := postgres.NewStorageDeletionRepo(rig.pool).FilterOrphans(context.Background(), keys)
+	orphans, err := postgres.NewStorageDeletionRepo(rig.pool).FilterOrphans(context.Background(), postgres.BootstrapStorageProviderID, keys)
 	if err != nil {
 		t.Fatal(err)
 	}

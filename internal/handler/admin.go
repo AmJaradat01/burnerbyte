@@ -17,7 +17,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
-	"github.com/amjaradat01/burnerbyte/internal/cfgsync"
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	appcrypto "github.com/amjaradat01/burnerbyte/internal/crypto"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
@@ -43,12 +42,16 @@ type AdminHandler struct {
 	pool              *pgxpool.Pool
 	rdb               *redis.Client
 	storageMgr        *storage.Manager
-	bucket            string
+	storageAdmin      *service.StorageAdminService
 	mailer            *mailer.Mailer
 }
 
-func NewAdminHandler(analyticsSvc *service.AnalyticsService, orgSvc *service.OrgService, authSvc *service.AuthService, sysConfig *postgres.SystemConfigRepo, ssoProviderRepo *postgres.SSOProviderRepo, domainMappingRepo *postgres.SSODomainMappingRepo, teamRepo *postgres.TeamRepo, ssoMgr *auth.SSOManager, encryptor *appcrypto.Encryptor, cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, storageMgr *storage.Manager, bucket string, ml *mailer.Mailer) *AdminHandler {
-	return &AdminHandler{analyticsSvc: analyticsSvc, orgSvc: orgSvc, authSvc: authSvc, sysConfig: sysConfig, ssoProviderRepo: ssoProviderRepo, domainMappingRepo: domainMappingRepo, teamRepo: teamRepo, ssoMgr: ssoMgr, encryptor: encryptor, cfg: cfg, pool: pool, rdb: rdb, storageMgr: storageMgr, bucket: bucket, mailer: ml}
+// SetStorageAdmin installs the storage provider service the storage summary
+// reads.
+func (h *AdminHandler) SetStorageAdmin(s *service.StorageAdminService) { h.storageAdmin = s }
+
+func NewAdminHandler(analyticsSvc *service.AnalyticsService, orgSvc *service.OrgService, authSvc *service.AuthService, sysConfig *postgres.SystemConfigRepo, ssoProviderRepo *postgres.SSOProviderRepo, domainMappingRepo *postgres.SSODomainMappingRepo, teamRepo *postgres.TeamRepo, ssoMgr *auth.SSOManager, encryptor *appcrypto.Encryptor, cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client, storageMgr *storage.Manager, ml *mailer.Mailer) *AdminHandler {
+	return &AdminHandler{analyticsSvc: analyticsSvc, orgSvc: orgSvc, authSvc: authSvc, sysConfig: sysConfig, ssoProviderRepo: ssoProviderRepo, domainMappingRepo: domainMappingRepo, teamRepo: teamRepo, ssoMgr: ssoMgr, encryptor: encryptor, cfg: cfg, pool: pool, rdb: rdb, storageMgr: storageMgr, mailer: ml}
 }
 
 func (h *AdminHandler) Stats(w http.ResponseWriter, r *http.Request) {
@@ -154,10 +157,13 @@ func (h *AdminHandler) Health(w http.ResponseWriter, r *http.Request) {
 
 	check("postgres", func() error { return h.pool.Ping(ctx) })
 	check("redis", func() error { return h.rdb.Ping(ctx).Err() })
-	if h.storageMgr != nil && h.storageMgr.IsS3() {
+	if h.storageMgr != nil {
 		check("storage", func() error {
-			_, err := h.storageMgr.BucketExists(ctx, h.bucket)
-			return err
+			_, p, err := h.storageMgr.Active()
+			if err != nil {
+				return err
+			}
+			return p.ValidateBucket(ctx)
 		})
 	}
 
@@ -274,117 +280,76 @@ func (h *AdminHandler) UpdateMailerConfig(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
-// currentStorageConfig returns the persisted storage config, falling back to the
-// boot-time (env/config-file) value when no row has been saved.
-func (h *AdminHandler) currentStorageConfig(ctx context.Context) config.MinIOConfig {
-	var sc config.MinIOConfig
-	if err := h.sysConfig.Get(ctx, "storage", &sc); err != nil {
-		return h.cfg.MinIO
-	}
-	return sc
-}
-
-// TestStorage verifies connectivity to the live object storage by checking the
-// configured bucket exists. System-admin only.
+// TestStorage checks that the active storage provider is reachable and its
+// bucket (container, directory) usable. It only reads: the full
+// write-read-list-delete test of a provider is the owner's
+// POST /admin/storage/providers/{id}/test. System-admin only.
 func (h *AdminHandler) TestStorage(w http.ResponseWriter, r *http.Request) {
-	if h.storageMgr == nil || !h.storageMgr.IsS3() {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success": false,
-			"message": "object storage is not configured (using local filesystem)",
-		})
+	if h.storageMgr == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": "object storage is not available in this process"})
+		return
+	}
+	id, p, err := h.storageMgr.Active()
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error()})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	start := time.Now()
-	exists, err := h.storageMgr.BucketExists(ctx, h.bucket)
+	err = p.ValidateBucket(ctx)
 	elapsed := time.Since(start)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error(), "response_time": elapsed.String()})
+		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": err.Error(), "provider_id": id, "kind": p.Kind(), "response_time": elapsed.String()})
 		return
 	}
-	if !exists {
-		writeJSON(w, http.StatusOK, map[string]any{"success": false, "message": fmt.Sprintf("connected, but bucket %q does not exist", h.bucket), "response_time": elapsed.String()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("Connected; bucket %q is reachable", h.bucket), "response_time": elapsed.String()})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": fmt.Sprintf("Connected to the active %s storage", p.Kind()), "provider_id": id, "kind": p.Kind(), "response_time": elapsed.String()})
 }
 
-// GetStorageConfig returns the current object-storage settings with the secret
-// key masked. The bucket is read-only at runtime (changing it would strand
-// existing attachments), so the editor shows it but does not send changes.
+// GetStorageConfig summarizes the active storage provider: its kind, name
+// and non-secret location settings, and only whether a secret is set.
+// Providers are listed and managed under /admin/storage.
 func (h *AdminHandler) GetStorageConfig(w http.ResponseWriter, r *http.Request) {
-	sc := h.currentStorageConfig(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"endpoint":       sc.Endpoint,
-		"access_key":     sc.AccessKey,
-		"bucket":         sc.Bucket,
-		"use_ssl":        sc.UseSSL,
-		"has_secret_key": sc.SecretKey != "",
-	})
+	if h.storageAdmin == nil {
+		writeError(w, http.StatusServiceUnavailable, "storage administration is not available")
+		return
+	}
+	list, err := h.storageAdmin.List(r.Context())
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	for _, v := range list {
+		if !v.Active {
+			continue
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"provider_id":       v.ID,
+			"kind":              v.Kind,
+			"name":              v.Name,
+			"endpoint":          v.Config.Endpoint,
+			"access_key":        v.Config.AccessKeyID,
+			"bucket":            v.Config.Bucket,
+			"region":            v.Config.Region,
+			"path":              v.Config.Path,
+			"use_ssl":           v.Config.UseSSL,
+			"has_secret_key":    len(v.SecretSet) > 0,
+			"managed_by_config": v.ManagedByConfig,
+		})
+		return
+	}
+	writeError(w, http.StatusNotFound, "no active storage provider")
 }
 
-// UpdateStorageConfig persists new object-storage settings and broadcasts a
-// reload so every process (api + smtpd) rebuilds its storage client live. The
-// new config is verified (connect + bucket) before it is saved, so bad
-// credentials are rejected without disturbing the running backend. The bucket is
-// preserved from the current config; an empty secret key keeps the stored one.
-func (h *AdminHandler) UpdateStorageConfig(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Endpoint  string `json:"endpoint"`
-		AccessKey string `json:"access_key"`
-		SecretKey string `json:"secret_key"`
-		UseSSL    bool   `json:"use_ssl"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if in.Endpoint == "" {
-		writeError(w, http.StatusBadRequest, "endpoint is required")
-		return
-	}
-	if in.AccessKey == "" {
-		writeError(w, http.StatusBadRequest, "access key is required")
-		return
-	}
-
-	cur := h.currentStorageConfig(r.Context())
-	if cur.Bucket == "" {
-		writeError(w, http.StatusBadRequest, "no bucket configured; set BB_MINIO_BUCKET and restart before editing storage here")
-		return
-	}
-	secret := in.SecretKey
-	if secret == "" {
-		secret = cur.SecretKey // unchanged
-	}
-	newCfg := config.MinIOConfig{
-		Endpoint:  in.Endpoint,
-		AccessKey: in.AccessKey,
-		SecretKey: secret,
-		Bucket:    cur.Bucket, // immutable at runtime
-		UseSSL:    in.UseSSL,
-	}
-
-	// Verify before persisting: NewS3 connects and ensures the bucket. On
-	// failure nothing is saved and the running backend is untouched.
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-	defer cancel()
-	if _, err := storage.NewS3(ctx, newCfg); err != nil {
-		writeError(w, http.StatusBadRequest, "could not connect to storage: "+err.Error())
-		return
-	}
-	if err := h.sysConfig.Set(r.Context(), "storage", newCfg); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save storage config")
-		return
-	}
-	// Broadcast: every process (including this one) reloads its storage client.
-	if err := cfgsync.Publish(r.Context(), h.rdb, "storage"); err != nil {
-		slog.Error("failed to publish storage reload", "error", err)
-	}
-	auditRecordEnhanced(r, uuid.Nil, "admin.storage_config_updated", "config", uuid.Nil, "storage",
-		map[string]any{"endpoint": newCfg.Endpoint, "bucket": newCfg.Bucket, "use_ssl": newCfg.UseSSL})
-	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+// UpdateStorageConfig is retired: storage providers are changed only by the
+// platform owner, with re-verification and a connection test, through
+// /admin/storage/providers.
+func (h *AdminHandler) UpdateStorageConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusGone, map[string]any{
+		"error": "storage settings are managed by the platform owner under /api/v1/admin/storage/providers",
+		"code":  "moved",
+		"see":   "/api/v1/admin/storage/providers",
+	})
 }
 
 // adminUserUpdateRequest is the body of PATCH /admin/users/{userId}
@@ -479,6 +444,8 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, service.ErrLastSystemAdmin):
 			writeError(w, http.StatusConflict, "cannot remove the last system admin: make another user a system admin first")
+		case errors.Is(err, service.ErrPlatformOwner):
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "platform_owner"})
 		case errors.Is(err, postgres.ErrNotFound):
 			writeError(w, http.StatusNotFound, "user not found")
 		default:

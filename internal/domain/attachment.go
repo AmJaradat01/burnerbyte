@@ -18,6 +18,10 @@ type Attachment struct {
 	ContentType string    `json:"content_type"`
 	SizeBytes   int64     `json:"size_bytes"`
 	StorageKey  string    `json:"-"`
+	// ProviderID is the storage provider holding the object
+	// (storage_providers.id). Reads and deletes go to it, whichever provider
+	// is active now.
+	ProviderID  uuid.UUID `json:"-"`
 	CreatedAt   time.Time `json:"created_at"`
 	DownloadURL string    `json:"download_url,omitempty"`
 }
