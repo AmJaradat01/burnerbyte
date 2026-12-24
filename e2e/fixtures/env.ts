@@ -32,9 +32,10 @@ export const WEBHOOK_HOST = env("E2E_WEBHOOK_HOST", "");
 export const WEBHOOK_TLS_CERT = env("E2E_WEBHOOK_TLS_CERT", "");
 export const WEBHOOK_TLS_KEY = env("E2E_WEBHOOK_TLS_KEY", "");
 
-/** A MinIO the API and smtpd reach at an allowed private address, with
- *  credentials that may create buckets: the second storage provider the
- *  suite adds through the settings UI. */
+/** The stack's MinIO at the endpoint the API and smtpd are configured with
+ *  (trusted as the deployment's own storage, so no private range has to be
+ *  allowed), with credentials that may create buckets: the second storage
+ *  provider the suite adds through the settings UI. */
 export const STORAGE_ENDPOINT = env("E2E_STORAGE_ENDPOINT", "minio:9000");
 export const STORAGE_ACCESS_KEY = env("E2E_STORAGE_ACCESS_KEY", "bbe2e-root");
 export const STORAGE_SECRET_KEY = env("E2E_STORAGE_SECRET_KEY", "bbe2e-root-secret");

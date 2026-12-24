@@ -51,12 +51,11 @@ MINIO_IMAGE=burnerbyte-minio:2026-02-12-7aac2a2c.1
 PG_PASSWORD=burnerbyte-e2e
 MINIO_USER=bbe2e-root
 MINIO_PASSWORD=bbe2e-root-secret
-# The second storage provider the suite adds through the settings UI is a
-# bucket of its own on the stack's MinIO, reached at a private address that
-# only these Docker ranges allow (security.storage_allowed_cidrs). Loopback
-# can never be allowed, and 10.0.0.0/8 stays refused for the SSRF tests.
-STORAGE_CIDRS="172.16.0.0/12,192.168.0.0/16"
-# The second bucket the suite moves stored files to (storage-migration.spec.ts).
+# The suite's other storage providers are buckets of their own on the
+# stack's MinIO, at the endpoint the API and smtpd are configured with, which
+# the SSRF guard trusts as the deployment's own storage: no address range is
+# allowed in security.storage_allowed_cidrs, as in a default install.
+# The second bucket the suite moves stored files to (storage-providers.spec.ts).
 ARCHIVE_BUCKET=burnerbyte-archive
 ARCHIVE_USER=bbe2e-archive
 ARCHIVE_PASSWORD=bbe2e-archive-secret
@@ -132,6 +131,7 @@ suite_env() {
   export E2E_MAILPIT_URL="http://localhost:$MAILPIT_PORT"
   export E2E_WEBHOOK_HOST="$host"
   export E2E_WEBHOOK_TLS_CERT="$STATE/tls/receiver.pem" E2E_WEBHOOK_TLS_KEY="$STATE/tls/receiver-key.pem"
+  # Root credentials, which may create the bucket the settings UI test adds.
   export E2E_STORAGE_ACCESS_KEY="$MINIO_USER" E2E_STORAGE_SECRET_KEY="$MINIO_PASSWORD"
   export E2E_ARCHIVE_BUCKET="$ARCHIVE_BUCKET"
   if [ "$MODE" = compose ]; then
@@ -143,8 +143,7 @@ suite_env() {
   else
     export E2E_ARCHIVE_ENDPOINT="127.0.0.1:$MINIO_PORT" E2E_ARCHIVE_ACCESS_KEY="$MINIO_USER" E2E_ARCHIVE_SECRET_KEY="$MINIO_PASSWORD"
     export E2E_MAILER_HOST=127.0.0.1 E2E_MAILER_PORT="$MAILPIT_SMTP_PORT"
-    E2E_STORAGE_ENDPOINT="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PROJECT-minio"):9000"
-    export E2E_STORAGE_ENDPOINT
+    export E2E_STORAGE_ENDPOINT="127.0.0.1:$MINIO_PORT"
     E2E_DATABASE_URL="$(cat "$STATE/database_url")"
     export E2E_DATABASE_URL
   fi
@@ -158,7 +157,6 @@ compose_env() {
   export POSTGRES_PASSWORD="$PG_PASSWORD"
   export E2E_PG_PORT="$PG_PORT" E2E_MAILPIT_PORT="$MAILPIT_PORT"
   export E2E_DIR="$E2E" E2E_TLS_DIR="$STATE/tls" E2E_WEBHOOK_HOST
-  export E2E_STORAGE_ALLOWED_CIDRS="$STORAGE_CIDRS"
   # Root credentials the suite's second provider signs in with.
   export MINIO_ROOT_USER="$MINIO_USER" MINIO_ROOT_PASSWORD="$MINIO_PASSWORD"
   export E2E_ARCHIVE_BUCKET="$ARCHIVE_BUCKET" E2E_ARCHIVE_ACCESS_KEY="$ARCHIVE_USER" E2E_ARCHIVE_SECRET_KEY="$ARCHIVE_PASSWORD"
@@ -263,7 +261,6 @@ local_up() {
     . "$E2E/stack.env"
     set +a
     export BB_SECURITY_WEBHOOK_ALLOWED_CIDRS="$host/32" SSL_CERT_FILE="$STATE/tls/ca.pem"
-    export BB_SECURITY_STORAGE_ALLOWED_CIDRS="$STORAGE_CIDRS"
     cd "$STATE"
     nohup "$STATE/bin/api" > "$STATE/logs/api.log" 2>&1 & echo $! > "$STATE/api.pid"
     nohup "$STATE/bin/smtpd" > "$STATE/logs/smtpd.log" 2>&1 & echo $! > "$STATE/smtpd.pid"
