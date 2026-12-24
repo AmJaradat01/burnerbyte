@@ -4,6 +4,274 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.30
+
+### Storage providers and the platform owner
+
+Nothing to do to keep working as before: the storage you use today becomes
+the provider named **Bundled storage**, every existing attachment is recorded
+as stored on it, and it stays active. What changes is who can change storage,
+and how.
+
+**The platform owner.** Storage is now changed by one account, the platform
+owner, not by every system admin. Migration `000065` picks it:
+
+1. the account that completed the setup wizard (`setup_state.completed_by`),
+   if it is still a system admin (recorded as `assigned_via = setup`);
+2. otherwise the oldest system admin by creation time (recorded as
+   `oldest_admin`; the migration prints which account it chose as a
+   `NOTICE`);
+3. no one, if setup was never completed. The account that completes the
+   wizard becomes the owner.
+
+Check who it is with `GET /api/v1/admin/storage/owner`, or in SQL:
+
+```sql
+SELECT u.email, o.assigned_via, o.since FROM platform_owner o JOIN users u ON u.id = o.user_id;
+```
+
+The owner hands the role to another system admin with
+`POST /api/v1/admin/storage/owner/transfer` (their password, and the new
+owner's email typed back); both are emailed and the change is audited
+(`admin.platform_owner_transferred`). The database keeps exactly one owner,
+always a system admin: the owner cannot be demoted or deleted until the role
+has been transferred (account deletion lists it as a blocker), and of two
+transfers started at once one wins and the other is refused with
+`owner_changed`. Other system admins keep read access to storage: the
+provider list, usage, the owner and the read-only connection check.
+
+**Every change is protected.** Adding, editing, activating and removing a
+provider, and transferring the owner role, need the owner's password again
+(the same re-verification and failure limit as password changes,
+`security.reauth_max_failures`). Activating and removing also need the
+provider's name typed back, and a transfer the new owner's email. Each change
+is audited (`admin.storage_provider_created`, `_updated`, `_activated`,
+`_removed`, critical severity) and the owner is emailed. Credentials are
+encrypted with `encryption.key` (saving a credential without one is refused),
+never returned by the API (only which secret fields are set), and never
+logged. A provider is saved only after a real connection test passes: the
+bucket is checked, and a small object under `.burnerbyte-probe/` is written,
+read back, found in a listing and deleted. Tests are rate-limited
+(`rate_limit.storage_test`, 10 per minute per user).
+
+**Endpoints are checked for SSRF.** A provider's endpoint (and an Azure
+connection string's endpoints) must resolve to public addresses, checked
+when it is saved and again on every connection. Loopback, link-local
+(including the cloud metadata service) and multicast are always refused;
+private ranges only when listed in `security.storage_allowed_cidrs`
+(`BB_SECURITY_STORAGE_ALLOWED_CIDRS`). This is not applied to the bootstrap
+provider while it is configured by file or environment (you chose that
+address), nor to local-disk providers, whose path may not be a system
+directory.
+
+**The API.** Everything is under `/api/v1/admin/storage/` (the full reference
+is the OpenAPI document):
+
+| Call | Who |
+|---|---|
+| `GET providers`, `GET providers/{id}`, `GET usage`, `GET kinds`, `GET owner` | any system admin |
+| `POST providers` (`kind`, `name`, `config`, `secret`, `password`) | owner |
+| `PATCH providers/{id}` (any of `name`, `kind`, `config`, `secret`; a secret field left out keeps the stored one) | owner |
+| `POST providers/test` (unsaved settings), `POST providers/{id}/test` | owner |
+| `POST providers/{id}/activate` (`password`, `confirm`: the name) | owner |
+| `DELETE providers/{id}` (`password`, `confirm`) | owner |
+| `POST owner/transfer` (`user_id`, `password`, `confirm`: the new owner's email) | owner |
+
+`PUT /admin/config/storage`, the 1.29 storage editor, now answers `410 Gone`
+and points at these endpoints; `GET /admin/config/storage` and
+`POST /admin/infra/test-storage` remain as a read-only summary and check of
+the active provider. API keys cannot call any of them.
+
+**Several providers at once.** Exactly one provider is active and receives
+new attachments. Every attachment records the provider it was written to,
+and is read, downloaded and deleted there, whichever provider is active now.
+So activating a new provider does not move or break old attachments; they
+stay where they are until they expire. A provider cannot be removed while it
+is active, holds attachments, or has objects waiting to be deleted from it
+(the refusal gives the counts). Moving existing files between providers is
+not part of 1.30. Downloads use a short-lived signed link straight to the
+provider where it can sign one, and otherwise go through the API
+(`/emails/{id}/attachments/{aid}/content`); set `storage.signed_links: false`
+(`BB_STORAGE_SIGNED_LINKS=false`) to always serve through the API, for example
+when browsers cannot reach the provider.
+
+**Configuration file or database: which wins.** The `minio:` section and
+`BB_MINIO_*` keep configuring the bootstrap provider, as before, and changes
+there apply at the next start. Whether it is MinIO (an endpoint is
+configured) or the local `./data/attachments` directory (none is) is decided
+the first time 1.30 starts and recorded, so a later change of configuration
+cannot make the app look for existing objects on a different kind of store.
+Settings the 1.29 editor saved in the database (the `storage` row of
+`system_config`) still apply on top of the file. Once the owner saves the
+bootstrap provider's settings through the API, the database copy wins from
+then on and the `minio:` section is no longer read for it (its endpoint is
+then subject to the SSRF check like any other, so a bundled MinIO on the
+Docker network needs that network listed in `storage_allowed_cidrs`). Every
+other provider lives only in the database. A change made through the API is
+broadcast, and the API and smtpd processes rebuild their clients without a
+restart.
+
+**The setup wizard** can choose the first provider (API only in this
+release): `GET /api/v1/setup/storage/kinds` lists the kinds, and
+`/setup/test-storage` and the `storage` step of `/setup/complete` take
+`{kind, name, config, secret}`. Leaving the step out, or `kind: bundled`,
+keeps the bundled storage. Any other choice is SSRF-checked and tested before
+anything is written, and is saved and activated in the same transaction that
+completes setup. The 1.29 body (`endpoint`, `access_key`, `secret_key`,
+`bucket`, `use_ssl`) is still accepted.
+
+### Setting up each kind of provider
+
+Each provider needs a bucket (container, for Azure) that exists. Turning on
+`create_bucket` lets BurnerByte create it, which needs a broader permission
+than the ones below; it is simpler to create the bucket yourself. Keep the
+bucket private: downloads are signed per request. Use a bucket for
+BurnerByte alone, since the orphan sweep deletes objects under
+`attachments/` that no attachment refers to. The permissions below are what
+BurnerByte uses: check, put, get, list and delete objects, and sign
+download links.
+
+**MinIO** (`kind: minio`): `endpoint` (`host:port` or a URL), `use_ssl`,
+`bucket`, `access_key_id` and `secret.secret_access_key`. A least-privilege
+MinIO policy is the S3 one below with your bucket name; the bundled stack's
+`minio-init` job already creates such a user.
+
+**Local disk** (`kind: local`): `path`, a directory the API and smtpd
+processes can both write (on a shared volume when they run in separate
+containers). System directories (`/proc`, `/sys`, `/dev`, `/etc`, `/boot`,
+`/bin`, `/sbin`, `/lib`, `/lib64`, `/usr`) are refused. Downloads always go through the
+API.
+
+**AWS S3** (`kind: s3`): `region`, `bucket`, and either `auth_mode:
+access_key` with `access_key_id`, `secret.secret_access_key` (and
+`secret.session_token` for temporary keys), or `auth_mode: default_chain`,
+which uses the environment (`AWS_ACCESS_KEY_ID`...), the shared credentials
+file, then the role of the EC2 instance, ECS task or EKS service account
+(IRSA). `endpoint` is only for S3-compatible services; `addressing` is
+`auto` (virtual-hosted, path-style for dotted names), `path` or `virtual`.
+The policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BurnerByteBucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::YOUR-BUCKET"
+    },
+    {
+      "Sid": "BurnerByteObjects",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::YOUR-BUCKET/*"
+    }
+  ]
+}
+```
+
+`s3:ListBucket` also covers the bucket check (`HeadBucket`), and
+`s3:DeleteObject` the batch delete; `s3:AbortMultipartUpload` lets a failed
+upload of a large attachment clean up its parts. Add `s3:CreateBucket` only if you turn on
+`create_bucket`. With SSE-KMS, the role also needs `kms:GenerateDataKey` and
+`kms:Decrypt` on the key.
+
+**Cloudflare R2** (`kind: r2`): `account_id` (the 32-character ID in the
+dashboard), `bucket`, `access_key_id` and `secret.secret_access_key` from an
+R2 API token, and optionally `jurisdiction` (`eu` or `fedramp`) for a bucket
+created in one. The endpoint is
+`https://<account_id>.r2.cloudflarestorage.com` and the region `auto`; you do
+not enter them. Create the token under **R2 → Manage R2 API Tokens** with the
+**Object Read & Write** permission, limited to the BurnerByte bucket. Signed
+download links go to the account endpoint, so no public bucket or custom
+domain is needed.
+
+**Azure Blob Storage** (`kind: azure`): `account_name`, `bucket` (the
+container), and one `auth_mode`:
+
+- `shared_key`: `secret.account_key`. Simple, but the key grants the whole
+  account; prefer the others.
+- `sas`: `secret.sas_token`, a service SAS on the container with the read,
+  add, create, write, delete and list permissions (`racwdl`), HTTPS only.
+  Download links then go through the API, since a SAS cannot sign new ones.
+  Renew the token before it expires (edit the provider with the new one).
+- `connection_string`: `secret.connection_string`; its `BlobEndpoint` is
+  SSRF-checked.
+- `default_credential`: azidentity's DefaultAzureCredential (managed identity,
+  workload identity, or the `AZURE_*` environment variables). Assign the
+  identity **Storage Blob Data Contributor** on the container. Signed links
+  use a user delegation key, which needs the
+  `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`
+  permission at the storage account (it is in **Storage Blob Delegator**);
+  without it downloads go through the API.
+
+`endpoint` overrides `https://<account>.blob.core.windows.net` (sovereign
+clouds).
+
+**Google Cloud Storage** (`kind: gcs`): `bucket`, and one `auth_mode`:
+
+- `service_account`: `secret.service_account_json`, a key of a service
+  account. Signed links are signed with the key.
+- `adc`: Application Default Credentials (GKE workload identity, the
+  metadata server of a VM, `GOOGLE_APPLICATION_CREDENTIALS`). Signed links use
+  the IAM `signBlob` API, which needs **Service Account Token Creator** on the
+  service account itself; without it downloads go through the API.
+
+Grant the service account **Storage Object User**
+(`roles/storage.objectUser`) on the bucket: create, get, list and delete
+objects, nothing at project level. `project_id` is needed only with
+`create_bucket`, which also needs `storage.buckets.create`.
+
+### Migrations and locking
+
+`000064` creates `storage_providers` with the bootstrap provider, and adds
+`provider_id` to `attachments` and `storage_deletion_queue`; `000065` creates
+`platform_owner` and picks the owner; `000066` validates the attachments
+foreign key; `000067` builds `idx_attachments_provider_id` with `CREATE INDEX
+CONCURRENTLY`. None rewrites `attachments`: the column is added with a
+constant default (a catalog change), the foreign key is added `NOT VALID` and
+validated in its own migration under a lock that does not block reads or
+writes, and the index is built concurrently.
+
+Measured on PostgreSQL 16 with 200,000 attachment rows (20,000 emails), while
+a reader and a writer hit `attachments` every 5 ms; three runs, times include
+starting the `migrate` command:
+
+| Migration | Took | Longest read wait | Longest write wait |
+|---|---|---|---|
+| 000064 | 66–101 ms | 10 ms | 9 ms |
+| 000065 | 110–118 ms | 8 ms | 10 ms |
+| 000066 | 180–193 ms | 3 ms | 9 ms |
+| 000067 | 135–262 ms | 12 ms | 12 ms |
+
+The only exclusive lock (`000064`'s `ALTER TABLE attachments`) is held for
+milliseconds, but it has to wait for transactions already using the table, and
+queries queue behind it while it waits: run the upgrade when no long
+transaction or report is running against `attachments`. If `000067` is
+interrupted it leaves an invalid index: `DROP INDEX CONCURRENTLY
+idx_attachments_provider_id;` and run the migrations again.
+
+### Rolling back
+
+Before going back to 1.29, make the bootstrap provider active again and make
+sure every attachment is on it (`GET /admin/storage/usage`): the down
+migration of `000064` drops the provider columns, and 1.29 looks for every attachment on
+its one configured backend, so attachments on other providers would no longer
+be found (their objects are left in place). Then run the down migrations to
+`000063` with the 1.30 `migrate` files, and start 1.29. Its storage editor
+works again from the `minio:` settings; settings saved through the 1.30 API
+are dropped with the table.
+
+### Testing against real clouds
+
+The provider contract suite runs in CI against MinIO, R2-style configuration
+on MinIO, Azurite and fake-gcs-server. To run it against real accounts, set
+the variables listed in `internal/storage/realcloud_test.go`
+(`BB_REALCLOUD_S3_*`, `BB_REALCLOUD_R2_*`, `BB_REALCLOUD_AZURE_*`,
+`BB_REALCLOUD_GCS_*`) and run `go test -run RealCloud ./internal/storage/`.
+They write and delete objects under a random prefix of a bucket you name.
+
 ## 1.29
 
 ### MinIO is built from source

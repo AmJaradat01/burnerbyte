@@ -23,6 +23,13 @@ redis:
   url: redis://:burnerbyte-redis@localhost:6379/0
   max_retries: 3
 
+# The bootstrap storage provider ("Bundled storage"). Since 1.30 storage
+# providers (MinIO, local disk, AWS S3, Cloudflare R2, Azure Blob Storage,
+# Google Cloud Storage) are managed by the platform owner through the admin
+# API; this section keeps configuring the provider every install starts with,
+# until the owner saves its settings through the API, after which the
+# database copy wins. Whether it is MinIO or a local directory is fixed the
+# first time 1.30 starts. See UPGRADING.md, "Storage providers".
 minio:
   # Leave endpoint empty to store attachments on the local filesystem
   # (./data/attachments). localhost:9000 is what `make docker-infra` starts; an
@@ -33,6 +40,14 @@ minio:
   secret_key: "CHANGE_ME"
   bucket: burnerbyte
   use_ssl: false
+
+storage:
+  # Downloads use a short-lived signed link straight to the provider where
+  # the provider supports one (MinIO, S3, R2, Azure, GCS with a service-account
+  # key). false always serves attachments through the API
+  # (/api/v1/emails/{id}/attachments/{aid}/content), e.g. when the provider is
+  # not reachable from users' browsers.
+  signed_links: true
 
 jwt:
   secret: "CHANGE_ME_TO_RANDOM_64_CHARS"
@@ -160,6 +175,7 @@ rate_limit:
   token: 10             # email verification + password reset per minute per IP
   verification_resend: 5 # "resend verification email" per hour per IP
   public: 120           # unauthenticated reads (roles, invite preview, setup/SSO/demo status, API docs) per minute per IP
+  storage_test: 10      # storage connection tests per minute per user (each writes, reads and deletes a probe object)
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 
@@ -284,6 +300,13 @@ security:
   # (including the cloud metadata service), multicast and broadcast can never
   # be listed. Env: BB_SECURITY_WEBHOOK_ALLOWED_CIDRS="10.20.0.0/16,fd00:1::/64".
   webhook_allowed_cidrs: []
+  # The same for storage providers added through the admin API or the setup
+  # wizard: internal ranges their endpoints may use, e.g. ["10.20.0.0/16"] for
+  # a MinIO on your network, or the Docker network of the bundled MinIO once
+  # its settings are saved through the API. The bootstrap provider while it is
+  # configured here, and local-disk providers, are not checked. Env:
+  # BB_SECURITY_STORAGE_ALLOWED_CIDRS="10.20.0.0/16".
+  storage_allowed_cidrs: []
 
 workers:
   dns_recheck_interval: 1h
