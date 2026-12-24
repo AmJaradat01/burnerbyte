@@ -48,8 +48,9 @@ export function FilesTable({ rows, providers, selection, selectable, onToggleRow
   );
 
   return (
-    <div aria-busy={busy || undefined} className={cn("transition-opacity", busy && "opacity-60")}>
-      <div className="hidden md:block">
+    <div aria-busy={busy || undefined} className={cn("@container transition-opacity", busy && "opacity-60")}>
+      {/* The table needs about 52rem; narrower cards get the list. */}
+      <div className="hidden @min-[52rem]:block">
         <Table>
           <TableHeader>
             <TableRow>
@@ -101,7 +102,7 @@ export function FilesTable({ rows, providers, selection, selectable, onToggleRow
         </Table>
       </div>
 
-      <ul className="divide-y md:hidden" aria-label="Stored files">
+      <ul className="divide-y @min-[52rem]:hidden" aria-label="Stored files">
         {selectable && rows.length > 0 && (
           <li className="flex items-center gap-3 py-2">
             <SelectCheckbox checked={state === "all"} indeterminate={state === "some"} onToggle={onTogglePage}

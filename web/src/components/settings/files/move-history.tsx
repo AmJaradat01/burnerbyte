@@ -23,8 +23,8 @@ export function MoveHistory({ moves, selectedId, onSelect }: {
         {moves.length === 0 ? (
           <p className="text-sm text-muted-foreground">No files have been moved yet.</p>
         ) : (
-          <>
-            <div className="hidden md:block">
+          <div className="@container">
+            <div className="hidden @min-[46rem]:block">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -45,7 +45,7 @@ export function MoveHistory({ moves, selectedId, onSelect }: {
                       <TableCell><Badge variant={stateTone(m.state)}>{m.mode === "new_files_only" ? "New files only" : STATE_LABELS[m.state]}</Badge></TableCell>
                       <TableCell className="text-right tabular-nums">{m.mode === "move" ? `${m.moved_items.toLocaleString("en-US")} / ${m.total_items.toLocaleString("en-US")}` : "—"}</TableCell>
                       <TableCell className="text-right tabular-nums">{m.mode === "move" ? formatBytes(m.moved_bytes) : "—"}</TableCell>
-                      <TableCell className="text-xs text-muted-foreground">{m.mode === "move" ? deletionSummary(m) : "—"}</TableCell>
+                      <TableCell className="min-w-40 whitespace-normal text-xs text-muted-foreground">{m.mode === "move" ? deletionSummary(m) : "—"}</TableCell>
                       <TableCell className="text-right">
                         {m.mode === "move" && (
                           <Button variant="ghost" size="sm" onClick={() => onSelect(m.id)} aria-pressed={m.id === selectedId}>Details</Button>
@@ -56,7 +56,7 @@ export function MoveHistory({ moves, selectedId, onSelect }: {
                 </TableBody>
               </Table>
             </div>
-            <ul className="divide-y md:hidden">
+            <ul className="divide-y @min-[46rem]:hidden">
               {moves.map((m) => (
                 <li key={m.id} className="flex items-start justify-between gap-3 py-3">
                   <div className="min-w-0 space-y-1">
@@ -75,7 +75,7 @@ export function MoveHistory({ moves, selectedId, onSelect }: {
                 </li>
               ))}
             </ul>
-          </>
+          </div>
         )}
       </CardContent>
     </Card>
