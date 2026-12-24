@@ -194,6 +194,16 @@ jobs:
           done
       - name: Owner flow against MinIO
         run: go test -race -count=1 -v -run 'TestIntegration_StorageAdmin_EndToEndOnS3' ./internal/handler/
+      # Moving stored files between real providers, in both directions, with
+      # crash recovery, pause/cancel, checksum failures and live downloads.
+      - name: Moves between providers
+        shell: bash
+        run: go test -race -count=1 -v -run 'TestIntegration_StorageMove' ./internal/worker/ 2>&1 | tee storage-move.log
+      - name: Every move direction ran
+        run: |
+          for p in local-to-local local-to-minio minio-to-local minio-to-azure azure-to-minio local-to-azure; do
+            grep -q -- "--- PASS: TestIntegration_StorageMove_BetweenProviders/$p " storage-move.log || { echo "move $p did not pass"; exit 1; }
+          done
       - name: Emulator logs
         if: failure()
         run: |
