@@ -87,7 +87,7 @@ never returned by the API (only which secret fields are set), and never
 logged. A provider is saved only after a real connection test passes: the
 bucket is checked, and a small object under `.burnerbyte-probe/` is written,
 read back, found in a listing and deleted. Tests are rate-limited
-(`rate_limit.storage_test`, 10 per minute per user).
+(`rate_limit.storage_test`, 10 per minute per client IP).
 
 **Endpoints are checked for SSRF.** A provider's endpoint (and an Azure
 connection string's endpoints) must resolve to public addresses, checked

@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Fixed
+- **`rate_limit.storage_test` is documented as it works**: per minute per client IP, covering storage connection tests and starting a move. `config.example.yaml`, `.env.example` and UPGRADING.md said per user.
+
 ## v1.30.0 (December 2026) — Storage providers (S3, R2, Azure, GCS), a platform owner, moving stored files and an event outbox
 
 ### Security
