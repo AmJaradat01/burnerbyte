@@ -425,9 +425,12 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		return err
 	}
 	title, body := realtime.EmailNotification(rt.FromAddress, rt.Subject)
-	notifInbox := inbox.ID
-	side := []postgres.EmailSideWrite{
-		h.notifications.CreateWithEmail(inbox.CreatedBy, EventEmailReceived, title, body, &notifInbox),
+	var side []postgres.EmailSideWrite
+	// An inbox whose creator was deleted (created_by set to NULL) has no one
+	// to notify.
+	if inbox.CreatedBy != uuid.Nil {
+		notifInbox := inbox.ID
+		side = append(side, h.notifications.CreateWithEmail(inbox.CreatedBy, EventEmailReceived, title, body, &notifInbox))
 	}
 	if h.outboxRepo != nil {
 		side = append(side, h.outboxRepo.InsertWithEmail(ev))

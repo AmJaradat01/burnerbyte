@@ -584,3 +584,26 @@ func TestIntegration_CountFolderAppliesStoredCounts(t *testing.T) {
 		t.Fatalf("%d count records left after the fold", n)
 	}
 }
+
+// An inbox whose creator was deleted: the email is stored with its events,
+// without a notification (no one to notify) and with an audit entry that has
+// no actor.
+func TestIntegration_OutboxInboxWithoutCreator(t *testing.T) {
+	r := newOutboxRig(t)
+	mustExecT(t, r.pool, `UPDATE inboxes SET created_by = NULL WHERE id = $1`, r.inboxID)
+	_ = r.handler.inboxRepoRedis.Delete(context.Background(), r.addr)
+	id, err := r.deliver(t)
+	if err != nil {
+		t.Fatalf("delivery to an inbox without a creator: %v", err)
+	}
+	r.waitDone(t, id)
+	if n := r.auditCount(t, id); n != 1 {
+		t.Fatalf("%d audit entries, want 1", n)
+	}
+	if n := countT(t, r.pool, `SELECT COUNT(*) FROM audit_logs WHERE id = $1 AND actor_id IS NULL`, EmailEventID(id)); n != 1 {
+		t.Fatal("the audit entry should have no actor")
+	}
+	if n := countT(t, r.pool, `SELECT COUNT(*) FROM notifications WHERE inbox_id = $1`, r.inboxID); n != 0 {
+		t.Fatalf("%d notifications for an inbox without a creator", n)
+	}
+}

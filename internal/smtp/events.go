@@ -112,8 +112,11 @@ func (h *Handler) registerEmailEffects(p *outbox.Processor) {
 		}
 		// The inbox address is the resource name, for searchability. The
 		// subject is dropped by the recorder (audit logs keep no content).
-		actor := e.UserID
-		return nil, h.auditRecorder.RecordEvent(ctx, ev.ID, e.OrgID, &actor, EventEmailReceived, "email", e.EmailID, e.InboxAddress, map[string]any{
+		var actor *uuid.UUID
+		if e.UserID != uuid.Nil {
+			actor = &e.UserID
+		}
+		return nil, h.auditRecorder.RecordEvent(ctx, ev.ID, e.OrgID, actor, EventEmailReceived, "email", e.EmailID, e.InboxAddress, map[string]any{
 			"from": e.From, "subject": e.Subject, "inbox_id": e.InboxID.String(), "inbox_address": e.InboxAddress,
 		})
 	})
