@@ -47,9 +47,16 @@ test("a fresh install starts at the setup wizard and completes it", async ({ pag
   await page.getByLabel(/From address/).fill("noreply@e2e.test");
   await next.click();
 
-  // 4. Object storage: optional; the stack configures it through the environment.
-  await expect(page.getByText("Object Storage", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Skip" }).click();
+  // 4. Object storage: the bundled MinIO the stack configures is chosen
+  // already; its real write test passes, every step of it.
+  await expect(page.getByText(/becomes the platform owner/)).toBeVisible();
+  const bundled = page.getByRole("radio", { name: /Bundled MinIO/ });
+  await expect(bundled).toBeChecked();
+  await expect(page.getByRole("button", { name: "Skip" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText("Connection test passed")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("probe-result").getByRole("listitem")).toHaveCount(5);
+  await next.click();
 
   // 5. Domain
   await page.getByLabel("Domain name").fill(admin.domain);
@@ -65,6 +72,8 @@ test("a fresh install starts at the setup wizard and completes it", async ({ pag
   // 9. Review
   await expect(page.getByText(`${MAILER_HOST}:${MAILER_PORT}`)).toBeVisible();
   await expect(page.getByText(admin.domain)).toBeVisible();
+  await expect(page.getByText("Bundled MinIO")).toBeVisible();
+  await expect(page.getByText(`${admin.email} · platform owner`)).toBeVisible();
   await page.getByRole("button", { name: "Complete Setup" }).click();
 
   // Signed in and sent into the app.

@@ -4,16 +4,21 @@
 // internal endpoints are refused, and the owner role moves to another system
 // admin with both of them emailed.
 //
-// The tests never make another provider active: the api and smtpd processes
-// of the compose stack do not share a disk, and other tests store
-// attachments meanwhile. Switching the active provider is covered by the Go
-// handler tests against MinIO (internal/handler/storage_admin_integration_test.go).
+// The settings UI does the same: the owner adds a second bucket on the
+// stack's MinIO, tests it, saves it and makes it active; mail received then is
+// stored there and downloads; the bundled storage is made active again. Both
+// api and smtpd reach that MinIO, so tests running meanwhile keep working: a
+// file stays readable from the provider that holds it. A local-disk provider
+// is never made active, as the api and smtpd containers do not share a disk.
 
+import fs from "node:fs";
+import type { Page } from "@playwright/test";
 import { test, expect, signIn, uid } from "../fixtures/test";
-import { adminClient, adminCredentials } from "../fixtures/admin";
+import { adminClient, adminCredentials, orgId } from "../fixtures/admin";
 import { ApiError, call, login, register, type Client } from "../fixtures/api";
-import { PASSWORD } from "../fixtures/env";
+import { PASSWORD, STORAGE_ACCESS_KEY, STORAGE_ENDPOINT, STORAGE_SECRET_KEY } from "../fixtures/env";
 import { waitForMail } from "../fixtures/mailpit";
+import { sendMail } from "../fixtures/smtp";
 
 const BOOTSTRAP = "b0075742-0000-4000-8000-000000000001";
 
@@ -192,4 +197,172 @@ test("storage: the owner role moves to another system admin and back, with both 
   }
   const finalOwner = await owner.get<{ you_are_owner: boolean }>("/admin/storage/owner");
   expect(finalOwner.you_are_owner).toBe(true);
+});
+
+/** The provider's card in Settings → Storage. */
+function card(page: Page, name: string) {
+  return page.getByTestId("storage-provider").filter({ has: page.getByRole("heading", { name, exact: true }) });
+}
+
+/** Fills the typed confirmation, when asked, and the password, then confirms. */
+async function confirmIn(page: Page, action: string, phrase?: string) {
+  const dialog = page.getByRole("dialog").last();
+  if (phrase !== undefined) await dialog.getByLabel(/to confirm/).fill(phrase);
+  await dialog.getByLabel("Your password").fill(PASSWORD);
+  await dialog.getByRole("button", { name: action, exact: true }).click();
+}
+
+test("storage UI: the owner adds a second MinIO bucket, makes it active, and mail is stored and downloaded from it", async ({
+  page,
+  browser,
+  world,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await adminClient();
+  const { email: ownerEmail } = adminCredentials();
+  const { providers } = await owner.get<{ providers: Provider[] }>("/admin/storage/providers");
+  const boot = providers.find((p) => p.id === BOOTSTRAP)!;
+  const name = `Second bucket ${world.uid}`;
+  const bucket = `bb-e2e-${world.uid}`;
+
+  await signIn(page.context(), ownerEmail);
+  await page.goto("/settings?section=storage");
+  await expect(page.getByRole("button", { name: "Transfer ownership" })).toBeVisible();
+  await expect(card(page, boot.name).getByText("Active", { exact: true })).toBeVisible();
+
+  // Add: the form tests the settings for real before it can save them.
+  await page.getByRole("button", { name: "Add provider" }).click();
+  const form = page.getByRole("dialog");
+  // The options are cards around visually hidden radio buttons.
+  await form.getByText("MinIO", { exact: true }).click();
+  await expect(form.getByRole("radio", { name: /^MinIO/ })).toBeChecked();
+  await form.getByLabel("Name", { exact: true }).fill(name);
+  await form.getByLabel("Endpoint", { exact: true }).fill(STORAGE_ENDPOINT);
+  await form.getByLabel("Bucket", { exact: true }).fill(bucket);
+  await form.getByLabel("Access key ID", { exact: true }).fill(STORAGE_ACCESS_KEY);
+  await form.getByLabel("Secret access key", { exact: true }).fill(STORAGE_SECRET_KEY);
+  await form.getByRole("switch", { name: "Create the bucket if it is missing" }).click();
+  const save = form.getByRole("button", { name: "Save provider" });
+  await expect(save).toBeDisabled();
+  await form.getByRole("button", { name: "Test connection" }).click();
+  await expect(form.getByText("Connection test passed")).toBeVisible({ timeout: 20_000 });
+  await expect(form.getByRole("list", { name: "Test steps" }).getByRole("listitem")).toHaveCount(5);
+  await save.click();
+  await confirmIn(page, "Confirm and save");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  const added = card(page, name);
+  await expect(added).toBeVisible();
+  await expect(added.getByText("Secret set: secret access key")).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(STORAGE_SECRET_KEY);
+
+  // Activate: explained, the name typed back, the password re-entered.
+  await added.getByRole("button", { name: "Activate" }).click();
+  const activate = page.getByRole("dialog");
+  await expect(activate.getByText("New files go here.")).toBeVisible();
+  await expect(activate.getByText(/Existing files stay where they are/)).toBeVisible();
+  await expect(activate.getByRole("button", { name: "Activate", exact: true })).toBeDisabled();
+  await confirmIn(page, "Activate", name);
+  await expect(page.getByText(`${name} is now active`)).toBeVisible({ timeout: 20_000 });
+  await expect(added.getByText("Active", { exact: true })).toBeVisible();
+  const second = (await owner.get<{ providers: Provider[] }>("/admin/storage/providers")).providers.find((p) => p.name === name)!;
+
+  try {
+    // Mail through smtpd lands in the new bucket, and the API serves it back.
+    const inbox = await world.newInbox(`second-${world.uid}`);
+    const content = `stored in ${bucket}\n`;
+    const subject = `Second bucket ${world.uid}`;
+    await sendMail({ to: inbox.address, subject, text: "See the attachment.", attachments: [{ filename: "where.txt", content }] });
+    await expect
+      .poll(async () => {
+        const usage = await owner.get<{ providers: { id: string; objects: number }[] }>("/admin/storage/usage");
+        return usage.providers.find((u) => u.id === second.id)?.objects ?? 0;
+      }, { timeout: 20_000 })
+      .toBeGreaterThan(0);
+
+    const reader = await browser.newContext();
+    try {
+      await signIn(reader, world.user.email);
+      const mail = await reader.newPage();
+      await mail.goto(`/inboxes/${inbox.id}`);
+      await mail.getByRole("button", { name: new RegExp(subject) }).click();
+      const download = mail.waitForEvent("download");
+      await mail.getByRole("button", { name: "Download where.txt" }).click();
+      expect(fs.readFileSync(await (await download).path(), "utf8")).toBe(content);
+    } finally {
+      await reader.close();
+    }
+  } finally {
+    // The bundled storage takes new files again, through the UI.
+    await card(page, boot.name).getByRole("button", { name: "Activate" }).click();
+    await confirmIn(page, "Activate", boot.name);
+    await expect(page.getByText(`${boot.name} is now active`)).toBeVisible({ timeout: 20_000 });
+  }
+  const after = await owner.get<{ providers: Provider[] }>("/admin/storage/providers");
+  expect(after.providers.find((p) => p.active)!.id).toBe(BOOTSTRAP);
+
+  // It holds a file now, so it cannot be removed; the dialog says why.
+  await card(page, name).getByRole("button", { name: "Remove" }).click();
+  const remove = page.getByRole("dialog");
+  await expect(remove.getByText(/cannot be removed yet/)).toBeVisible();
+  await expect(remove.getByRole("button", { name: "Remove provider" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(remove).toHaveCount(0);
+});
+
+test("storage UI: another system admin sees it all read-only, with the owner named", async ({ page }) => {
+  const owner = await adminClient();
+  const { email: ownerEmail } = adminCredentials();
+  const other = await newSystemAdmin(owner, "storage-reader");
+
+  await signIn(page.context(), other.email);
+  await page.goto("/settings?section=storage");
+  await expect(page.getByText(/Read-only\./)).toBeVisible();
+  await expect(page.getByText(ownerEmail).first()).toBeVisible();
+  await expect(card(page, (await owner.get<{ providers: Provider[] }>("/admin/storage/providers")).providers.find((p) => p.id === BOOTSTRAP)!.name)).toBeVisible();
+  for (const action of ["Add provider", "Transfer ownership", "Activate", "Remove", "Edit", "Test"]) {
+    await expect(page.getByRole("button", { name: action, exact: true })).toHaveCount(0);
+  }
+
+  // Users management marks the owner and says why they cannot be deleted.
+  await owner.post(`/orgs/${await orgId()}/members/add`, { user_id: other.id, role: "member" });
+  await page.goto("/settings?section=users");
+  await page.getByRole("searchbox").or(page.getByPlaceholder(/search/i)).first().fill(ownerEmail);
+  const row = page.getByRole("row").filter({ hasText: ownerEmail });
+  await expect(row.getByTitle("Platform owner", { exact: true })).toHaveText("Owner");
+  await expect(row.getByRole("button", { name: /Delete user \(unavailable/ })).toBeDisabled();
+});
+
+test("storage UI: the owner hands the role to another system admin with the password, and the page turns read-only", async ({ page }) => {
+  const owner = await adminClient();
+  const { email: ownerEmail } = adminCredentials();
+  const next = await newSystemAdmin(owner, "ui-next-owner");
+  const before = await owner.get<{ owner: { user_id: string } }>("/admin/storage/owner");
+
+  await signIn(page.context(), ownerEmail);
+  await page.goto("/settings?section=storage");
+  await page.getByRole("button", { name: "Transfer ownership" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "New owner" }).click();
+  await page.getByRole("option", { name: new RegExp(next.email) }).click();
+  try {
+    // A wrong password is refused and announced; nothing moves.
+    await dialog.getByLabel(/to confirm/).fill(next.email);
+    await dialog.getByLabel("Your password").fill("not-the-password");
+    await dialog.getByRole("button", { name: "Transfer ownership" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("That password is not correct.");
+    expect((await owner.get<{ you_are_owner: boolean }>("/admin/storage/owner")).you_are_owner).toBe(true);
+
+    await confirmIn(page, "Transfer ownership");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByText(/Read-only\./)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add provider" })).toHaveCount(0);
+    await expect(page.getByText(next.email).first()).toBeVisible();
+  } finally {
+    const now = await owner.get<{ owner: { user_id: string } }>("/admin/storage/owner");
+    if (now.owner.user_id !== before.owner.user_id) {
+      await next.client.post("/admin/storage/owner/transfer", { user_id: before.owner.user_id, confirm: ownerEmail, password: PASSWORD });
+    }
+  }
+  expect((await owner.get<{ you_are_owner: boolean }>("/admin/storage/owner")).you_are_owner).toBe(true);
 });
