@@ -5,9 +5,9 @@ import { deadLetterEmailEvent } from "../fixtures/db";
 import { sendMail } from "../fixtures/smtp";
 
 // A received email's events go through smtpd's outbox; one whose effects kept
-// failing is dead-lettered and shown to the platform owner, who retries or
-// discards it from Settings → System → Event delivery.
-test("event delivery: the platform owner retries and discards undelivered events", async ({ page, world }) => {
+// failing is dead-lettered and shown to system admins, who retry or discard
+// it from Settings → Event delivery.
+test("event delivery: a system admin retries and discards undelivered events", async ({ page, world }) => {
   const inbox = await world.newInbox(`outbox-${world.uid}`);
   const subjects = [`Outbox retry ${world.uid}`, `Outbox discard ${world.uid}`];
   const ids: string[] = [];
@@ -32,7 +32,7 @@ test("event delivery: the platform owner retries and discards undelivered events
   await expect(world.user.client.get("/admin/outbox/dead")).rejects.toThrow(/403/);
 
   await signIn(page.context(), adminCredentials().email, adminCredentials().password);
-  await page.goto("/settings?section=system");
+  await page.goto("/settings?section=events");
   const section = page.getByRole("region", { name: "Event delivery" });
   await expect(section.getByRole("status")).toContainText(/could not be delivered/);
   const list = section.getByRole("list", { name: "Undelivered events" });

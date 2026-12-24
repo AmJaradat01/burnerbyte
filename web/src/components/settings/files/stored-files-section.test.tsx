@@ -76,7 +76,7 @@ describe("StoredFilesSection", () => {
     serve({ owner: false });
     renderWithClient(<StoredFilesSection />);
     expect((await screen.findAllByText("file-1.pdf")).length).toBeGreaterThan(0);
-    expect(screen.getByText(/only the platform owner \(owner@acme\.test\) can move them/i)).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent(/Read-only\. Only the platform owner, owner@acme\.test, can move stored files/);
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /new files only/i })).not.toBeInTheDocument();
     expect(await screen.findByText(/43 stored files · 120\.6 KB/)).toBeInTheDocument();

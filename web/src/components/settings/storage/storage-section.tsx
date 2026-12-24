@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { ExternalLink, HardDrive, Lock, Plus } from "lucide-react";
+import { ExternalLink, HardDrive, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -13,6 +13,7 @@ import { usePlatformOwner, useStorageProviders, useStorageUsage } from "@/hooks/
 import { consumeReauthResult } from "@/lib/reauth";
 import { STORAGE_OVERVIEW_DOCS_URL, storageErrorMessage, type StorageProvider } from "@/lib/storage-providers";
 import { OwnerCard } from "./owner-card";
+import { OwnerOnlyNote } from "./owner-only-note";
 import { ProviderCard } from "./provider-card";
 import { ProviderFormDialog, type ProviderFormMode } from "./provider-form-dialog";
 import { ActivateProviderDialog, RemoveProviderDialog, StoredFilesLink } from "./provider-actions";
@@ -90,17 +91,7 @@ export function StorageSection() {
           )}
         </div>
         <CardContent className="space-y-3">
-          {owner.data && !isOwner && (
-            <div className="flex gap-2 rounded-lg border bg-muted/40 p-3 text-sm" role="note">
-              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <p>
-                <span className="font-medium">Read-only.</span> Only the platform owner,{" "}
-                <span className="font-medium">{owner.data.owner.display_name || owner.data.owner.email}</span> (
-                <span className="font-mono">{owner.data.owner.email}</span>), can add, change, activate or remove storage
-                providers. Ask them to make a change, or to transfer the owner role to you.
-              </p>
-            </div>
-          )}
+          {owner.data && !isOwner && <OwnerOnlyNote owner={owner.data.owner} can="add, change, activate or remove storage providers" />}
 
           {providers.isLoading ? (
             <ul className="space-y-3" aria-label="Loading storage providers">

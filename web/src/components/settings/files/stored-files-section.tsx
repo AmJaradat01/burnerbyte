@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRightLeft, ChevronLeft, ChevronRight, FilePlus2, FolderOpen, HardDrive, Lock } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, ChevronRight, FilePlus2, FolderOpen } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -25,6 +25,7 @@ import { MoveDialog } from "./move-dialog";
 import { MoveHistory } from "./move-history";
 import { MovePanel } from "./move-panel";
 import { NewFilesDialog } from "./new-files-dialog";
+import { OwnerOnlyNote } from "@/components/settings/storage/owner-only-note";
 
 /**
  * Stored files: every file the platform stores, where it is stored, and
@@ -84,7 +85,7 @@ export function StoredFilesSection() {
   return (
     <div className="space-y-4">
       <Card>
-        <SectionHeading icon={HardDrive} title="Stored files" description="Every stored file and the provider it is on. Move files between providers without interrupting downloads." />
+        <SectionHeading icon={FolderOpen} title="Stored files" description="Every stored file and the provider it is on. Move files between providers without interrupting downloads." />
         <CardContent className="space-y-4">
           {providersQ.isLoading ? (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-16" />)}</div>
@@ -113,14 +114,15 @@ export function StoredFilesSection() {
                 Add, test, activate or remove providers in{" "}
                 <Link href={sectionHref("storage")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">Storage</Link>.
               </p>
-            ) : (
-              <p className="flex items-start gap-2 text-sm text-muted-foreground">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  You can browse stored files. Only the platform owner{owner.data?.owner?.email ? ` (${owner.data.owner.email})` : ""} can move them or change where new files go.
-                </span>
-              </p>
-            )}
+            ) : owner.data ? (
+              <div className="flex-1 space-y-2">
+                <OwnerOnlyNote owner={owner.data.owner} can="move stored files or change where new files go" />
+                <p className="text-sm text-muted-foreground">
+                  You can browse every stored file. The providers are listed in{" "}
+                  <Link href={sectionHref("storage")} scroll={false} className="font-medium text-primary underline-offset-4 hover:underline">Storage</Link>.
+                </p>
+              </div>
+            ) : null}
             {isOwner && (
               <Button variant="outline" size="sm" className="gap-1.5 self-start sm:self-auto" onClick={() => setNewFilesOpen(true)}>
                 <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" /> New files only…

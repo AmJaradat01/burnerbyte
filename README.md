@@ -223,7 +223,7 @@ skips the installer entirely.
   last test, adds and edits every kind with each sign-in method, shows each
   step of a connection test, and hands the owner role on; other system admins
   see it read-only
-- A Stored files page listing every attachment with its organization, type,
+- **Settings → Stored files** lists every attachment with its organization, type,
   size, age and provider, filtered and paged on the server, from which the
   platform owner moves files between providers: each file is copied, read
   back and checked by SHA-256 before it switches over, downloads keep working
@@ -402,7 +402,7 @@ in between lost them. They now go through a transactional outbox:
 4. A row whose effects still fail after `workers.outbox_max_age` (default
    24h) is dead-lettered. System administrators see the pending, overdue and
    dead counts in `GET /admin/health` (`event_outbox`) and under **Settings →
-   System → Event delivery**, where dead-lettered events can be retried once
+   Event delivery**, where dead-lettered events can be retried once
    the cause is fixed or discarded (`GET /admin/outbox/dead`,
    `POST /admin/outbox/{id}/retry`, `DELETE /admin/outbox/{id}`, both audited).
 5. Completed rows are deleted after `workers.outbox_retention` (default 7

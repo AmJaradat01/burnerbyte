@@ -78,7 +78,8 @@ export interface Confirmation {
 
 function useInvalidateStorage() {
   const qc = useQueryClient();
-  return () => qc.invalidateQueries({ queryKey: storageKeys.all });
+  // System's storage summary shows the active provider too.
+  return () => Promise.all([qc.invalidateQueries({ queryKey: storageKeys.all }), qc.invalidateQueries({ queryKey: ["storage-config"] })]);
 }
 
 /** Tests unsaved settings; providerId keeps that provider's stored secrets. */

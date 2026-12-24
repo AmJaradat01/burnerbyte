@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { storageKeys } from "@/hooks/use-storage-providers";
 import {
   filterKey, filterParams, isFinal,
   type FileFilter, type FileSort, type ItemState, type MigrationItem, type MigrationList, type MigrationProgress,
@@ -16,8 +17,10 @@ export const storedFileKeys = {
   page: (key: string, cursor: string) => ["stored-files", "page", key, cursor] as const,
   totals: (key: string) => ["stored-files", "totals", key] as const,
   choices: ["stored-files", "choices"] as const,
-  providers: ["storage-providers"] as const,
-  owner: ["storage-owner"] as const,
+  // The same queries as Settings → Storage, so a change made on either page
+  // (activating a provider, handing the owner role on) shows on both.
+  providers: storageKeys.providers(),
+  owner: storageKeys.owner(),
   moves: ["storage-moves"] as const,
   move: (id: string) => ["storage-moves", "progress", id] as const,
   items: (id: string, state: ItemState) => ["storage-moves", "items", id, state] as const,
@@ -145,7 +148,7 @@ export function useMoveProgress(id: string | null | undefined) {
     seenFinal.current = `${id}:${finalState}`;
     void qc.invalidateQueries({ queryKey: storedFileKeys.all });
     void qc.invalidateQueries({ queryKey: storedFileKeys.moves });
-    void qc.invalidateQueries({ queryKey: storedFileKeys.providers });
+    void qc.invalidateQueries({ queryKey: storageKeys.all });
   }, [finalState, id, qc]);
 
   return query;
@@ -172,7 +175,7 @@ function useRefreshAfterMove() {
     void qc.invalidateQueries({ queryKey: storedFileKeys.moves });
     void qc.invalidateQueries({ queryKey: storedFileKeys.move(job.id) });
     void qc.invalidateQueries({ queryKey: ["storage-moves", "items", job.id] });
-    void qc.invalidateQueries({ queryKey: storedFileKeys.providers });
+    void qc.invalidateQueries({ queryKey: storageKeys.all });
     void qc.invalidateQueries({ queryKey: ["storage-config"] });
   };
 }
