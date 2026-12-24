@@ -119,9 +119,9 @@ export function ConfirmIdentityDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (submitting) return; onOpenChange(v); if (!v) reset(); }}>
-      <DialogContent className="sm:max-w-lg max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-lg max-h-[92vh] overflow-y-auto [&>*]:min-w-0">
         <DialogHeader>
-          <DialogTitle className={destructive ? "text-destructive" : undefined}>{title}</DialogTitle>
+          <DialogTitle className={destructive ? "pr-6 text-destructive" : "pr-6"}>{title}</DialogTitle>
           <DialogDescription asChild>
             <div className="space-y-2 text-sm text-muted-foreground">{description}</div>
           </DialogDescription>
@@ -140,7 +140,7 @@ export function ConfirmIdentityDialog({
             <>
               {phrase && (
                 <div className="space-y-1.5">
-                  <Label htmlFor="storage-confirm-phrase">
+                  <Label htmlFor="storage-confirm-phrase" className="block leading-snug">
                     Type {phrase.what} <span className="font-mono font-semibold break-all">{phrase.value}</span> to confirm
                   </Label>
                   <Input

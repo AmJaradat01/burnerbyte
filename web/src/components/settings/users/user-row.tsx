@@ -62,7 +62,7 @@ export function UserRow({ user: u, isYou, isPlatformOwner = false, isAdmin, canM
               </button>
               {isYou && <Badge variant="outline" className="text-[10px] px-1.5 py-0 bg-info/5 border-info/20 text-info">you</Badge>}
               {u.is_system_admin && <Badge variant="default" className="text-[10px] px-1.5 py-0"><Shield className="h-2.5 w-2.5 mr-0.5" />Admin</Badge>}
-              {isPlatformOwner && <Badge variant="warning" className="text-[10px] px-1.5 py-0"><Crown className="h-2.5 w-2.5 mr-0.5" aria-hidden="true" />Owner</Badge>}
+              {isPlatformOwner && <Badge variant="warning" className="text-[10px] px-1.5 py-0" title="Platform owner"><Crown className="h-2.5 w-2.5 mr-0.5" aria-hidden="true" />Owner</Badge>}
             </div>
             <p className="text-xs text-muted-foreground font-mono truncate mt-0.5">{u.email}</p>
           </div>

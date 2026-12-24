@@ -109,7 +109,7 @@ function TransferOwnerDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <p role="alert" className="text-sm text-destructive">The system admins could not be loaded. Close this and try again.</p>
         ) : (
           <Select value={userId} onValueChange={setUserId} disabled={!!none}>
-            <SelectTrigger id="owner-transfer-to" className="w-full">
+            <SelectTrigger id="owner-transfer-to" className="w-full min-w-0">
               <SelectValue placeholder="Choose a system admin" />
             </SelectTrigger>
             <SelectContent>

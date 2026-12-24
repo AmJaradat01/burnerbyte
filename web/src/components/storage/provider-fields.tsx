@@ -99,6 +99,11 @@ export function ProviderFields({ form, onChange, onSecretChange, errors, onBlurF
   const fields = visibleFields(form);
   const text = fields.filter((f) => !["useSSL", "createBucket", "addressing", "jurisdiction"].includes(f));
   const secrets = secretFieldsFor(form);
+  // Secrets sit right after the key ID they belong with, or after the
+  // other settings when there is no key ID.
+  const keyAt = text.indexOf("accessKeyId");
+  const textBefore = (keyAt >= 0 ? text.slice(0, keyAt + 1) : text).filter((f) => f !== "name");
+  const textAfter = keyAt >= 0 ? text.slice(keyAt + 1) : [];
 
   const describedBy = (f: FormField, hasHelp: boolean) =>
     [hasHelp ? `${id(f)}-help` : "", errors[f] ? `${id(f)}-error` : ""].filter(Boolean).join(" ") || undefined;
@@ -154,33 +159,7 @@ export function ProviderFields({ form, onChange, onSecretChange, errors, onBlurF
         </div>
       )}
 
-      {text.filter((f) => f !== "name").map((f) => textInput(f as Exclude<FormField, SecretField>))}
-
-      {fields.includes("addressing") && fieldShell(
-        "addressing",
-        <Select value={form.addressing} onValueChange={(v) => onChange({ addressing: v })} disabled={disabled}>
-          <SelectTrigger id={id("addressing")} className="w-full" aria-describedby={`${id("addressing")}-help`}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">Automatic</SelectItem>
-            <SelectItem value="path">Path-style</SelectItem>
-            <SelectItem value="virtual">Virtual-hosted</SelectItem>
-          </SelectContent>
-        </Select>,
-        { label: "Addressing", help: "Automatic uses virtual-hosted style, and path style for bucket names with dots." },
-      )}
-
-      {fields.includes("jurisdiction") && fieldShell(
-        "jurisdiction",
-        <Select value={form.jurisdiction || "default"} onValueChange={(v) => onChange({ jurisdiction: v === "default" ? "" : v })} disabled={disabled}>
-          <SelectTrigger id={id("jurisdiction")} className="w-full" aria-describedby={`${id("jurisdiction")}-help`}><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="default">Default</SelectItem>
-            <SelectItem value="eu">EU</SelectItem>
-            <SelectItem value="fedramp">FedRAMP</SelectItem>
-          </SelectContent>
-        </Select>,
-        { label: "Jurisdiction", help: "Only for a bucket created in a jurisdiction." },
-      )}
+      {textBefore.map((f) => textInput(f as Exclude<FormField, SecretField>))}
 
       {secrets.map((f) =>
         f === "service_account_json" ? (
@@ -215,6 +194,34 @@ export function ProviderFields({ form, onChange, onSecretChange, errors, onBlurF
             f === "connection_string" || f === "sas_token",
           )
         ),
+      )}
+
+      {textAfter.map((f) => textInput(f as Exclude<FormField, SecretField>))}
+
+      {fields.includes("addressing") && fieldShell(
+        "addressing",
+        <Select value={form.addressing} onValueChange={(v) => onChange({ addressing: v })} disabled={disabled}>
+          <SelectTrigger id={id("addressing")} className="w-full" aria-describedby={`${id("addressing")}-help`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="auto">Automatic</SelectItem>
+            <SelectItem value="path">Path-style</SelectItem>
+            <SelectItem value="virtual">Virtual-hosted</SelectItem>
+          </SelectContent>
+        </Select>,
+        { label: "Addressing", help: "Automatic uses virtual-hosted style, and path style for bucket names with dots." },
+      )}
+
+      {fields.includes("jurisdiction") && fieldShell(
+        "jurisdiction",
+        <Select value={form.jurisdiction || "default"} onValueChange={(v) => onChange({ jurisdiction: v === "default" ? "" : v })} disabled={disabled}>
+          <SelectTrigger id={id("jurisdiction")} className="w-full" aria-describedby={`${id("jurisdiction")}-help`}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="default">Default</SelectItem>
+            <SelectItem value="eu">EU</SelectItem>
+            <SelectItem value="fedramp">FedRAMP</SelectItem>
+          </SelectContent>
+        </Select>,
+        { label: "Jurisdiction", help: "Only for a bucket created in a jurisdiction." },
       )}
 
       {fields.includes("useSSL") && (

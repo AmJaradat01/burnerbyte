@@ -74,13 +74,15 @@ export function StorageSection() {
 
       <Card>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:pr-6">
+          <div className="min-w-0 flex-1">
           <SectionHeading
             icon={HardDrive}
             title="Storage providers"
             description="Where email attachments are stored. New files go to the active provider; existing files stay on the provider that holds them."
           />
+          </div>
           {isOwner && (
-            <div className="px-6 sm:px-0 sm:pt-6">
+            <div className="shrink-0 px-6 sm:px-0 sm:pt-6">
               <Button size="sm" className="gap-1.5" onClick={() => setDialog({ type: "form", mode: { type: "add" } })}>
                 <Plus className="h-4 w-4" aria-hidden="true" /> Add provider
               </Button>
