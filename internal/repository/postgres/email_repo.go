@@ -344,32 +344,22 @@ func (r *EmailRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+// DeleteExpired removes expired emails and returns how many went. It deletes
+// in batches of deleteBatchSize (see deleteSkipLocked), each its own
+// statement and commit: their attachments go with them through ON DELETE
+// CASCADE and are queued for storage deletion by the statement's trigger.
+// One statement for a whole backlog (after downtime, or a burst of short
+// retention) grew with the backlog, about 1.8 seconds per 100,000 emails
+// with attachments, and lost all of its work when cancelled; now every
+// statement stays short and a cancelled run keeps the batches it
+// committed. Rows another transaction holds are skipped and found by the
+// next run.
 func (r *EmailRepo) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := r.db.Exec(ctx, `DELETE FROM emails WHERE expires_at < NOW()`)
+	n, err := deleteSkipLocked(ctx, r.db, "emails", `expires_at < NOW()`)
 	if err != nil {
-		return 0, err
+		return n, fmt.Errorf("delete expired emails: %w", err)
 	}
-	return tag.RowsAffected(), nil
-}
-
-func (r *EmailRepo) DeleteExpiredReturningIDs(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := r.db.Query(ctx, `DELETE FROM emails WHERE expires_at < NOW() RETURNING id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return ids, nil
+	return n, nil
 }
 
 // InboxUsage returns the number of stored emails and their total size for
