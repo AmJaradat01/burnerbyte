@@ -2978,6 +2978,60 @@
             "description": "The event's organization, when it still exists."
           }
         }
+      },
+      "AdminUser": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/User"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "last_login_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Start of the user's latest session."
+              },
+              "org_role": {
+                "type": "string",
+                "description": "The user's role in the organization given as org_id; absent when they are not a member or no org_id was given."
+              },
+              "membership_id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Their membership in the org_id organization, when a member."
+              },
+              "member_created_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "When they joined the org_id organization, when a member."
+              }
+            }
+          }
+        ],
+        "description": "A row of the platform user list."
+      },
+      "UserListCounts": {
+        "type": "object",
+        "description": "Size of each filter of the platform user list over the users the search matches (the filter parameter itself is not applied). members and non_members are given only with org_id.",
+        "properties": {
+          "members": {
+            "type": "integer"
+          },
+          "non_members": {
+            "type": "integer"
+          },
+          "unverified": {
+            "type": "integer"
+          },
+          "system_admins": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unverified",
+          "system_admins"
+        ]
       }
     },
     "parameters": {
@@ -3079,6 +3133,16 @@
           "default": 20,
           "minimum": 1,
           "maximum": 100
+        }
+      },
+      "listSearch": {
+        "name": "search",
+        "in": "query",
+        "required": false,
+        "description": "Narrows the list on the server, so total and total_pages count the matches: part of the email address or display name (case-insensitive; % and _ match themselves), or a whole user id. Surrounding spaces are ignored. At most 200 characters; longer text is refused with 400.",
+        "schema": {
+          "type": "string",
+          "maxLength": 200
         }
       }
     }
@@ -3639,9 +3703,79 @@
         "summary": "List users",
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "A page of users",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/AdminUser"
+                          }
+                        },
+                        "counts": {
+                          "$ref": "#/components/schemas/UserListCounts"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "search longer than 200 characters, an unknown filter, a member filter without org_id, or an invalid org_id"
+          },
+          "403": {
+            "description": "Not a system admin"
           }
-        }
+        },
+        "description": "Every platform user, newest first (system admins only). search, filter and org_id narrow the list on the server: total and total_pages count the matching users, and counts gives the size of each filter over the search's matches.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "$ref": "#/components/parameters/listSearch"
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "members and non_members are relative to org_id and need it (400 without).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "members",
+                "non_members",
+                "unverified",
+                "system_admins"
+              ],
+              "default": "all"
+            }
+          },
+          {
+            "name": "org_id",
+            "in": "query",
+            "required": false,
+            "description": "Organization whose membership each row carries (org_role, membership_id, member_created_at), and that the members and non_members filters and counts refer to.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/admin/users/{userId}": {
@@ -6470,13 +6604,20 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "$ref": "#/components/parameters/listSearch"
           }
         ],
         "responses": {
           "200": {
             "description": "Members list"
+          },
+          "400": {
+            "description": "search longer than 200 characters"
           }
-        }
+        },
+        "description": "The organization's members, oldest first (org.members.view). search narrows the list on the server: total and total_pages count the matching members."
       }
     },
     "/orgs/{orgId}/members/add": {

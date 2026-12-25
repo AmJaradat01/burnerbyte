@@ -43,6 +43,7 @@ var schemaContracts = []schemaContract{
 	{schema: "OutboxCounts", typ: reflect.TypeOf(postgres.OutboxCounts{})},
 	{schema: "OutboxEvent", typ: reflect.TypeOf(postgres.OutboxEvent{})},
 	{schema: "OutboxDeadEvent", typ: reflect.TypeOf(postgres.OutboxDeadEvent{})},
+	{schema: "UserListCounts", typ: reflect.TypeOf(postgres.UserListCounts{})},
 	{schema: "SSOProviderInput", typ: reflect.TypeOf(ssoProviderRequest{}),
 		notInSchema: []string{"id", "linked_user_count", "created_at", "updated_at"}},
 	{schema: "OrgSettingsUpdate", typ: reflect.TypeOf(domain.OrgSettings{})},
