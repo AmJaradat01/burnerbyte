@@ -29,6 +29,7 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  --color-warning-tint: var(--warning-tint);
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
   --color-accent-foreground: var(--accent-foreground);
@@ -89,6 +90,8 @@
   --success-foreground: oklch(0.985 0 0);
   --warning: oklch(0.50 0.11 65);
   --warning-foreground: oklch(0.25 0.04 70);
+  /* The warning's 15% tint, opaque: for surfaces drawn over content (banners). */
+  --warning-tint: color-mix(in oklab, var(--warning) 15%, var(--background));
   --info: oklch(0.50 0.12 245);
   --info-foreground: oklch(0.985 0 0);
   --border: oklch(0.90 0.006 265);
