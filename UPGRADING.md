@@ -25,6 +25,16 @@ operator has to do.
 
 ### Behaviour changes
 
+- **`sslmode=verify-ca` without a root certificate now checks the host
+  name.** The PostgreSQL driver (pgx 5.14.0) fixes a vulnerability where
+  `verify-ca` with no `sslrootcert` (nor `~/.postgresql/root.crt`) accepted
+  any publicly trusted certificate for any host. Such a `DATABASE_URL` or
+  `EXTERNAL_DATABASE_URL` now behaves like `verify-full`: if the server's
+  certificate does not name the host you connect to, the API and smtpd fail
+  to connect. Give the server's CA with `sslrootcert=` to keep `verify-ca`,
+  or connect by the name on the certificate. `require`, `verify-full` and
+  `verify-ca` with a root certificate are unchanged.
+
 - **Background workers now have a query time limit by default.**
   `database.worker_statement_timeout`
   (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`) defaults to `5m` instead of `0`.
