@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.30.1 (December 2026) — Ingest throughput back, query time limits, server-side user search and safer file moves
 
 ### Fixed
 - **smtpd is back to 1.29's ingest throughput.** 1.30.0 stored each received email in a transaction (BEGIN, the insert, COMMIT) and then wrote its `email.received` audit entry as an outbox effect in a transaction of its own, which cost about a fifth of the throughput on small messages. The email, its attachments, its outbox row and its audit entry are now one autocommit statement, still committed durably before the `250` reply, and the existence check, the inbox and its domain assignment are read in one query instead of three. The audit entry is written exactly once, by the statement that stores the email; outbox rows written by 1.30.0 that still name the audit effect are completed without writing it twice. On the ingest benchmark (4 workers, recipients a second) a one-line message went from 968 on 1.30.0 to 1,270 (1.29.0: 1,267) and a typical message from 419 to 478 (1.29.0: 447); see UPGRADING.md.
