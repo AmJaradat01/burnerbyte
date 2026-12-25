@@ -6,7 +6,8 @@ vi.mock("@/lib/api", async (importActual) => {
 });
 
 import { api, ApiError } from "@/lib/api";
-import { consumeReauthResult, isReauthRequired, startSSOReauth, userHasPassword } from "./reauth";
+import { SETTINGS_SECTIONS, resolveSection } from "@/components/settings/settings-sections";
+import { REAUTH_RETURN_PATHS, consumeReauthResult, isReauthRequired, startSSOReauth, userHasPassword } from "./reauth";
 
 describe("userHasPassword", () => {
   it("uses has_password when the server sends it", () => {
@@ -55,11 +56,42 @@ describe("startSSOReauth", () => {
     Object.defineProperty(window, "location", { configurable: true, value: { ...original, assign } });
     (api.post as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ redirect_url: "https://idp.example.com/a" });
     try {
-      await startSSOReauth("okta", "/settings");
-      expect(api.post).toHaveBeenCalledWith("/auth/sso/okta/reauth", { return_to: "/settings" });
+      await startSSOReauth("okta", "/settings?section=storage");
+      expect(api.post).toHaveBeenCalledWith("/auth/sso/okta/reauth", { return_to: "/settings?section=storage" });
       expect(assign).toHaveBeenCalledWith("https://idp.example.com/a");
     } finally {
       Object.defineProperty(window, "location", { configurable: true, value: original });
     }
+  });
+});
+
+describe("return paths", () => {
+  it("are the server's list, in its order", () => {
+    // internal/handler/auth.go reauthReturnPaths; anything else is refused there.
+    expect(REAUTH_RETURN_PATHS).toEqual([
+      "/profile/delete",
+      "/settings?section=general",
+      "/settings?section=storage",
+      "/settings?section=files",
+    ]);
+  });
+
+  it("name settings sections the way the settings page addresses them", () => {
+    const settings = REAUTH_RETURN_PATHS.filter((p) => p.startsWith("/settings"));
+    expect(settings.length).toBeGreaterThan(0);
+    for (const path of settings) {
+      const url = new URL(path, "https://app.example.com");
+      expect(url.pathname).toBe("/settings");
+      expect([...url.searchParams.keys()]).toEqual(["section"]);
+      const key = url.searchParams.get("section")!;
+      expect(SETTINGS_SECTIONS.map((s) => s.key)).toContain(key);
+      // A viewer who may open every section lands on exactly that one.
+      expect(resolveSection(key, [...SETTINGS_SECTIONS])).toBe(key);
+    }
+  });
+
+  it("no longer use the /settings/storage redirect page or a bare /settings", () => {
+    expect(REAUTH_RETURN_PATHS).not.toContain("/settings/storage");
+    expect(REAUTH_RETURN_PATHS).not.toContain("/settings");
   });
 });

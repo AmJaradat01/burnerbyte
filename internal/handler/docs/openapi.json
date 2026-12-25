@@ -8500,7 +8500,7 @@
           "Auth"
         ],
         "summary": "Re-authenticate with a linked SSO provider",
-        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>`. `return_to` is checked against an allowlist (/profile/delete, /settings) and kept with the server-side state, never read from the callback. Not available to API keys.",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>` added to its query. `return_to` must be exactly one of the listed values (anything else, including other settings sections, extra query parameters or other hosts, is 400); it is kept with the server-side state and never read from the callback. Settings pages are named as the settings page addresses its sections, `/settings?section=<key>`. Deprecated: `/settings` and `/settings/storage`, which 1.30.0 pages sent, are still accepted and return to `/settings?section=general` and `/settings?section=storage`; they will be removed in 1.31.0. Not available to API keys.",
         "parameters": [
           {
             "name": "provider",
@@ -8558,12 +8558,14 @@
                     "type": "string",
                     "enum": [
                       "/profile/delete",
+                      "/settings?section=general",
+                      "/settings?section=storage",
+                      "/settings?section=files",
                       "/settings",
-                      "/settings/storage",
-                      "/settings?section=files"
+                      "/settings/storage"
                     ],
                     "default": "/profile/delete",
-                    "description": "App page to return to after the provider."
+                    "description": "App page to return to after the provider, matched exactly. `/settings` and `/settings/storage` are deprecated (1.30.0 forms, returning to `/settings?section=general` and `/settings?section=storage`) and will be removed in 1.31.0."
                   }
                 }
               }
