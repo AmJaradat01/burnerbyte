@@ -100,6 +100,9 @@ deployment:
 - **Managed services.** Set `EXTERNAL_DATABASE_URL` and `EXTERNAL_REDIS_URL`
   to use your own PostgreSQL and Redis. The API, smtpd and the migration job
   all use them.
+- **Search engines.** Nothing to do: the web app and the API send
+  `X-Robots-Tag: noindex` on every response, so an instance is never indexed
+  by search engines.
 
 Postgres, Redis and MinIO publish no host ports in `docker-compose.yml`.
 [SECURITY.md](SECURITY.md) and the
