@@ -259,44 +259,87 @@ func bumpJob(ctx context.Context, tx pgx.Tx, id uuid.UUID, set string, args ...a
 	return err
 }
 
+// resolveBatch is how many files one statement of resolveSelection adds.
+// On PostgreSQL 16 with 400,000 stored files a statement of 20,000 took at
+// most 0.7 seconds; one statement for the whole selection took 4.6 seconds
+// for 300,000 files and grew with the selection, so a large enough move
+// could never start within database.worker_statement_timeout. A variable so
+// tests can make it small.
+var resolveBatch = 20000
+
 // resolveSelection inserts the job's items for the files its selection
 // names that are not already on the target and not already items of the
 // job, created no later than upTo, and adds them to the job's totals.
+//
+// The files are walked in (created_at, id) order, resolveBatch per
+// statement, so every statement stays short however many files the job
+// selects. All of them run in the caller's transaction: the job's items
+// and totals still appear together or not at all, and a cancelled
+// statement leaves the job as it was (queued, for StartJob) to be resolved
+// again on the worker's next round.
 func resolveSelection(ctx context.Context, tx pgx.Tx, j *MigrationJob, upTo time.Time) (int64, error) {
-	b := &sqlBuilder{}
-	jobArg := b.arg(j.ID)
-	b.add("a.provider_id <> " + b.arg(*j.TargetProviderID))
-	b.add("a.created_at <= " + b.arg(upTo))
-	from := inventoryFrom
-	switch j.SelectionKind {
-	case SelectionIDs:
-		b.add("a.id = ANY(" + b.arg(j.Selection.IDs) + ")")
-		from = `
+	var total, totalBytes int64
+	var afterAt time.Time
+	var afterID uuid.UUID
+	for first := true; ; first = false {
+		b := &sqlBuilder{}
+		jobArg := b.arg(j.ID)
+		b.add("a.provider_id <> " + b.arg(*j.TargetProviderID))
+		b.add("a.created_at <= " + b.arg(upTo))
+		from := inventoryFrom
+		switch j.SelectionKind {
+		case SelectionIDs:
+			b.add("a.id = ANY(" + b.arg(j.Selection.IDs) + ")")
+			from = `
   FROM attachments a`
-	case SelectionFilter:
-		if j.Selection.Filter != nil {
-			j.Selection.Filter.apply(b)
+		case SelectionFilter:
+			if j.Selection.Filter != nil {
+				j.Selection.Filter.apply(b)
+			}
+		default:
+			return 0, nil
 		}
-	default:
-		return 0, nil
+		if !first {
+			b.add("(a.created_at, a.id) > (" + b.arg(afterAt) + "::timestamptz, " + b.arg(afterID) + "::uuid)")
+		}
+		limitArg := b.arg(resolveBatch)
+		// Planned for each batch's own bound (an unnamed statement): the
+		// cached generic plan PostgreSQL switches to after a few runs
+		// guesses a third of the files lie past the bound and joins them all
+		// before sorting, about 3.7 seconds a batch instead of 0.2.
+		args := append([]any{pgx.QueryExecModeDescribeExec}, b.args...)
+		var selected, n, bytes int64
+		var lastAt *time.Time
+		var lastID *uuid.UUID
+		err := tx.QueryRow(ctx, `WITH sel AS MATERIALIZED (
+		    SELECT a.id, a.filename, a.size_bytes, a.provider_id, a.storage_key, a.created_at`+from+b.clause()+`
+		    ORDER BY a.created_at, a.id
+		    LIMIT `+limitArg+`),
+		  ins AS (
+		    INSERT INTO storage_migration_items (job_id, attachment_id, filename, size_bytes, source_provider_id, source_key)
+		    SELECT `+jobArg+`, sel.id, sel.filename, sel.size_bytes, sel.provider_id, sel.storage_key FROM sel
+		    ORDER BY sel.created_at, sel.id
+		    ON CONFLICT (job_id, attachment_id) DO NOTHING
+		    RETURNING size_bytes),
+		  last AS (SELECT sel.created_at, sel.id FROM sel ORDER BY sel.created_at DESC, sel.id DESC LIMIT 1)
+		  SELECT (SELECT count(*) FROM sel), (SELECT count(*) FROM ins), (SELECT COALESCE(sum(size_bytes), 0)::bigint FROM ins),
+		         (SELECT created_at FROM last), (SELECT id FROM last)`, args...).Scan(&selected, &n, &bytes, &lastAt, &lastID)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+		totalBytes += bytes
+		if selected < int64(resolveBatch) || lastAt == nil || lastID == nil {
+			break
+		}
+		afterAt, afterID = *lastAt, *lastID
 	}
-	var n, bytes int64
-	err := tx.QueryRow(ctx, `WITH ins AS (
-	    INSERT INTO storage_migration_items (job_id, attachment_id, filename, size_bytes, source_provider_id, source_key)
-	    SELECT `+jobArg+`, a.id, a.filename, a.size_bytes, a.provider_id, a.storage_key`+from+b.clause()+`
-	    ORDER BY a.created_at, a.id
-	    ON CONFLICT (job_id, attachment_id) DO NOTHING
-	    RETURNING size_bytes)
-	  SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM ins`, b.args...).Scan(&n, &bytes)
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
-		if err := bumpJob(ctx, tx, j.ID, `total_items = total_items + $2, total_bytes = total_bytes + $3`, n, bytes); err != nil {
+	if total > 0 {
+		if err := bumpJob(ctx, tx, j.ID, `total_items = total_items + $2, total_bytes = total_bytes + $3`, total, totalBytes); err != nil {
 			return 0, err
 		}
 	}
-	return n, nil
+	return total, nil
 }
 
 // StartJob resolves a queued job's selection into items and sets it
