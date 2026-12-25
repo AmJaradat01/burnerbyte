@@ -18,23 +18,23 @@ import { ConnectionTestResultView } from "@/components/setup/connection-test-res
 import { connectionTestResultFromError, type ConnectionTestResult } from "@/lib/connection-test";
 import { SetupStorageStep, useSetupStorage } from "@/components/setup/storage-step";
 import {
-  ArrowLeft, ArrowRight, Building2, Check, CheckCircle2, Globe, HardDrive,
-  Loader2, Mail, Paintbrush, Plus, RefreshCw, Shield, SkipForward,
-  Trash2, UserPlus, Users, X, XCircle,
+  ArrowLeft, ArrowRight, BuildingComplex, Check, CircleCheck, Globe, HardDrive,
+  LoaderCircle, Mail, Paintbrush, Plus, RefreshCw, Shield, SkipForward,
+  Trash, UserPlus, Users, X, CircleX,
 } from "lucide-react";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const STEPS = [
   { key: "admin", label: "Admin Account", icon: Shield, required: true },
-  { key: "org", label: "Organization", icon: Building2, required: true },
+  { key: "org", label: "Organization", icon: BuildingComplex, required: true },
   { key: "smtp", label: "Outbound Email", icon: Mail, required: true },
   { key: "storage", label: "Object Storage", icon: HardDrive, required: true },
   { key: "domain", label: "Domain", icon: Globe, required: true },
   { key: "team", label: "Team", icon: Users, required: false },
   { key: "branding", label: "Branding", icon: Paintbrush, required: false },
   { key: "invites", label: "Invite Users", icon: UserPlus, required: false },
-  { key: "review", label: "Review & Finish", icon: CheckCircle2, required: true },
+  { key: "review", label: "Review & Finish", icon: CircleCheck, required: true },
 ] as const;
 
 interface SetupData {
@@ -105,7 +105,7 @@ export default function SetupPage() {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-4">
         <Logo size="lg" />
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        <LoaderCircle className="h-6 w-6 animate-spin text-primary" />
       </div>
     );
   }
@@ -252,7 +252,7 @@ export default function SetupPage() {
                 {healthStatus && (
                   <div className={`rounded-lg border p-3 flex items-center gap-3 ${healthStatus.postgres && healthStatus.redis ? "bg-success/5 border-success/20" : "bg-destructive/5 border-destructive/20"}`}>
                     <div className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${healthStatus.postgres && healthStatus.redis ? "bg-success/10" : "bg-destructive/10"}`}>
-                      {healthStatus.postgres && healthStatus.redis ? <CheckCircle2 className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-destructive" />}
+                      {healthStatus.postgres && healthStatus.redis ? <CircleCheck className="h-4 w-4 text-success" /> : <CircleX className="h-4 w-4 text-destructive" />}
                     </div>
                     <div className="flex-1 min-w-0">
                       <p className={`text-sm font-medium ${healthStatus.postgres && healthStatus.redis ? "text-success" : "text-destructive"}`}>
@@ -378,7 +378,7 @@ export default function SetupPage() {
                 {data.smtp.host && data.smtp.port > 0 && (
                   <div className="space-y-2">
                     <Button variant="outline" size="sm" className="gap-1.5" onClick={testSMTP} disabled={smtpTest.testing}>
-                      {smtpTest.testing ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" /> Test Connection</>}
+                      {smtpTest.testing ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Testing…</> : <><RefreshCw className="h-3.5 w-3.5" /> Test Connection</>}
                     </Button>
                     {smtpTest.result && <ConnectionTestResultView result={smtpTest.result} />}
                   </div>
@@ -447,7 +447,7 @@ export default function SetupPage() {
                         </SelectContent>
                       </Select>
                       <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive shrink-0" aria-label="Remove invite" onClick={() => setData({ ...data, invites: data.invites.filter((_, j) => j !== i) })}>
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash className="h-3.5 w-3.5" />
                       </Button>
                     </div>
                   ))}
@@ -468,7 +468,7 @@ export default function SetupPage() {
                   <div className="divide-y rounded-lg border overflow-hidden">
                     {[
                       { icon: Shield, label: "Owner", value: data.admin.display_name, detail: `${data.admin.email} · platform owner` },
-                      { icon: Building2, label: "Organization", value: data.org.name, detail: data.org.slug || undefined },
+                      { icon: BuildingComplex, label: "Organization", value: data.org.name, detail: data.org.slug || undefined },
                       { icon: Mail, label: "Outbound SMTP", value: `${data.smtp.host}:${data.smtp.port}`, detail: `From: ${data.smtp.from_address}` },
                       { icon: HardDrive, label: "Storage", value: storage.summary, detail: storage.isBundled ? "Configured by this install" : storage.passed ? "Connection test passed" : undefined },
                       { icon: Globe, label: "Domain", value: data.domain.domain_name, detail: undefined },
@@ -536,7 +536,7 @@ export default function SetupPage() {
               )}
               {isLast ? (
                 <Button onClick={submit} disabled={submitting} className="gap-1.5">
-                  {submitting ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Setting up…</> : <><CheckCircle2 className="h-3.5 w-3.5" /> Complete Setup</>}
+                  {submitting ? <><LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Setting up…</> : <><CircleCheck className="h-3.5 w-3.5" /> Complete Setup</>}
                 </Button>
               ) : (
                 <Button onClick={next} disabled={!canNext()} className="gap-1.5">

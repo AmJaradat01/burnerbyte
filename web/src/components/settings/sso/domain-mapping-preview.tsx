@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { CheckCircle2, Loader2, Search, XCircle } from "lucide-react";
+import { CircleCheck, LoaderCircle, Search, CircleX } from "lucide-react";
 import type { DomainMappingPreviewResult } from "./types";
 
 /**
@@ -54,7 +54,7 @@ export function DomainMappingPreviewInput({ preview, compact = false }: { previe
         onKeyDown={(e) => e.key === "Enter" && preview.run()}
       />
       <Button variant="outline" size="sm" className={cn(compact ? "h-7" : "h-8", "text-xs gap-1 shrink-0")} onClick={preview.run} disabled={!preview.email || preview.loading}>
-        {preview.loading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
+        {preview.loading ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Search className="h-3 w-3" />}
         Preview
       </Button>
     </div>
@@ -73,11 +73,11 @@ export function DomainMappingPreviewResultView({ result }: { result: DomainMappi
         <span className="text-muted-foreground">Would bypass invite:</span>
         {result.would_bypass_invite ? (
           <Badge className="text-[10px] bg-success/10 text-success border-success/20">
-            <CheckCircle2 className="h-3 w-3 mr-0.5" /> Yes
+            <CircleCheck className="h-3 w-3 mr-0.5" /> Yes
           </Badge>
         ) : (
           <Badge variant="outline" className="text-[10px] text-warning border-warning/20">
-            <XCircle className="h-3 w-3 mr-0.5" /> No
+            <CircleX className="h-3 w-3 mr-0.5" /> No
           </Badge>
         )}
       </div>

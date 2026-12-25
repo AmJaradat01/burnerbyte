@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CheckCircle2, Crown, LogOut, Shield, Trash2, XCircle } from "lucide-react";
+import { CircleCheck, Crown, LogOut, Shield, Trash, CircleX } from "lucide-react";
 import { OWNER_DELETE_REASON, ROLE_COLORS, deactivateDescription, lastActiveLabel, userInitial, userLabel, type MergedUser } from "./user-model";
 
 export interface UserRowActions {
@@ -94,7 +94,7 @@ export function UserRow({ user: u, isYou, isPlatformOwner = false, isAdmin, canM
       {isAdmin && (
         <td className="px-4 py-3 hidden md:table-cell">
           <Badge variant={u.email_verified ? "default" : "outline"} className="text-[10px]">
-            {u.email_verified ? <><CheckCircle2 className="h-3 w-3 mr-0.5" /> Verified</> : <><XCircle className="h-3 w-3 mr-0.5" /> Unverified</>}
+            {u.email_verified ? <><CircleCheck className="h-3 w-3 mr-0.5" /> Verified</> : <><CircleX className="h-3 w-3 mr-0.5" /> Unverified</>}
           </Badge>
         </td>
       )}
@@ -108,7 +108,7 @@ export function UserRow({ user: u, isYou, isPlatformOwner = false, isAdmin, canM
         <div className="flex items-center justify-end gap-1">
           {!isYou && u.org_role && canDeactivate && (
             <ConfirmDialog
-              trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Deactivate user" aria-label="Deactivate user"><XCircle className="h-3.5 w-3.5" /></Button>}
+              trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Deactivate user" aria-label="Deactivate user"><CircleX className="h-3.5 w-3.5" /></Button>}
               title="Deactivate user?"
               description={deactivateDescription(userLabel(u))}
               onConfirm={actions.onDeactivate}
@@ -124,12 +124,12 @@ export function UserRow({ user: u, isYou, isPlatformOwner = false, isAdmin, canM
           )}
           {!isYou && isAdmin && isPlatformOwner && (
             <span title={OWNER_DELETE_REASON}>
-              <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" disabled aria-label={`Delete user (unavailable: ${OWNER_DELETE_REASON})`}><Trash2 className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" disabled aria-label={`Delete user (unavailable: ${OWNER_DELETE_REASON})`}><Trash className="h-3.5 w-3.5" /></Button>
             </span>
           )}
           {!isYou && isAdmin && !isPlatformOwner && (
             <ConfirmDialog
-              trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Delete user" aria-label="Delete user"><Trash2 className="h-3.5 w-3.5" /></Button>}
+              trigger={<Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" title="Delete user" aria-label="Delete user"><Trash className="h-3.5 w-3.5" /></Button>}
               title="Delete user?"
               description={`Permanently delete ${u.email}? This removes all their data. This cannot be undone.`}
               onConfirm={actions.onDelete}

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth-store";
@@ -48,13 +48,13 @@ export function SSOReauthButtons({ returnTo, noProviderHint }: { returnTo: Reaut
     }
   };
 
-  if (isLoading) return <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading identity providers" />;
+  if (isLoading) return <LoaderCircle className="h-4 w-4 animate-spin text-muted-foreground" aria-label="Loading identity providers" />;
   if (linkedProviders.length === 0) return <p className="text-sm text-muted-foreground">{noProviderHint}</p>;
   return (
     <>
       {linkedProviders.map((p) => (
         <Button key={p} type="button" variant="outline" className="w-full gap-2" onClick={() => start(p)} disabled={redirecting !== null}>
-          {redirecting === p && <Loader2 className="h-4 w-4 animate-spin" />}
+          {redirecting === p && <LoaderCircle className="h-4 w-4 animate-spin" />}
           Sign in again with {labelFor(p)}
         </Button>
       ))}

@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
 import { toast } from "sonner";
-import { Check, CheckCircle2, Copy, Loader2, Pencil, Trash2, XCircle } from "lucide-react";
+import { Check, CircleCheck, Copy, LoaderCircle, Pencil, Trash, CircleX } from "lucide-react";
 import { TestEmailDialog } from "./test-email-dialog";
 import type { SSODomainMapping, SSOProviderData, SSOTestResultData } from "./types";
 
@@ -75,7 +75,7 @@ export function ProviderCard({
               <div className="flex items-center gap-2 flex-wrap">
                 <p className="font-medium">{p.name}</p>
                 <Badge variant={p.enabled ? "success" : "secondary"} className="text-xs gap-1">
-                  {p.enabled && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+                  {p.enabled && <CircleCheck className="h-3 w-3" aria-hidden="true" />}
                   {p.enabled ? "Enabled" : "Disabled"}
                 </Badge>
                 <Badge variant="outline" className="text-xs capitalize">{providerTypeLabel(p.provider_type)}</Badge>
@@ -88,7 +88,7 @@ export function ProviderCard({
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Button variant="outline" size="sm" className="gap-1" onClick={() => onTest(p)} disabled={testing === p.id}>
-              {testing === p.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              {testing === p.id ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <CircleCheck className="h-3.5 w-3.5" />}
               Test
             </Button>
             <TestEmailDialog provider={p} />
@@ -98,7 +98,7 @@ export function ProviderCard({
             <ConfirmDialog
               trigger={
                 <Button variant="destructive" size="sm" className="gap-1" disabled={deleting === p.id}>
-                  <Trash2 className="h-3.5 w-3.5" /> {deleting === p.id ? "Deleting…" : "Delete"}
+                  <Trash className="h-3.5 w-3.5" /> {deleting === p.id ? "Deleting…" : "Delete"}
                 </Button>
               }
               title="Delete SSO provider?"
@@ -141,7 +141,7 @@ export function ProviderCard({
         {testResults[p.id] && (
           <div className={`mt-3 p-3 rounded-lg border text-xs ${testResults[p.id].success ? "bg-success/5 text-success border-success/20" : "bg-destructive/5 text-destructive border-destructive/20"}`}>
             <div className="flex items-center gap-1.5">
-              {testResults[p.id].success ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+              {testResults[p.id].success ? <CircleCheck className="h-3.5 w-3.5" /> : <CircleX className="h-3.5 w-3.5" />}
               <span className="font-medium">{testResults[p.id].success ? "Connection successful" : "Connection failed"}</span>
             </div>
             <p className="mt-1 text-[11px] opacity-80">{testResults[p.id].message}

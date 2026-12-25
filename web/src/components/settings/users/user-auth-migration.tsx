@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { KeyRound, RefreshCw, Shield, XCircle } from "lucide-react";
+import { KeyRound, RefreshCw, Shield, CircleX } from "lucide-react";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { useMigrateUserAuth } from "@/hooks/use-org-users";
 import { userLabel, type MergedUser } from "./user-model";
@@ -119,7 +119,7 @@ export function UserAuthMigration({ user: u, onDone }: { user: MergedUser; onDon
                 onConfirm={toPassword}
               />
               <Button variant="ghost" size="sm" aria-label="Cancel" className="h-9 w-9 p-0 shrink-0" onClick={() => { setPasswordOpen(false); setPassword(""); }}>
-                <XCircle className="h-4 w-4" />
+                <CircleX className="h-4 w-4" />
               </Button>
             </div>
           )}

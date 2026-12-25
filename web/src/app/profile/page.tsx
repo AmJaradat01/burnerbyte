@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import Link from "next/link";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { KeyRound, Link2, Monitor, Save, Shield, Trash2, Unlink } from "lucide-react";
+import { KeyRound, LinkHorizontal, Monitor, Save, Shield, Trash, LinkBroken } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDateFormat } from "@/hooks/use-date-format";
 import { ProviderIcon, providerTypeLabel } from "@/components/provider-icon";
@@ -124,7 +124,7 @@ export default function ProfilePage() {
             <p className="text-sm font-semibold text-destructive">Delete Account</p>
             <p className="text-sm text-muted-foreground mt-1 mb-3">Permanently delete your account, inboxes, and all associated data. This cannot be undone.</p>
             <Link href="/profile/delete">
-              <Button variant="destructive" size="sm"><Trash2 className="h-3.5 w-3.5 mr-1.5" />Delete Account</Button>
+              <Button variant="destructive" size="sm"><Trash className="h-3.5 w-3.5 mr-1.5" />Delete Account</Button>
             </Link>
           </div>
         </div>
@@ -398,7 +398,7 @@ function ConnectedAccountsCard() {
                     </div>
                   </div>
                   <ConfirmDialog
-                    trigger={<Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={unlinking === identity.provider || !canUnlink} title={!canUnlink ? "SSO required by organization" : "Unlink account"} aria-label={`Unlink ${mp ? mp.label : identity.provider}`}><Unlink className="h-3.5 w-3.5" /></Button>}
+                    trigger={<Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={unlinking === identity.provider || !canUnlink} title={!canUnlink ? "SSO required by organization" : "Unlink account"} aria-label={`Unlink ${mp ? mp.label : identity.provider}`}><LinkBroken className="h-3.5 w-3.5" /></Button>}
                     title="Unlink account?"
                     description={`Disconnect ${identity.provider}. You can re-link later.`}
                     onConfirm={() => handleUnlink(identity.provider)}
@@ -414,7 +414,7 @@ function ConnectedAccountsCard() {
                   </div>
                   <p className="text-sm text-muted-foreground">{p.label}</p>
                 </div>
-                <Button variant="outline" size="sm" disabled={linking === p.name} onClick={() => handleLink(p.name)}><Link2 className="h-3.5 w-3.5 mr-1.5" />Link</Button>
+                <Button variant="outline" size="sm" disabled={linking === p.name} onClick={() => handleLink(p.name)}><LinkHorizontal className="h-3.5 w-3.5 mr-1.5" />Link</Button>
               </div>
             ))}
           </>

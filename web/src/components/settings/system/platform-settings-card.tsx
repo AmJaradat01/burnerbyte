@@ -11,7 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { Activity, AlertTriangle, CheckCircle2, Clock, Key, Loader2, Lock, Mail, Monitor, Play, Save, Settings, Users } from "lucide-react";
+import { Activity, TriangleExclamationPoint, CircleCheck, Clock, Key, LoaderCircle, Lock, Mail, Monitor, Play, Save, Settings, Users } from "lucide-react";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { SectionHeading } from "./section-heading";
 
@@ -277,7 +277,7 @@ export function PlatformSettingsCard() {
             </div>
             {form.demo_enabled && data && !data.demo_configured && (
               <div className="flex items-start gap-2.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
-                <AlertTriangle className="h-4 w-4 text-warning shrink-0 mt-0.5" />
+                <TriangleExclamationPoint className="h-4 w-4 text-warning shrink-0 mt-0.5" />
                 <div className="text-xs space-y-1">
                   <p className="font-medium text-foreground">Configuration required</p>
                   <p className="text-muted-foreground">Set <code className="font-mono bg-muted px-1 rounded">DEMO_ASSIGNMENT_ID</code> and <code className="font-mono bg-muted px-1 rounded">DEMO_USER_ID</code> in your environment or config file. The demo will remain inactive until both values are provided.</p>
@@ -286,7 +286,7 @@ export function PlatformSettingsCard() {
             )}
             {form.demo_enabled && data?.demo_configured && (
               <div className="flex items-center gap-2 rounded-lg border border-success/20 bg-success/5 px-3 py-2 text-xs">
-                <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
+                <CircleCheck className="h-3.5 w-3.5 text-success shrink-0" />
                 <span className="text-muted-foreground">Demo is configured and active. Visitors can access it at <code className="font-mono bg-muted px-1 rounded">/try</code>.</span>
               </div>
             )}
@@ -296,7 +296,7 @@ export function PlatformSettingsCard() {
         <div className="border-t pt-5 flex items-center justify-between">
           <p className="text-xs text-muted-foreground">Changes take effect immediately after save.</p>
           <Button onClick={save} disabled={saving} size="sm" className="gap-2">
-            {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-4 w-4" />}
+            {saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-4 w-4" />}
             {saving ? "Saving…" : "Save Platform Settings"}
           </Button>
         </div>

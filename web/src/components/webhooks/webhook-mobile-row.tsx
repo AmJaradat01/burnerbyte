@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { timeAgo } from "@/lib/time";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { ChevronDown, ChevronRight, Link2, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, LinkHorizontal, Trash } from "lucide-react";
 import type { Webhook } from "@/types";
 import { DeliveryLogPanel } from "./delivery-log-panel";
 import { EditWebhookDialog } from "./edit-webhook-dialog";
@@ -25,7 +25,7 @@ export function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggl
             "h-7 w-7 rounded-md flex items-center justify-center shrink-0",
             rowTint(w).bg,
           )}>
-            <Link2 className={cn(
+            <LinkHorizontal className={cn(
               "h-3.5 w-3.5",
               rowTint(w).fg,
             )} />
@@ -69,7 +69,7 @@ export function WebhookMobileRow({ webhook: w, expanded, onToggleExpand, onToggl
             <RotateSecretDialog orgId={orgId} teamId={teamId} webhook={w} />
             <EditWebhookDialog orgId={orgId} teamId={teamId} webhook={w} />
             <ConfirmDialog
-              trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash2 className="h-3.5 w-3.5" /></Button>}
+              trigger={<Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete"><Trash className="h-3.5 w-3.5" /></Button>}
               title="Delete webhook?"
               description={`${w.url} will stop receiving events.`}
               onConfirm={onDelete}

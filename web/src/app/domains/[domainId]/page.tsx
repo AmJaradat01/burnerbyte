@@ -29,7 +29,7 @@ import { NotFoundState } from "@/components/not-found-state";
 import { isMissingResource, retryUnlessMissing } from "@/lib/missing-resource";
 import { EmptyState } from "@/components/empty-state";
 import { toast } from "sonner";
-import { AlertTriangle, ArrowLeft, ArrowRightLeft, Check, CheckCircle2, Circle, Clock, Copy, FileText, Globe, History, Inbox, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { TriangleExclamationPoint, ArrowLeft, ArrowRightLeft, Check, CircleCheck, Circle, Clock, Copy, FileText, Globe, RotateCcwClock, Inbox, LoaderCircle, RefreshCw, CircleX } from "lucide-react";
 import type { Domain, DomainVerificationRecord, PaginatedResponse } from "@/types";
 
 /* ── Copy helper ── */
@@ -82,7 +82,7 @@ function DnsRecordCard({ title, icon: Icon, description, verified, records, canM
               <h3 className="text-title">{title}</h3>
               {verified ? (
                 <Badge variant="success" className="gap-1 text-[10px]">
-                  <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" /> Verified
+                  <CircleCheck className="h-2.5 w-2.5" aria-hidden="true" /> Verified
                 </Badge>
               ) : (
                 <Badge variant="warning" className="gap-1 text-[10px]">
@@ -204,7 +204,7 @@ export default function DomainDetailPage() {
                 <h1 className="text-headline font-mono">{domain.domain_name}</h1>
                 {allVerified ? (
                   <Badge variant="success" className="gap-1">
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Verified
+                    <CircleCheck className="h-3 w-3" aria-hidden="true" /> Verified
                   </Badge>
                 ) : (
                   <Badge variant="warning" className="gap-1">
@@ -253,7 +253,7 @@ export default function DomainDetailPage() {
               </div>
               {allVerified ? (
                 <Badge variant="success" className="gap-1 text-xs">
-                  <CheckCircle2 className="h-3 w-3" /> All records verified
+                  <CircleCheck className="h-3 w-3" /> All records verified
                 </Badge>
               ) : (
                 <div className="text-sm tabular-nums text-muted-foreground">
@@ -312,7 +312,7 @@ export default function DomainDetailPage() {
             {allVerified && domain.dns_last_checked_at && (
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
                 <span className="flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-success" />
+                  <CircleCheck className="h-3.5 w-3.5 text-success" />
                   Last verified {timeAgo(domain.dns_last_checked_at)}
                 </span>
                 {canManage && (
@@ -483,8 +483,8 @@ const TRIGGER_LABELS: Record<string, string> = { manual: "Manual", background: "
 
 function ResultIcon({ ok, label }: { ok: boolean; label: string }) {
   return ok
-    ? <CheckCircle2 className="h-4 w-4 text-success" aria-label={`${label} passed`} />
-    : <XCircle className="h-4 w-4 text-muted-foreground" aria-label={`${label} failed`} />;
+    ? <CircleCheck className="h-4 w-4 text-success" aria-label={`${label} passed`} />
+    : <CircleX className="h-4 w-4 text-muted-foreground" aria-label={`${label} failed`} />;
 }
 
 function VerificationHistoryCard({ orgId, domainId }: { orgId: string; domainId: string }) {
@@ -501,7 +501,7 @@ function VerificationHistoryCard({ orgId, domainId }: { orgId: string; domainId:
   return (
     <section className="space-y-3" aria-labelledby="dns-history-heading">
       <div className="flex items-center gap-2">
-        <History className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        <RotateCcwClock className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
         <h2 id="dns-history-heading" className="text-title">Verification history</h2>
         {data && <span className="text-xs text-muted-foreground tabular-nums">{data.total}</span>}
       </div>
@@ -510,7 +510,7 @@ function VerificationHistoryCard({ orgId, domainId }: { orgId: string; domainId:
       ) : isLoading ? (
         <div className="space-y-2">{[1, 2, 3].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>
       ) : rows.length === 0 ? (
-        <EmptyState icon={History} title="No checks yet" description="DNS checks appear here once the domain has been verified." variant="compact" />
+        <EmptyState icon={RotateCcwClock} title="No checks yet" description="DNS checks appear here once the domain has been verified." variant="compact" />
       ) : (
         <>
           <div className="rounded-xl border overflow-hidden">
@@ -595,7 +595,7 @@ function TransferDomainCard({ orgId, domain }: { orgId: string; domain: Domain }
           <DialogContent>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-destructive" /> Transfer {domain.domain_name}
+                <TriangleExclamationPoint className="h-5 w-5 text-destructive" /> Transfer {domain.domain_name}
               </DialogTitle>
               <DialogDescription>
                 The domain leaves this organization. Its {domain.team_count ?? 0} team {(domain.team_count ?? 0) === 1 ? "assignment is" : "assignments are"} removed
@@ -617,7 +617,7 @@ function TransferDomainCard({ orgId, domain }: { orgId: string; domain: Domain }
                 disabled={!target || confirmText !== domain.domain_name || transfer.isPending}
                 onClick={() => transfer.mutate()}
               >
-                {transfer.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRightLeft className="h-4 w-4" />}
+                {transfer.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ArrowRightLeft className="h-4 w-4" />}
                 Transfer domain
               </Button>
             </div>

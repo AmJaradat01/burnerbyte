@@ -229,7 +229,9 @@ func (r *StorageMigrationRunner) tickJob(ctx context.Context, id uuid.UUID) erro
 		if job.TargetProviderID == nil {
 			j, err := r.store.FailJob(ctx, id, "the target provider was removed")
 			if err == nil && r.notify != nil {
-				r.notify.MigrationFinished(ctx, j)
+				nctx, cancel := notifyContext(ctx)
+				defer cancel()
+				r.notify.MigrationFinished(nctx, j)
 			}
 			return err
 		}
@@ -278,10 +280,20 @@ func (r *StorageMigrationRunner) finish(ctx context.Context, id uuid.UUID) error
 		slog.Info("storage move finished", "job_id", id, "state", res.Job.State, "moved", res.Job.MovedItems,
 			"failed", res.Job.FailedItems, "skipped", res.Job.SkippedItems, "cancelled", res.Job.CancelledItems)
 		if r.notify != nil {
-			r.notify.MigrationFinished(ctx, res.Job)
+			nctx, cancel := notifyContext(ctx)
+			defer cancel()
+			r.notify.MigrationFinished(nctx, res.Job)
 		}
 	}
 	return nil
+}
+
+// notifyContext is the context for reporting a job's end. The end is
+// already committed, so the owner is told even when this worker is
+// stopping at that moment; otherwise the audit entry and the email that
+// read the database would be lost with the cancelled context.
+func notifyContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 }
 
 func (r *StorageMigrationRunner) start(parent context.Context, job *postgres.MigrationJob, it postgres.ClaimedItem) {

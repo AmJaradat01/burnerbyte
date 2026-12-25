@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { CalendarX, ChevronDown, ChevronUp, Download, Globe, Loader2 } from "lucide-react";
+import { CalendarX, ChevronDown, ChevronUp, Download, Globe, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 import { NoAccessState } from "@/components/no-access-state";
 import { NoOrgState } from "@/components/no-org-state";
@@ -186,7 +186,7 @@ function RangeBody({ data, updating }: { data: ActivityRange; updating: boolean 
         <span>compared with {periodLabel(previous.from, previous.to, range.granularity, range.timezone)}</span>
         <span aria-hidden="true">·</span>
         <span>Times in {range.timezone}</span>
-        {updating && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        {updating && <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
       </p>
       <KpiTiles metrics={data.metrics} partial={previous.partial} />
       {previous.partial && (
@@ -230,7 +230,7 @@ function ExportRangeButton({ path, params, orgSlug, data, disabled }: {
   };
   return (
     <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2 text-xs sm:px-3" onClick={run} disabled={disabled || busy} aria-label={busy ? "Exporting CSV" : "Export CSV"}>
-      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
+      {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
       <span className="hidden sm:inline">{busy ? "Exporting…" : "Export CSV"}</span>
     </Button>
   );

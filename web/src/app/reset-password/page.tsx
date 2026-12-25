@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
-import { Eye, EyeOff, XCircle } from "lucide-react";
+import { Eye, EyeOff, CircleX } from "lucide-react";
 import Link from "next/link";
 import { AuthShell } from "@/components/layout/auth-shell";
 
@@ -52,7 +52,7 @@ function ResetPasswordForm() {
         <Card className="w-full">
           <CardHeader className="items-center text-center">
             <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10" aria-hidden="true">
-              <XCircle className="h-6 w-6 text-destructive" />
+              <CircleX className="h-6 w-6 text-destructive" />
             </div>
             <CardTitle className="text-xl">Invalid reset link</CardTitle>
             <CardDescription>This password reset link is invalid or missing. Request a new one to continue.</CardDescription>

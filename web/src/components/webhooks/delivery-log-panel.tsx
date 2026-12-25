@@ -7,7 +7,7 @@ import { useWebhookDeliveries } from "@/hooks/use-webhooks";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
-import { CheckCircle2, XCircle } from "lucide-react";
+import { CircleCheck, CircleX } from "lucide-react";
 
 /** A webhook's delivery attempts, 10 per page, newest first. */
 export function DeliveryLogPanel({ orgId, teamId, webhookId }: { orgId: string; teamId: string; webhookId: string }) {
@@ -51,8 +51,8 @@ export function DeliveryLogPanel({ orgId, teamId, webhookId }: { orgId: string; 
                 </TableCell>
                 <TableCell>
                   {l.success
-                    ? <CheckCircle2 className="h-3.5 w-3.5 text-success" aria-label="Success" />
-                    : <XCircle className="h-3.5 w-3.5 text-destructive" aria-label="Failed" />
+                    ? <CircleCheck className="h-3.5 w-3.5 text-success" aria-label="Success" />
+                    : <CircleX className="h-3.5 w-3.5 text-destructive" aria-label="Failed" />
                   }
                 </TableCell>
               </TableRow>

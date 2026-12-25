@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Github, Inbox, Users, Zap, Webhook, KeyRound, Server } from "lucide-react";
+import { ArrowRight, Inbox, Users, Zap, Webhook, KeyRound, Server } from "lucide-react";
+import { GithubIcon } from "@/components/github-icon";
 import { api, tryGetStatus } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Logo } from "@/components/logo";
@@ -99,7 +100,7 @@ export function LandingPage() {
               rel="noreferrer"
               className="hidden items-center gap-1.5 rounded-md px-3 py-2 text-muted-foreground transition-colors duration-150 hover:text-foreground sm:inline-flex"
             >
-              <Github className="h-4 w-4" />
+              <GithubIcon className="h-4 w-4" />
               GitHub
             </a>
             <Link href="/login" className="rounded-md px-3 py-2 font-medium transition-colors duration-150 hover:bg-muted">

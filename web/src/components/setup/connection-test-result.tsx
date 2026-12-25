@@ -1,4 +1,4 @@
-import { CheckCircle2, Info, XCircle } from "lucide-react";
+import { CircleCheck, Info, CircleX } from "lucide-react";
 import type { ConnectionTestResult } from "@/lib/connection-test";
 
 /** Shows a setup-wizard connection test outcome: passed, failed or not tested. */
@@ -8,7 +8,7 @@ export function ConnectionTestResultView({ result }: { result: ConnectionTestRes
     : result.notTested
       ? "bg-muted border-border text-muted-foreground"
       : "bg-destructive/5 border-destructive/20 text-destructive";
-  const Icon = result.success ? CheckCircle2 : result.notTested ? Info : XCircle;
+  const Icon = result.success ? CircleCheck : result.notTested ? Info : CircleX;
   const title = result.success ? "Connection successful" : result.notTested ? "Not tested here" : "Connection failed";
   return (
     <div role="status" className={`rounded-lg border p-3 text-sm flex items-start gap-2 ${tone}`}>

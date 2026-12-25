@@ -13,17 +13,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "sonner";
 import { Logo } from "@/components/logo";
 import {
-  ArrowLeft, ArrowRight, Building2, Check, CheckCircle2, Copy, Globe,
+  ArrowLeft, ArrowRight, BuildingComplex, Check, CircleCheck, Copy, Globe,
   Inbox, Mail, RefreshCw, SkipForward, Users,
 } from "lucide-react";
 import type { Organization, Team } from "@/types";
 
 const STEPS = [
-  { label: "Organization", icon: Building2 },
+  { label: "Organization", icon: BuildingComplex },
   { label: "Domain", icon: Globe },
   { label: "Team", icon: Users },
   { label: "Inbox", icon: Inbox },
-  { label: "Done", icon: CheckCircle2 },
+  { label: "Done", icon: CircleCheck },
 ];
 
 export default function OnboardingPage() {
@@ -277,7 +277,7 @@ export default function OnboardingPage() {
             {step === 4 && (
               <div className="text-center py-6 space-y-4">
                 <div className="flex items-center justify-center gap-2 text-success">
-                  <CheckCircle2 className="h-5 w-5" />
+                  <CircleCheck className="h-5 w-5" />
                   <p className="text-lg font-semibold tracking-tight">You&apos;re all set!</p>
                 </div>
                 <div>
@@ -292,7 +292,7 @@ export default function OnboardingPage() {
                 <div className="flex flex-col gap-2">
                   {org && (
                     <div className="flex items-center justify-center gap-4 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1"><Building2 className="h-3 w-3" /> {org.name}</span>
+                      <span className="flex items-center gap-1"><BuildingComplex className="h-3 w-3" /> {org.name}</span>
                       {domainName && <span className="flex items-center gap-1"><Globe className="h-3 w-3" /> {domainName}</span>}
                       {team && <span className="flex items-center gap-1"><Users className="h-3 w-3" /> {team.name}</span>}
                     </div>

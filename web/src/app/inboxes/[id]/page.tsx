@@ -25,7 +25,7 @@ import {
 import { EmailPreview } from "@/components/inbox/email-preview";
 import { InboxEmptyPreview } from "@/components/inbox/inbox-empty-preview";
 import {
-  ArrowLeft, Check, CheckCircle2, Copy, Inbox as InboxIcon, Mail, MailOpen, CheckCheck, ShieldOff, Timer, Trash2, Wifi, WifiOff, XCircle, MailCheck, MailMinus,
+  ArrowLeft, Check, CircleCheck, Copy, Inbox as InboxIcon, Mail, MailOpen, CheckCheck, ShieldOff, Timer, Trash, Wifi, WifiOff, CircleX, MailCheck, MailMinus,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
@@ -477,7 +477,7 @@ function InboxDetail() {
                         <Countdown expiresAt={inbox.expires_at} />
                       )}
                       <Badge variant={inbox?.is_active ? "secondary" : "outline"} className="gap-1 text-[10px] px-1.5 py-0">
-                        {inbox?.is_active ? <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" /> : <XCircle className="h-2.5 w-2.5" aria-hidden="true" />}
+                        {inbox?.is_active ? <CircleCheck className="h-2.5 w-2.5" aria-hidden="true" /> : <CircleX className="h-2.5 w-2.5" aria-hidden="true" />}
                         {inbox?.is_active ? "Active" : "Expired"}
                       </Badge>
                       <SocketIndicator status={socketStatus} />
@@ -509,7 +509,7 @@ function InboxDetail() {
             <ConfirmDialog
               trigger={
                 <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs text-destructive hover:text-destructive">
-                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                  <Trash className="h-3.5 w-3.5" /> Delete
                 </Button>
               }
               title="Delete inbox?"
@@ -559,7 +559,7 @@ function InboxDetail() {
                   <MailMinus className="h-3.5 w-3.5" aria-hidden="true" /> Mark unread
                 </Button>
                 <Button variant="outline" size="sm" className="h-8 gap-1 text-xs text-destructive hover:text-destructive" onClick={() => setConfirmDelete(true)}>
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+                  <Trash className="h-3.5 w-3.5" aria-hidden="true" /> Delete
                 </Button>
               </BulkActionBar>
             ) : null}

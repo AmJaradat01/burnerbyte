@@ -10,7 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
-import { CheckCircle2, Loader2, Mail, Play, Save, XCircle } from "lucide-react";
+import { CircleCheck, LoaderCircle, Mail, Play, Save, CircleX } from "lucide-react";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { SectionHeading } from "./section-heading";
 import type { SmtpTestResult } from "./types";
@@ -124,7 +124,7 @@ export function MailerConfigSection() {
             </div>
             {result && (
               <div className="flex items-center gap-2 text-sm">
-                {result.success ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" /> : <XCircle className="h-4 w-4 shrink-0 text-destructive" />}
+                {result.success ? <CircleCheck className="h-4 w-4 shrink-0 text-success" /> : <CircleX className="h-4 w-4 shrink-0 text-destructive" />}
                 <span className={result.success ? "" : "text-destructive"}>{result.message}</span>
                 {result.success && result.response_time && (
                   <span className="font-mono text-xs text-muted-foreground tabular-nums">{result.response_time}</span>
@@ -133,11 +133,11 @@ export function MailerConfigSection() {
             )}
             <div className="flex items-center justify-end gap-2 border-t pt-4">
               <Button variant="outline" size="sm" onClick={test} disabled={testing || saving} className="gap-1.5">
-                {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 {testing ? "Testing" : "Test connection"}
               </Button>
               <Button size="sm" onClick={save} disabled={saving} className="gap-1.5">
-                {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                {saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                 Save
               </Button>
             </div>

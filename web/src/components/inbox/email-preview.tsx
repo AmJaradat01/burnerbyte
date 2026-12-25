@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import {
-  ArrowLeft, Check, Code, Copy, Download, FileText, Globe, Image as ImageIcon, ImageOff, KeyRound, Mail, MailOpen, Paperclip, Trash2,
+  ArrowLeft, Check, Code, Copy, Download, FileText, Globe, Image as ImageIcon, ImageOff, KeyRound, Mail, MailOpen, Paperclip, Trash,
 } from "lucide-react";
 import type { Email, Attachment } from "@/types";
 
@@ -110,7 +110,7 @@ export function EmailPreview({ email, onBack, onToggleRead, onDelete }: EmailPre
             <ConfirmDialog
               trigger={
                 <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-destructive hover:text-destructive" aria-label="Delete email">
-                  <Trash2 className="h-4 w-4" />
+                  <Trash className="h-4 w-4" />
                 </Button>
               }
               title="Delete email?"

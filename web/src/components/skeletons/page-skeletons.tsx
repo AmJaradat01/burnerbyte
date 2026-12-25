@@ -16,7 +16,7 @@
  */
 import type { ReactNode } from "react";
 import {
-  Building2, Globe, Key, Link2, type LucideIcon, Settings, Shield, Users,
+  BuildingComplex, Globe, Key, LinkHorizontal, type LucideIcon, Settings, Shield, Users,
 } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -334,7 +334,7 @@ export function AuditPageSkeleton() {
 export function WebhooksPageSkeleton() {
   return (
     <RouteLoading label="Loading webhooks" className="space-y-6">
-      <PageHeaderSkeleton icon={Link2} title="Webhooks" actions={[200, 150]} />
+      <PageHeaderSkeleton icon={LinkHorizontal} title="Webhooks" actions={[200, 150]} />
       <div className="flex h-[46px] items-center gap-2 rounded-xl border px-4">
         <Skeleton className="h-4 w-4" />
         <Skeleton className="h-4 w-40" />
@@ -361,7 +361,7 @@ export function ApiKeysPageSkeleton() {
 export function AdminOrgsPageSkeleton() {
   return (
     <RouteLoading label="Loading organizations" className="space-y-6">
-      <PageHeaderSkeleton icon={Building2} title="Organizations" />
+      <PageHeaderSkeleton icon={BuildingComplex} title="Organizations" />
       <OrgTableSkeleton />
     </RouteLoading>
   );

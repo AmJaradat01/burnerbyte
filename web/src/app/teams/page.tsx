@@ -31,7 +31,7 @@ import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useRoles } from "@/hooks/use-roles";
-import { Archive, ArrowLeft, ArrowRight, Globe, Inbox, Loader2, LogOut, Plus, Search, Settings, Users, XCircle } from "lucide-react";
+import { Archive, ArrowLeft, ArrowRight, Globe, Inbox, LoaderCircle, LogOut, Plus, Search, Settings, Users, CircleX } from "lucide-react";
 import type { Team, Domain, PaginatedResponse } from "@/types";
 
 const PER_PAGE = 20;
@@ -560,7 +560,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                       </SelectContent>
                     </Select>
                     <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" aria-label="Remove member" onClick={() => removeMember(m.email)}>
-                      <XCircle className="h-3.5 w-3.5" />
+                      <CircleX className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 ))}
@@ -581,7 +581,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
               {showSuggestions && (
                 <div ref={suggestionsRef} className="absolute z-50 mt-1 w-full rounded-md border bg-popover shadow-lg max-h-40 overflow-auto">
                   {suggestionsLoading ? (
-                    <div className="flex items-center justify-center py-3"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
+                    <div className="flex items-center justify-center py-3"><LoaderCircle className="h-4 w-4 animate-spin text-muted-foreground" /></div>
                   ) : suggestions.length === 0 ? (
                     <div className="px-3 py-3 text-sm text-muted-foreground text-center">No matching members</div>
                   ) : (
@@ -630,7 +630,7 @@ function CreateTeamDialog({ orgId, canAssignDomains }: { orgId: string; canAssig
                       </SelectContent>
                     </Select>
                     <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive" aria-label="Remove domain" onClick={() => setSelectedDomains((prev) => prev.filter((s) => s.id !== d.id))}>
-                      <XCircle className="h-3.5 w-3.5" />
+                      <CircleX className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 ))}

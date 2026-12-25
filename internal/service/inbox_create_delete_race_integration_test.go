@@ -73,12 +73,20 @@ func holdCreateBeforeCommit(t *testing.T) (reached chan *domain.Inbox, release c
 	return reached, release
 }
 
-// waitForLockWaiter waits until a backend in the test database other than
-// the caller's is blocked on a lock, i.e. the operation started in another
-// goroutine has reached the lock the create holds. It also returns once
-// finished has a value: an operation that did not wait at all.
+// waitForLockWaiter waits until another of this test's backends (one of
+// pool's connections) is blocked on a lock, i.e. the operation started in
+// another goroutine has reached the lock the test holds. It also returns
+// once finished has a value: an operation that did not wait at all.
+//
+// Only pool's own backends count: other packages' tests run at the same time
+// on the shared database, and one of them waiting on any lock (a sweeplock,
+// a row) does not mean the operation here has reached its lock.
 func waitForLockWaiter[T any](t *testing.T, pool *pgxpool.Pool, finished chan T) {
 	t.Helper()
+	app := pool.Config().ConnConfig.RuntimeParams["application_name"]
+	if app == "" {
+		t.Fatal("waitForLockWaiter needs a pool from svcTestPool, whose connections are named")
+	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if len(finished) > 0 {
@@ -87,7 +95,8 @@ func waitForLockWaiter[T any](t *testing.T, pool *pgxpool.Pool, finished chan T)
 		var n int
 		err := pool.QueryRow(context.Background(),
 			`SELECT COUNT(*) FROM pg_stat_activity
-			  WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'`).Scan(&n)
+			  WHERE datname = current_database() AND pid <> pg_backend_pid() AND application_name = $1
+			    AND wait_event_type = 'Lock'`, app).Scan(&n)
 		if err != nil {
 			t.Fatal(err)
 		}

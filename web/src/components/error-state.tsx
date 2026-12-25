@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { TriangleExclamationPoint, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface ErrorStateProps {
@@ -12,7 +12,7 @@ export function ErrorState({ message = "Something went wrong", onRetry }: ErrorS
   return (
     <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">
       <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-destructive/10">
-        <AlertTriangle className="h-6 w-6 text-destructive" aria-hidden="true" />
+        <TriangleExclamationPoint className="h-6 w-6 text-destructive" aria-hidden="true" />
       </div>
       <div>
         <p className="text-base font-semibold">Something went wrong</p>

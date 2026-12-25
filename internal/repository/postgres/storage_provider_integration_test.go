@@ -163,6 +163,9 @@ func TestIntegration_StorageProviderDeleteRefusals(t *testing.T) {
 // Credentials are encrypted at rest and refused without a key.
 func TestIntegration_StorageProviderSecretEncrypted(t *testing.T) {
 	pool := testPool(t)
+	// restoreProviders removes every provider added meanwhile, other
+	// packages' included: like the other tests here, run alone.
+	sweeplock.Exclusive(t, pool)
 	restoreProviders(t, pool)
 	ctx := context.Background()
 	enc, err := appcrypto.NewEncryptor("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")

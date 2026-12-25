@@ -458,8 +458,8 @@ What each effect guarantees:
 - **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go (MinIO, S3,
   R2), Azure SDK for Go (azblob, azidentity), Prometheus; Google Cloud Storage
   through its JSON API with golang.org/x/oauth2
-- **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
-  Zustand, TanStack Query, Recharts
+- **Frontend** — Node 26, Next.js 16.5, React 19.3, TypeScript 6, Tailwind CSS 4,
+  shadcn/ui, Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
