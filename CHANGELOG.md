@@ -5,12 +5,12 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.32.0 (December 2026) — Elastic License 2.0, no AGPL code in the web app and a condensed changelog
 
 ### Changed
 - **License changed to the Elastic License 2.0.** BurnerByte is now source-available: anyone may use, modify and self-host it, companies included; offering it to third parties as a hosted or managed service needs the maintainer's written permission. Package metadata, the OpenAPI document and the image labels say `Elastic-2.0`, a `NOTICE` file carries the copyright, and the images ship the license text. Releases up to and including 1.31.1 remain under Apache-2.0 (`LICENSES/Apache-2.0.txt`; see UPGRADING.md).
 - **The session lists parse User-Agents with the MIT-licensed `bowser`** instead of the AGPL-licensed `ua-parser-js`, so no AGPL code ships in the web app; browser, OS and device labels are unchanged.
-- CHANGELOG condensed to concise, user-facing entries; every release heading is unchanged.
+- **CHANGELOG condensed** to concise, user-facing entries; every release heading is unchanged.
 
 ## v1.31.1 (December 2026) — Team attachment settings that apply, platform settings that persist, fresh screenshots and cleaner docs
 
