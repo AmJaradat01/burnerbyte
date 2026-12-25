@@ -56,13 +56,10 @@ export default function ApiKeysPage() {
     setSelected(next);
   };
 
-  const total = data?.total ?? data?.data?.length ?? 0;
-  const activeCount = (data?.data ?? []).filter(
-    (k) => k.is_active && (!k.expires_at || new Date(k.expires_at) >= new Date()),
-  ).length;
-  const inactiveCount = (data?.data ?? []).filter(
-    (k) => !k.is_active || (k.expires_at && new Date(k.expires_at) < new Date()),
-  ).length;
+  // Counts of the whole list from the server, not of the page shown.
+  const total = data?.total ?? 0;
+  const activeCount = data?.summary?.active ?? 0;
+  const inactiveCount = data?.summary?.inactive ?? 0;
 
   return (
     <div className="space-y-6">

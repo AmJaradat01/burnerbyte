@@ -295,6 +295,20 @@ export interface AdminUserList extends PaginatedResponse<AdminUser> {
   counts: UserListCounts;
 }
 
+/** A team's API keys by state, over the whole list rather than the page. */
+export interface APIKeySummary {
+  active: number;
+  inactive: number;
+}
+
+/** A team's webhooks by state, over all of them rather than the page. */
+export interface WebhookSummary {
+  active: number;
+  failing: number;
+  auto_disabled: number;
+  secret_unavailable: number;
+}
+
 /** What deactivating a member did to their sign-in sessions. */
 export type SessionsStatus = "revoked" | "retained" | "failed";
 

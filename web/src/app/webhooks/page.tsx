@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { webhookHealth } from "@/lib/webhook-health";
 import { useTeamScopedPage } from "@/hooks/use-team-scoped-page";
 import { useDeleteWebhook, useToggleWebhook, useWebhooks } from "@/hooks/use-webhooks";
 import { TeamSwitcher } from "@/components/layout/team-switcher";
@@ -36,11 +35,12 @@ export default function WebhooksPage() {
   if (!permsLoaded) return <WebhooksPageSkeleton />;
   if (!team) return <TeamAccessDenied />;
 
-  const total = data?.total ?? data?.data?.length ?? 0;
-  const activeCount = (data?.data ?? []).filter((w) => w.active).length;
-  const failingCount = (data?.data ?? []).filter((w) => w.active && webhookHealth(w).streak > 0).length;
-  const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason && !w.secret_unavailable).length;
-  const unreadableCount = (data?.data ?? []).filter((w) => w.secret_unavailable).length;
+  // Counts of every webhook of the team from the server, not of the page shown.
+  const total = data?.total ?? 0;
+  const activeCount = data?.summary?.active ?? 0;
+  const failingCount = data?.summary?.failing ?? 0;
+  const autoDisabledCount = data?.summary?.auto_disabled ?? 0;
+  const unreadableCount = data?.summary?.secret_unavailable ?? 0;
 
   return (
     <div className="space-y-6">
