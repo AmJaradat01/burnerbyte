@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API\n\nEvery database statement of a request has a time limit (`database.statement_timeout`, 30 seconds by default). A request whose statement runs out of time is cancelled and answers `503` with code `query_timeout` and a `Retry-After` header, on any endpoint. The heavy read endpoints (analytics ranges and their export, the audit logs and their export, system stats, Stored files and its totals, storage usage) are reports: they run on a small pool of their own and must finish their database work within `database.reports_statement_timeout` (60 seconds by default), waiting for a connection included; they document the `503` response explicitly.",
-    "version": "1.31.0",
+    "version": "1.31.1",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
