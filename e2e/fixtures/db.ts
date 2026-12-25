@@ -1,9 +1,14 @@
 // The one place the suite writes to the database directly: standing in for
-// what a test cannot wait for. A domain is verified by MX and TXT records the
-// API looks up in public DNS, and the test domains (*.e2e.test) cannot have
-// any; an event is dead-lettered only after its effects have failed for a
-// day (workers.outbox_max_age). Everything else the suite does goes through
-// the API, SMTP or the browser.
+// what a test cannot wait for or cannot make through the API. A domain is
+// verified by MX and TXT records the API looks up in public DNS, and the test
+// domains (*.e2e.test) cannot have any; an event is dead-lettered only after
+// its effects have failed for a day (workers.outbox_max_age); and the API
+// creates one organization per install (POST /orgs refuses a second), while
+// an install that already holds several (from before that rule) shows the
+// organization switcher; and accounts are made one at a time, under the
+// registration rate limit and always new, while a list that outgrows its
+// first page needs dozens of them, some old. Everything else the suite does
+// goes through the API, SMTP or the browser.
 
 import { expect } from "@playwright/test";
 import pg from "pg";
@@ -87,4 +92,39 @@ export async function deadLetterEmailEvent(emailId: string): Promise<string> {
   );
   if (r.rowCount !== 1) throw new Error(`outbox event ${eventId} not found`);
   return eventId;
+}
+
+/**
+ * Adds an organization row as an install with several organizations holds
+ * one: the bare organization, with no members, teams or settings. Its
+ * members, teams and everything in it are then made through the API (see
+ * World.secondOrg). Returns its id.
+ */
+export async function insertOrganization(name: string, slug: string): Promise<string> {
+  const r = await db().query("INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id", [name, slug]);
+  return r.rows[0].id as string;
+}
+
+/**
+ * Adds count accounts named <prefix>-NN@<domain> ("Account NN of <prefix>"),
+ * verified, without a password (they never sign in), the first created
+ * minutesAgo minutes ago and each next one a minute earlier. Returns their
+ * ids, newest first: the order of the users list.
+ */
+export async function insertAccounts(prefix: string, domain: string, count: number, minutesAgo = 0): Promise<string[]> {
+  const r = await db().query(
+    `INSERT INTO users (email, display_name, email_verified, created_at, updated_at)
+     SELECT $1 || '-' || lpad(g::text, 2, '0') || '@' || $2, 'Account ' || lpad(g::text, 2, '0') || ' of ' || $1, TRUE,
+            NOW() - make_interval(mins => $3 + g), NOW()
+       FROM generate_series(0, $4 - 1) AS g
+     ORDER BY g
+     RETURNING id`,
+    [prefix, domain, minutesAgo, count],
+  );
+  return r.rows.map((row) => row.id as string);
+}
+
+/** Removes accounts insertAccounts added (and, by cascade, their memberships). */
+export async function deleteAccounts(ids: string[]): Promise<void> {
+  await db().query("DELETE FROM users WHERE id = ANY($1::uuid[])", [ids]);
 }

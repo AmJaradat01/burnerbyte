@@ -284,7 +284,7 @@ which are served at the root. 204 operations across 160 paths, in these groups:
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
 | SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
 | Orgs | `/orgs`, `/orgs/{orgId}`, `/orgs/{orgId}/settings` |
-| Members | `/orgs/{orgId}/members`, `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
+| Members | `/orgs/{orgId}/members` (`?search=`), `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
 | Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
 | Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete`, `.../bulk-assign`, `.../bulk-unassign` |
 | Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
@@ -299,7 +299,7 @@ which are served at the root. 204 operations across 160 paths, in these groups:
 | Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
-| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users` (`?search=`, `filter=`, `org_id=`), `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
 | Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/candidates`, `/admin/storage/owner/transfer` |
 | Stored files | `/admin/storage/files`, `/admin/storage/files/{totals,orgs,inboxes}`, `/admin/storage/migrations`, `.../migrations/{id}`, `.../migrations/{id}/items`, `.../migrations/{id}/{pause,resume,cancel,retry,release-sources}` |
 | Event delivery | `/admin/outbox`, `/admin/outbox/dead`, `/admin/outbox/{id}`, `/admin/outbox/{id}/retry` |

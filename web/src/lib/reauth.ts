@@ -1,11 +1,23 @@
 import { api, ApiError } from "@/lib/api";
 import type { User } from "@/types";
 
+/** Settings sections that ask for an SSO re-authentication. */
+export type ReauthSettingsSection = "general" | "storage" | "files";
+
 /**
- * App pages an SSO re-authentication may return to. The server keeps the
- * same allowlist and refuses anything else.
+ * App pages an SSO re-authentication may return to, exactly as written:
+ * settings sections in the settings page's own `/settings?section=<key>`
+ * form. The server keeps the same allowlist and refuses anything else.
  */
-export type ReauthReturnPath = "/profile/delete" | "/settings" | "/settings/storage" | "/settings?section=files";
+export type ReauthReturnPath = "/profile/delete" | `/settings?section=${ReauthSettingsSection}`;
+
+/** Every return path, in the server's order (the first is its default). */
+export const REAUTH_RETURN_PATHS: readonly ReauthReturnPath[] = [
+  "/profile/delete",
+  "/settings?section=general",
+  "/settings?section=storage",
+  "/settings?section=files",
+];
 
 /**
  * Whether the account confirms irreversible actions with its password.

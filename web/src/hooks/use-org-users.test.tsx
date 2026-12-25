@@ -17,12 +17,12 @@ import {
 /** Seeds every list the section shows, so a test can see which ones a mutation marks stale. */
 function seeded() {
   const q = createQueryWrapper();
-  q.client.setQueryData(["admin-users", 1], { data: [] });
-  q.client.setQueryData(["org-members", "o1", 1], { data: [] });
+  q.client.setQueryData(["admin-users", "o1", 1, "", "all"], { data: [] });
+  q.client.setQueryData(["org-members", "o1", 1, ""], { data: [] });
   q.client.setQueryData(["org-invites", "o1"], { data: [] });
   const stale = () => ({
-    users: q.client.getQueryState(["admin-users", 1])?.isInvalidated ?? false,
-    members: q.client.getQueryState(["org-members", "o1", 1])?.isInvalidated ?? false,
+    users: q.client.getQueryState(["admin-users", "o1", 1, "", "all"])?.isInvalidated ?? false,
+    members: q.client.getQueryState(["org-members", "o1", 1, ""])?.isInvalidated ?? false,
     invites: q.client.getQueryState(["org-invites", "o1"])?.isInvalidated ?? false,
   });
   return { ...q, stale };
@@ -31,24 +31,56 @@ function seeded() {
 describe("users and members queries", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("loads platform users 50 a page, only when enabled", async () => {
-    vi.mocked(api.get).mockResolvedValue({ data: [], total: 0, total_pages: 0 });
+  it("loads platform users 50 a page with this org's memberships, only when enabled", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: [], total: 0, total_pages: 0, counts: { unverified: 0, system_admins: 0 } });
     const { wrapper } = createQueryWrapper();
-    renderHook(() => useAdminUsers(1, false), { wrapper });
+    renderHook(() => useAdminUsers("o1", 1, "", "all", false), { wrapper });
     expect(api.get).not.toHaveBeenCalled();
-    const { result } = renderHook(() => useAdminUsers(3, true), { wrapper });
+    const { result } = renderHook(() => useAdminUsers("o1", 3, "", "all", true), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(api.get).toHaveBeenCalledWith("/admin/users", { page: "3", per_page: "50" });
+    expect(api.get).toHaveBeenCalledWith("/admin/users", { page: "3", per_page: "50", org_id: "o1" });
   });
 
-  it("loads members 100 a page and pending invites", async () => {
+  it("sends the search and the filter to the server", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: [], total: 0, total_pages: 0, counts: { unverified: 0, system_admins: 0 } });
+    const { wrapper } = createQueryWrapper();
+    const { result } = renderHook(() => useAdminUsers("o1", 2, "ann@", "non-members", true), { wrapper });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(api.get).toHaveBeenCalledWith("/admin/users", { page: "2", per_page: "50", org_id: "o1", search: "ann@", filter: "non_members" });
+  });
+
+  it("keeps the previous rows while the next search loads", async () => {
+    let resolve: (v: unknown) => void = () => {};
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ data: [{ id: "a" }], total: 1, total_pages: 1, counts: { unverified: 0, system_admins: 0 } })
+      .mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+    const { wrapper } = createQueryWrapper();
+    const { result, rerender } = renderHook(({ search }) => useAdminUsers("o1", 1, search, "all", true), { wrapper, initialProps: { search: "" } });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    rerender({ search: "zed" });
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(true));
+    expect(result.current.data?.data.map((u) => u.id)).toEqual(["a"]);
+    act(() => resolve({ data: [], total: 0, total_pages: 0, counts: { unverified: 0, system_admins: 0 } }));
+    await waitFor(() => expect(result.current.isPlaceholderData).toBe(false));
+    expect(result.current.data?.total).toBe(0);
+  });
+
+  it("loads members 100 a page, searched on the server, and pending invites", async () => {
     vi.mocked(api.get).mockResolvedValue({ data: [] });
     const { wrapper } = createQueryWrapper();
     const members = renderHook(() => useOrgMembers("o1", 2), { wrapper });
+    const searched = renderHook(() => useOrgMembers("o1", 1, "  bob "), { wrapper });
     const invites = renderHook(() => useOrgInvites("o1"), { wrapper });
-    await waitFor(() => expect(members.result.current.isSuccess && invites.result.current.isSuccess).toBe(true));
+    await waitFor(() => expect(members.result.current.isSuccess && searched.result.current.isSuccess && invites.result.current.isSuccess).toBe(true));
     expect(api.get).toHaveBeenCalledWith("/orgs/o1/members", { page: "2", per_page: "100" });
+    expect(api.get).toHaveBeenCalledWith("/orgs/o1/members", { page: "1", per_page: "100", search: "bob" });
     expect(api.get).toHaveBeenCalledWith("/orgs/o1/invites");
+  });
+
+  it("does not load members when disabled (a system admin reads the platform list)", () => {
+    const { wrapper } = createQueryWrapper();
+    renderHook(() => useOrgMembers("o1", 1, "", false), { wrapper });
+    expect(api.get).not.toHaveBeenCalled();
   });
 
   it("counts member pages from the server, or from the total", () => {
@@ -73,13 +105,13 @@ describe("users and members queries", () => {
 describe("users and members mutations", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("changes a member's role and refreshes the members", async () => {
+  it("changes a member's role and refreshes both lists (the platform list carries roles)", async () => {
     vi.mocked(api.patch).mockResolvedValue({});
     const { wrapper, stale } = seeded();
     const { result } = renderHook(() => useChangeMemberRole("o1"), { wrapper });
     await act(() => result.current.mutateAsync({ userId: "u1", role: "admin" }));
     expect(api.patch).toHaveBeenCalledWith("/orgs/o1/members/u1", { role: "admin" });
-    expect(stale()).toEqual({ users: false, members: true, invites: false });
+    expect(stale()).toEqual({ users: true, members: true, invites: false });
   });
 
   it("deactivates through the deactivate endpoint and refreshes users and members", async () => {

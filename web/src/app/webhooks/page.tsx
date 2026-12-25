@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { webhookHealth } from "@/lib/webhook-health";
 import { useTeamScopedPage } from "@/hooks/use-team-scoped-page";
 import { useDeleteWebhook, useToggleWebhook, useWebhooks } from "@/hooks/use-webhooks";
 import { TeamSwitcher } from "@/components/layout/team-switcher";
@@ -13,7 +12,9 @@ import { NoTeamState } from "@/components/no-team-state";
 import { TeamAccessDenied } from "@/components/team-access-denied";
 import { CreateWebhookDialog } from "@/components/webhooks/create-webhook-dialog";
 import { SignatureHelp } from "@/components/webhooks/signature-help";
-import { WebhookListSkeleton, WebhooksPageSkeleton } from "@/components/skeletons/page-skeletons";
+import {
+  PlaceholderRoom, TWO_LINE_PHONE_DESCRIPTION, WebhookListSkeleton, WebhooksPageSkeleton,
+} from "@/components/skeletons/page-skeletons";
 import { WebhookMobileRow } from "@/components/webhooks/webhook-mobile-row";
 import { WebhookTableRow } from "@/components/webhooks/webhook-table-row";
 import { LinkHorizontal, Webhook as WebhookIcon } from "lucide-react";
@@ -34,11 +35,12 @@ export default function WebhooksPage() {
   if (!permsLoaded) return <WebhooksPageSkeleton />;
   if (!team) return <TeamAccessDenied />;
 
-  const total = data?.total ?? data?.data?.length ?? 0;
-  const activeCount = (data?.data ?? []).filter((w) => w.active).length;
-  const failingCount = (data?.data ?? []).filter((w) => w.active && webhookHealth(w).streak > 0).length;
-  const autoDisabledCount = (data?.data ?? []).filter((w) => !w.active && !!w.disabled_reason && !w.secret_unavailable).length;
-  const unreadableCount = (data?.data ?? []).filter((w) => w.secret_unavailable).length;
+  // Counts of every webhook of the team from the server, not of the page shown.
+  const total = data?.total ?? 0;
+  const activeCount = data?.summary?.active ?? 0;
+  const failingCount = data?.summary?.failing ?? 0;
+  const autoDisabledCount = data?.summary?.auto_disabled ?? 0;
+  const unreadableCount = data?.summary?.secret_unavailable ?? 0;
 
   return (
     <div className="space-y-6">
@@ -50,7 +52,7 @@ export default function WebhooksPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Webhooks</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
+            <p className={`text-sm text-muted-foreground tabular-nums ${TWO_LINE_PHONE_DESCRIPTION}`}>
               {total > 0
                 ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""}${autoDisabledCount > 0 ? `, ${autoDisabledCount} auto-disabled` : ""}${unreadableCount > 0 ? `, ${unreadableCount} with an unreadable secret` : ""} · ${team.name}`
                 : `HTTP callbacks for events in ${team.name}.`}
@@ -69,7 +71,9 @@ export default function WebhooksPage() {
       isLoading ? <WebhookListSkeleton /> : (
       <>
         {(!data?.data || data.data.length === 0) ? (
-          <EmptyState icon={WebhookIcon} title="No webhooks" description={canManage ? "Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." : "This team has no webhooks yet. A team lead or org admin can add one."} />
+          <PlaceholderRoom placeholder={<WebhookListSkeleton />}>
+            <EmptyState icon={WebhookIcon} title="No webhooks" description={canManage ? "Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." : "This team has no webhooks yet. A team lead or org admin can add one."} />
+          </PlaceholderRoom>
         ) : (
           <div className="space-y-3">
             {/* Desktop: table */}

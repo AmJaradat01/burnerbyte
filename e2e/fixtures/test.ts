@@ -3,13 +3,15 @@
 // team they lead, and a verified domain assigned to that team. BurnerByte runs
 // one organization per install, so the team (and its domain) is the unit of
 // isolation: tests never share users, teams, domains or inboxes, and assert
-// only on names they created.
+// only on names they created. A test that needs the organization switcher
+// asks for a second organization of its own (World.secondOrg); nobody else
+// is a member of it, so no other test sees it.
 
 import { randomBytes } from "node:crypto";
 import { test as base, expect, type Page, type BrowserContext } from "@playwright/test";
 import { adminClient, orgId as getOrgId } from "./admin";
 import { Client, login, register, type User } from "./api";
-import { markDomainVerified } from "./db";
+import { insertOrganization, markDomainVerified } from "./db";
 import { API_URL, PASSWORD, WEB_URL } from "./env";
 
 export { expect };
@@ -40,6 +42,19 @@ export interface World {
   newDomain(label: string, opts?: { assign?: boolean }): Promise<{ id: string; name: string }>;
   /** Creates an inbox as `user` on the team's domain. */
   newInbox(alias: string, ttl?: string): Promise<Inbox>;
+  /**
+   * Makes `user` a member of a second organization of this test's own, with
+   * `role` there, so the organization switcher offers both. Its name sorts
+   * after the setup's organization, which stays the one the app opens first.
+   * `teams` are created in it through the API.
+   */
+  secondOrg(opts?: { role?: string; teams?: string[] }): Promise<SecondOrg>;
+}
+
+export interface SecondOrg {
+  id: string;
+  name: string;
+  teams: { id: string; name: string }[];
 }
 
 type Options = { orgRole: string };
@@ -117,6 +132,28 @@ export const test = base.extend<Options & { world: World; signedIn: Page }>({
       return { id: ib.id, alias, address: ib.full_address ?? ib.address ?? `${alias}@${domainName}` };
     };
 
+    const secondOrg = async ({ role = "admin", teams = [] }: { role?: string; teams?: string[] } = {}): Promise<SecondOrg> => {
+      // "Second", after the setup's "E2E Org": the app opens the first by name.
+      const name = `Second Org ${id}`;
+      const orgId2 = await insertOrganization(name, `second-org-${id}`);
+      const O2 = `/orgs/${orgId2}`;
+      await admin.post(`${O2}/members/add`, { user_id: user.id, role });
+      const made: { id: string; name: string }[] = [];
+      for (const t of teams) {
+        const created = await admin.post<{ team?: { id: string }; id?: string }>(`${O2}/teams`, {
+          name: t,
+          members: [{ user_id: user.id, role: "lead" }],
+        });
+        const teamId = (created.team?.id ?? created.id)!;
+        // As in the main organization, the creator is made a lead; step out.
+        await admin.post(`${O2}/teams/${teamId}/leave`);
+        made.push({ id: teamId, name: t });
+      }
+      const mine = await user.client.get<{ data: { id: string }[] }>("/orgs");
+      if (!mine.data.some((o) => o.id === orgId2)) throw new Error(`${user.email} is not listed as a member of ${name}`);
+      return { id: orgId2, name, teams: made };
+    };
+
     await use({
       uid: id,
       orgId,
@@ -127,6 +164,7 @@ export const test = base.extend<Options & { world: World; signedIn: Page }>({
       newPerson,
       newDomain,
       newInbox,
+      secondOrg,
     });
   },
 

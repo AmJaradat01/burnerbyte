@@ -4,6 +4,99 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.30.1
+
+Run the migrations, then upgrade the API, smtpd and the web app. The new
+`database.*` settings below are optional and their defaults fit a typical
+install.
+
+- **Migration `000073`** adds a trigram index on `users` (address and display
+  name) for searching the user and member lists on the server. It is built
+  with `CREATE INDEX CONCURRENTLY`, so sign-ups and profile changes go on
+  while it builds; on 200,000 users it took about 6 seconds, and it brought a
+  search's count from a full scan (114 ms) to an index scan (under 10 ms). If
+  the build is interrupted it leaves an INVALID index: drop it
+  (`DROP INDEX CONCURRENTLY idx_users_search_trgm`) and run the migrations
+  again.
+- **Upgrade the API and smtpd together**, from the same release and the
+  same configuration: both apply the new `database.statement_timeout`, and
+  smtpd now writes a received email's audit entry in the statement that
+  stores the email. Mixed replicas during a rolling upgrade are safe: a
+  1.30.1 smtpd completes the outbox rows a 1.30.0 smtpd stored (writing their
+  audit entry once), and a 1.30.0 smtpd does nothing more for rows that no
+  longer name the audit effect. Upgrade the web app with or after the API:
+  its Users & Members search relies on the new `search` parameter.
+
+### Database time limits and a reports pool
+
+- **Every statement of an API request and of smtpd has a time limit**,
+  `database.statement_timeout` (`BB_DATABASE_STATEMENT_TIMEOUT`, `30s`).
+  PostgreSQL cancels a statement that runs longer, and the API answers
+  `503` with code `query_timeout` and a `Retry-After` header instead of a
+  `500`; the statement is logged at warning level (`database: query
+  cancelled: it ran out of time`, with the pool, the elapsed time and the
+  statement's text without its values). `0` leaves the server's default.
+  Single requests that do a lot of work in one statement are the ones to
+  watch: deleting an organization, team, domain or account cascades to its
+  inboxes, emails and attachments in one statement, which on PostgreSQL 16
+  took about half a second per 10,000 emails, so 30 seconds covers an
+  organization with several hundred thousand stored emails. Raise the limit
+  if you delete larger ones.
+- **Background workers have their own limit**,
+  `database.worker_statement_timeout` (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`,
+  `0`: no limit, as before). The retention purges, the expired-email cleanup
+  (one statement for all expired emails), the storage mover, the deletion
+  queue and the orphan sweep can legitimately run long, for example after
+  downtime; set a limit only if you prefer a sweep to fail and retry on its
+  next run over running long. smtpd's outbox worker and count folder work
+  in batches (100 events, 500 completions, 1,000 counts a statement) and
+  stay within `database.statement_timeout`.
+- **Reports run on a pool of their own.** The heavy read endpoints, the
+  analytics range and its CSV export (organization and team), the audit log
+  list and export and the platform audit list, admin system stats, the
+  Stored files list and its totals, and storage usage, take connections from
+  a second pool, `database.reports_max_conns` (`BB_DATABASE_REPORTS_MAX_CONNS`,
+  `5`), so that a burst of reports waits for those instead of taking the
+  connections sign-ins and mail need. Each report has
+  `database.reports_statement_timeout` (`BB_DATABASE_REPORTS_STATEMENT_TIMEOUT`,
+  `60s`) for all of its database work, waiting for a reports connection
+  included, and answers `503 query_timeout` past it; the response then has
+  `server.write_timeout` more to be sent, also when the report took longer
+  than the server's write timeout. The exports read their rows (at most
+  10,000 audit entries, one row per bucket of an analytics range) before
+  sending the first byte, so this deadline bounds the whole export and a
+  slow download never holds a database connection. `0` connections runs
+  reports on the main pool, still within their deadline.
+- **Connections.** The API opens up to `database.max_open_conns` plus
+  `database.reports_max_conns` connections (30 by default) and smtpd up to
+  `database.max_open_conns`; make sure PostgreSQL's `max_connections` covers
+  every replica.
+- **Migrations are not limited**: the `migrate` job connects on its own,
+  without these settings. Do not put `statement_timeout` into
+  `DATABASE_URL` (or `EXTERNAL_DATABASE_URL`), which the migration job
+  shares; use the settings above.
+- **Admin system stats** (`GET /admin/stats` and the live admin dashboard)
+  are read in one statement instead of twelve, without the fallbacks that
+  counted every stored email or summed every email's size when a counter
+  query failed: an error is now reported as one.
+
+### API changes
+
+- **For API clients, all additive:** `GET /admin/users` takes optional
+  `search`, `filter` and `org_id` parameters and adds `counts` (and, with
+  `org_id`, each row's `org_role`, `membership_id` and `member_created_at`);
+  `GET /orgs/{orgId}/members` takes `search`; the API key and webhook lists
+  add a `summary` of the whole list. Without the new parameters the lists
+  are what they were. A `search` longer than 200 characters is refused
+  with 400.
+- **Deprecated SSO return paths.** `return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
+  as `/settings?section=general`, `/settings?section=storage` and
+  `/settings?section=files`, matched exactly. The 1.30.0 values `/settings`
+  and `/settings/storage` are still accepted (and come back to the general
+  and storage sections) so re-verifications started before the upgrade
+  finish where they began; they will be refused from 1.31.0, so send the
+  new values.
+
 ## 1.30
 
 1.30 adds storage providers besides MinIO, a platform owner who alone
@@ -441,62 +534,6 @@ the variables listed in `internal/storage/realcloud_test.go`
 (`BB_REALCLOUD_S3_*`, `BB_REALCLOUD_R2_*`, `BB_REALCLOUD_AZURE_*`,
 `BB_REALCLOUD_GCS_*`) and run `go test -run RealCloud ./internal/storage/`.
 They write and delete objects under a random prefix of a bucket you name.
-
-### 1.30.1: database time limits and a reports pool
-
-Nothing to do: 1.30.1 needs no migration, and the defaults below fit a
-typical install. What changes:
-
-- **Every statement of an API request and of smtpd has a time limit**,
-  `database.statement_timeout` (`BB_DATABASE_STATEMENT_TIMEOUT`, `30s`).
-  PostgreSQL cancels a statement that runs longer, and the API answers
-  `503` with code `query_timeout` and a `Retry-After` header instead of a
-  `500`; the statement is logged at warning level (`database: query
-  cancelled: it ran out of time`, with the pool, the elapsed time and the
-  statement's text without its values). `0` leaves the server's default.
-  Single requests that do a lot of work in one statement are the ones to
-  watch: deleting an organization, team, domain or account cascades to its
-  inboxes, emails and attachments in one statement, which on PostgreSQL 16
-  took about half a second per 10,000 emails, so 30 seconds covers an
-  organization with several hundred thousand stored emails. Raise the limit
-  if you delete larger ones.
-- **Background workers have their own limit**,
-  `database.worker_statement_timeout` (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`,
-  `0`: no limit, as before). The retention purges, the expired-email cleanup
-  (one statement for all expired emails), the storage mover, the deletion
-  queue and the orphan sweep can legitimately run long, for example after
-  downtime; set a limit only if you prefer a sweep to fail and retry on its
-  next run over running long. smtpd's outbox worker and count folder work
-  in batches (100 events, 500 completions, 1,000 counts a statement) and
-  stay within `database.statement_timeout`.
-- **Reports run on a pool of their own.** The heavy read endpoints, the
-  analytics range and its CSV export (organization and team), the audit log
-  list and export and the platform audit list, admin system stats, the
-  Stored files list and its totals, and storage usage, take connections from
-  a second pool, `database.reports_max_conns` (`BB_DATABASE_REPORTS_MAX_CONNS`,
-  `5`), so that a burst of reports waits for those instead of taking the
-  connections sign-ins and mail need. Each report has
-  `database.reports_statement_timeout` (`BB_DATABASE_REPORTS_STATEMENT_TIMEOUT`,
-  `60s`) for all of its database work, waiting for a reports connection
-  included, and answers `503 query_timeout` past it; the response then has
-  `server.write_timeout` more to be sent, also when the report took longer
-  than the server's write timeout. The exports read their rows (at most
-  10,000 audit entries, one row per bucket of an analytics range) before
-  sending the first byte, so this deadline bounds the whole export and a
-  slow download never holds a database connection. `0` connections runs
-  reports on the main pool, still within their deadline.
-- **Connections.** The API opens up to `database.max_open_conns` plus
-  `database.reports_max_conns` connections (30 by default) and smtpd up to
-  `database.max_open_conns`; make sure PostgreSQL's `max_connections` covers
-  every replica.
-- **Migrations are not limited**: the `migrate` job connects on its own,
-  without these settings. Do not put `statement_timeout` into
-  `DATABASE_URL` (or `EXTERNAL_DATABASE_URL`), which the migration job
-  shares; use the settings above.
-- **Admin system stats** (`GET /admin/stats` and the live admin dashboard)
-  are read in one statement instead of twelve, without the fallbacks that
-  counted every stored email or summed every email's size when a counter
-  query failed: an error is now reported as one.
 
 ## 1.29
 

@@ -199,19 +199,25 @@ func (r *OrgRepo) GetMembership(ctx context.Context, userID, orgID uuid.UUID) (*
 	return &m, nil
 }
 
-func (r *OrgRepo) ListMembers(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]domain.OrgMembership, int, error) {
+// ListMembers returns a page of the organization's members, oldest first,
+// and how many members match. search, when set, matches part of the member's
+// address or name (case-insensitive) or their whole user id.
+func (r *OrgRepo) ListMembers(ctx context.Context, orgID uuid.UUID, search string, page, perPage int) ([]domain.OrgMembership, int, error) {
+	b := &sqlBuilder{}
+	b.add("om.org_id = " + b.arg(orgID))
+	userSearch(b, search)
+	from := " FROM org_memberships om JOIN users u ON om.user_id = u.id" + b.clause()
+
 	var total int
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM org_memberships WHERE org_id = $1`, orgID).Scan(&total)
-	if err != nil {
+	if err := r.db.QueryRow(ctx, "SELECT COUNT(*)"+from, b.args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * perPage
 	rows, err := r.db.Query(ctx,
 		`SELECT om.id, om.user_id, om.org_id, om.role, om.created_at, u.email, u.display_name,
-		        (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = om.user_id) AS last_login_at
-		 FROM org_memberships om JOIN users u ON om.user_id = u.id
-		 WHERE om.org_id = $1 ORDER BY om.created_at LIMIT $2 OFFSET $3`, orgID, perPage, offset)
+		        (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = om.user_id) AS last_login_at`+
+			from+` ORDER BY om.created_at, om.id LIMIT `+b.arg(perPage)+` OFFSET `+b.arg(offset), b.args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -225,7 +231,7 @@ func (r *OrgRepo) ListMembers(ctx context.Context, orgID uuid.UUID, page, perPag
 		}
 		members = append(members, m)
 	}
-	return members, total, nil
+	return members, total, rows.Err()
 }
 
 func (r *OrgRepo) UpdateMemberRole(ctx context.Context, userID, orgID uuid.UUID, role string) error {

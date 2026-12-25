@@ -91,5 +91,46 @@ test.describe("on a phone", () => {
       await expect(page).toHaveURL(/section=general/);
       await expect(section).toHaveText(/General/);
     });
+
+    test("the organization switcher in the menu asks about unsaved settings", async ({ signedIn: page, world }) => {
+      const mainOrg = (await world.admin.get<{ name: string }>(`/orgs/${world.orgId}`)).name;
+      const other = await world.secondOrg();
+      const ask = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+      const menu = page.getByRole("dialog", { name: "Navigation" });
+      const switchTo = async () => {
+        await page.getByRole("button", { name: "Open menu" }).tap();
+        await menu.getByRole("button", { name: `Organization: ${mainOrg}. Switch organization` }).tap();
+        await page.getByRole("menuitem", { name: other.name }).tap();
+      };
+      // Saves are held, so the edit stays unsaved whatever the autosave timing.
+      const saves = /\/api\/v1\/orgs\/[^/?]+(\/settings)?(\?.*)?$/;
+      const sent: string[] = [];
+      await page.route(saves, (route) => {
+        if (route.request().method() === "GET") return route.fallback();
+        sent.push(route.request().method());
+      });
+
+      await page.goto("/settings?section=general");
+      const name = page.getByLabel("Name", { exact: true });
+      await expect(name).toHaveValue(mainOrg);
+      await name.fill(`${mainOrg} (edited)`);
+
+      await switchTo();
+      await expect(ask).toBeVisible();
+      await ask.getByRole("button", { name: "Keep editing" }).tap();
+      await expect(ask).toBeHidden();
+      if (await menu.isVisible()) await page.keyboard.press("Escape");
+      await expect(menu).toBeHidden();
+      await expect(page).toHaveURL(/section=general$/);
+      await expect(name).toHaveValue(`${mainOrg} (edited)`);
+
+      await switchTo();
+      await ask.getByRole("button", { name: "Discard changes" }).tap();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(menu).toBeHidden();
+      await page.getByRole("button", { name: "Open menu" }).tap();
+      await expect(menu.getByRole("button", { name: `Organization: ${other.name}. Switch organization` })).toBeVisible();
+      expect(sent).toEqual([]);
+    });
   });
 });

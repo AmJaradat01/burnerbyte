@@ -64,11 +64,58 @@ describe("team-scoped list placeholders", () => {
     expect(container.querySelector(".h-\\[38px\\].rounded-lg.border")).not.toBeNull();
   });
 
+  it("the key list placeholder is the bar and the list, as the loaded page lays them out", () => {
+    // Shown by loading.tsx, while permissions load and while the list loads:
+    // the same two blocks every time.
+    const { container } = render(<div data-testid="root"><skeletons.ApiKeyListSkeleton /></div>);
+    const blocks = [...container.firstElementChild!.children];
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toHaveClass("h-[38px]", "rounded-lg", "border");
+    expect(blocks[1].children).toHaveLength(3);
+    const page = render(<skeletons.ApiKeysPageSkeleton />).container;
+    const pageBlocks = page.querySelector("[aria-hidden='true']")!.children;
+    expect(pageBlocks).toHaveLength(3); // header, bar, list
+  });
+
+  it.each([
+    ["WebhooksPageSkeleton", skeletons.WebhooksPageSkeleton],
+    ["AuditPageSkeleton", skeletons.AuditPageSkeleton],
+  ])("%s reserves a second summary line on phones", (_, C) => {
+    const { container } = render(<C />);
+    expect(container.querySelectorAll("header .sm\\:hidden")).toHaveLength(1);
+  });
+
   it("single-action headers keep their compact bars", () => {
     const { container } = render(<skeletons.DomainsPageSkeleton />);
     const actions = container.querySelectorAll("header > div:last-child > *");
     expect(actions).toHaveLength(1);
     expect(actions[0]).toHaveClass("h-8");
     expect(container.querySelectorAll("header .sm\\:hidden")).toHaveLength(0);
+  });
+});
+
+describe("PlaceholderRoom", () => {
+  it("lays the placeholder out invisibly under the result, in the same cell", () => {
+    const { container, getByText } = render(
+      <skeletons.PlaceholderRoom placeholder={<skeletons.WebhookListSkeleton />}>
+        <p>Nothing here</p>
+      </skeletons.PlaceholderRoom>,
+    );
+    const grid = container.firstElementChild!;
+    expect(grid).toHaveClass("grid");
+    const [room, result] = [...grid.children];
+    expect(room).toHaveClass("invisible", "col-start-1", "row-start-1");
+    expect(room).toHaveAttribute("aria-hidden", "true");
+    expect(room.querySelector("[data-slot='skeleton']")).not.toBeNull();
+    expect(result).toHaveClass("col-start-1", "row-start-1");
+    expect(result).toContainElement(getByText("Nothing here"));
+  });
+});
+
+describe("TWO_LINE_PHONE_DESCRIPTION", () => {
+  it("keeps two lines' room below sm and one line from sm up", () => {
+    expect(skeletons.TWO_LINE_PHONE_DESCRIPTION.split(" ")).toEqual(
+      expect.arrayContaining(["min-h-10", "line-clamp-2", "sm:min-h-0", "sm:line-clamp-none"]),
+    );
   });
 });

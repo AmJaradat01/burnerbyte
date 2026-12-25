@@ -37,6 +37,30 @@ export function RouteLoading({ label, children, className }: { label: string; ch
   );
 }
 
+/**
+ * Classes for a page description that can wrap on a phone (it names a team,
+ * or counts things): two lines' room and at most two lines below sm, one line
+ * from sm up, so the header is as tall as its placeholder
+ * (PageHeaderSkeleton with phoneDescriptionLines={2}) whatever the text.
+ */
+export const TWO_LINE_PHONE_DESCRIPTION = "min-h-10 line-clamp-2 sm:min-h-0 sm:line-clamp-none";
+
+/**
+ * Shows a result that replaces a list placeholder (an empty state) in at
+ * least the room the placeholder took: the placeholder is laid out
+ * invisibly in the same grid cell, so the result starts where the
+ * placeholder started and nothing below it moves up when the list turns out
+ * to be empty. A taller result grows the room as usual.
+ */
+export function PlaceholderRoom({ placeholder, children }: { placeholder: ReactNode; children: ReactNode }) {
+  return (
+    <div className="grid">
+      <div aria-hidden="true" className="invisible col-start-1 row-start-1 space-y-6">{placeholder}</div>
+      <div className="col-start-1 row-start-1 flex flex-col justify-center">{children}</div>
+    </div>
+  );
+}
+
 /** One line of text-sm (20px) with a bar of the given width. */
 function TextLine({ className }: { className: string }) {
   return (
@@ -251,32 +275,51 @@ export function WebhookListSkeleton() {
   );
 }
 
+/** The bar above the key list: select-all for a key manager, a view-only
+ *  note for anyone else (see ApiKeyListBar). */
+function ApiKeyListBarSkeleton() {
+  return (
+    <div className="flex h-[38px] items-center gap-2 rounded-lg border px-3">
+      <Skeleton className="h-4 w-4" />
+      <Skeleton className="h-3.5 w-36" />
+    </div>
+  );
+}
+
+/**
+ * The key list while it loads: the bar above the list and three keys. Two
+ * blocks, laid out by the page's own spacing like the loaded bar and list,
+ * whether the route, the permission check or the list itself is loading.
+ */
 export function ApiKeyListSkeleton() {
   return (
-    <div className="space-y-4">
-      {Array.from({ length: 3 }).map((_, i) => (
-        <Card key={i}>
-          <CardHeader className="pb-3">
-            <div className="flex items-start gap-3">
-              <Skeleton className="h-10 w-10 rounded-lg shrink-0" />
-              <div className="flex-1 space-y-1.5">
-                <Skeleton className="h-4 w-1/3" />
-                <Skeleton className="h-3 w-1/4" />
+    <>
+      <ApiKeyListBarSkeleton />
+      <div className="space-y-4">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <Card key={i}>
+            <CardHeader className="pb-3">
+              <div className="flex items-start gap-3">
+                <Skeleton className="h-10 w-10 rounded-lg shrink-0" />
+                <div className="flex-1 space-y-1.5">
+                  <Skeleton className="h-4 w-1/3" />
+                  <Skeleton className="h-3 w-1/4" />
+                </div>
+                <Skeleton className="h-8 w-8 rounded-md shrink-0" />
               </div>
-              <Skeleton className="h-8 w-8 rounded-md shrink-0" />
-            </div>
-          </CardHeader>
-          <CardContent className="pt-0 space-y-2">
-            <div className="flex gap-1.5">
-              <Skeleton className="h-5 w-16 rounded-full" />
-              <Skeleton className="h-5 w-20 rounded-full" />
-              <Skeleton className="h-5 w-14 rounded-full" />
-            </div>
-            <Skeleton className="h-3 w-1/2" />
-          </CardContent>
-        </Card>
-      ))}
-    </div>
+            </CardHeader>
+            <CardContent className="pt-0 space-y-2">
+              <div className="flex gap-1.5">
+                <Skeleton className="h-5 w-16 rounded-full" />
+                <Skeleton className="h-5 w-20 rounded-full" />
+                <Skeleton className="h-5 w-14 rounded-full" />
+              </div>
+              <Skeleton className="h-3 w-1/2" />
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -311,7 +354,7 @@ const AUDIT_FILTER_WIDTHS = [192, 192, 192, 208, 160, 160, 118];
 export function AuditPageSkeleton() {
   return (
     <RouteLoading label="Loading the audit log" className="space-y-6">
-      <PageHeaderSkeleton icon={Shield} title="Audit Log" actions={[112]} />
+      <PageHeaderSkeleton icon={Shield} title="Audit Log" actions={[112]} phoneDescriptionLines={2} />
       <div className="space-y-3">
         <div className="flex flex-wrap gap-3 items-end">
           {AUDIT_FILTER_WIDTHS.map((w, i) => (
@@ -334,7 +377,7 @@ export function AuditPageSkeleton() {
 export function WebhooksPageSkeleton() {
   return (
     <RouteLoading label="Loading webhooks" className="space-y-6">
-      <PageHeaderSkeleton icon={LinkHorizontal} title="Webhooks" actions={[200, 150]} />
+      <PageHeaderSkeleton icon={LinkHorizontal} title="Webhooks" actions={[200, 150]} phoneDescriptionLines={2} />
       <div className="flex h-[46px] items-center gap-2 rounded-xl border px-4">
         <Skeleton className="h-4 w-4" />
         <Skeleton className="h-4 w-40" />
@@ -348,11 +391,6 @@ export function ApiKeysPageSkeleton() {
   return (
     <RouteLoading label="Loading API keys" className="space-y-6">
       <PageHeaderSkeleton icon={Key} title="API Keys" actions={[200, 148]} phoneDescriptionLines={2} />
-      {/* The select-all bar a key manager sees above the list. */}
-      <div className="flex h-[38px] items-center gap-2 rounded-lg border px-3">
-        <Skeleton className="h-4 w-4" />
-        <Skeleton className="h-3.5 w-36" />
-      </div>
       <ApiKeyListSkeleton />
     </RouteLoading>
   );
@@ -662,9 +700,11 @@ export function InboxListPageSkeleton() {
           <Skeleton className="h-9 w-full sm:w-48" />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Skeleton className="h-8 w-[262px] max-w-full rounded-lg" />
-          <Skeleton className="h-8 w-[calc(50%-0.25rem)] sm:w-48" />
-          <Skeleton className="h-8 w-[calc(50%-0.25rem)] sm:w-44" />
+          {/* The status buttons in their bordered group: 32px and the border. */}
+          <Skeleton className="h-[34px] w-[262px] max-w-full rounded-lg" />
+          {/* The domain and team selects keep the select's own 36px height. */}
+          <Skeleton className="h-9 w-[calc(50%-0.25rem)] sm:w-48" />
+          <Skeleton className="h-9 w-[calc(50%-0.25rem)] sm:w-44" />
           <Skeleton className="h-8 w-[108px] rounded-lg" />
         </div>
       </div>

@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { createWebhookBody, rotateSecretBody, updateWebhookBody } from "@/lib/webhook-health";
 import { removeFromCachedPage, restoreCachedPage } from "@/hooks/optimistic-remove";
-import type { PaginatedResponse, Webhook } from "@/types";
+import type { PaginatedResponse, Webhook, WebhookSummary } from "@/types";
 
 /** One attempt to deliver an event, as the deliveries endpoint returns it. */
 export interface DeliveryLog {
@@ -38,11 +38,11 @@ export const webhookKeys = {
 const base = (orgId: string, teamId: string) => `/orgs/${orgId}/teams/${teamId}/webhooks`;
 const errMsg = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
-/** One page (20) of a team's webhooks. */
+/** One page (20) of a team's webhooks, with the summary of all of them. */
 export function useWebhooks(orgId: string | undefined, teamId: string | undefined, page: number) {
   return useQuery({
     queryKey: webhookKeys.page(teamId, page),
-    queryFn: () => api.get<PaginatedResponse<Webhook>>(base(orgId!, teamId!), { page: String(page), per_page: "20" }),
+    queryFn: () => api.get<PaginatedResponse<Webhook> & { summary?: WebhookSummary }>(base(orgId!, teamId!), { page: String(page), per_page: "20" }),
     enabled: !!orgId && !!teamId,
   });
 }

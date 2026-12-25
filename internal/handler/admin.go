@@ -86,14 +86,46 @@ func (h *AdminHandler) ListOrgs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, paginatedResponse(orgs, total, page, perPage))
 }
 
+// ListUsers is the platform user list. search, filter and org_id narrow it on
+// the server, so total and total_pages count every matching user rather than
+// one page; counts gives the size of each filter over the search's matches.
 func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	page, perPage := parsePagination(r)
-	users, total, err := h.authSvc.ListAllUsers(r.Context(), page, perPage)
+	search, ok := parseListSearch(w, r)
+	if !ok {
+		return
+	}
+	opts := postgres.UserListOpts{Search: search, Page: page, PerPage: perPage}
+	if v := r.URL.Query().Get("org_id"); v != "" {
+		orgID, err := uuid.Parse(v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid org_id")
+			return
+		}
+		opts.OrgID = &orgID
+	}
+	switch f := r.URL.Query().Get("filter"); f {
+	case "", "all":
+	case postgres.UserFilterMembers, postgres.UserFilterNonMembers:
+		if opts.OrgID == nil {
+			writeError(w, http.StatusBadRequest, "filter "+f+" needs org_id")
+			return
+		}
+		opts.Filter = f
+	case postgres.UserFilterUnverified, postgres.UserFilterSystemAdmins:
+		opts.Filter = f
+	default:
+		writeError(w, http.StatusBadRequest, "filter must be one of all, members, non_members, unverified, system_admins")
+		return
+	}
+	users, total, counts, err := h.authSvc.ListAllUsers(r.Context(), opts)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list users")
 		return
 	}
-	writeJSON(w, http.StatusOK, paginatedResponse(users, total, page, perPage))
+	resp := paginatedResponse(users, total, page, perPage)
+	resp["counts"] = counts
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {

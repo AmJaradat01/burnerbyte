@@ -36,7 +36,7 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
   const user = useAuthStore((s) => s.user);
   const hasPassword = userHasPassword(user);
 
-  // Back from the identity provider: /settings?reauth=ok or ?reauth_error=…
+  // Back from the identity provider: /settings?section=general&reauth=ok or &reauth_error=…
   useEffect(() => {
     const result = consumeReauthResult();
     if (!result) return;
@@ -143,7 +143,7 @@ export function OrgDangerZone({ org, onDeleted }: { org: Organization; onDeleted
                 <div className="space-y-2 rounded-md border p-3">
                   <p className="text-sm font-medium flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> Confirm it&apos;s you</p>
                   <SSOReauthButtons
-                    returnTo="/settings"
+                    returnTo="/settings?section=general"
                     noProviderHint="No identity provider is linked to your account. Sign out and sign in again, then delete the organization right away."
                   />
                 </div>

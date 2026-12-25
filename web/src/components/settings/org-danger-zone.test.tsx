@@ -82,17 +82,18 @@ describe("OrgDangerZone", () => {
     await waitFor(() => expect(mocked.del).toHaveBeenCalledWith("/orgs/o1", { password: "" }));
 
     fireEvent.click(await screen.findByRole("button", { name: /sign in again with okta/i }));
-    await waitFor(() => expect(mocked.post).toHaveBeenCalledWith("/auth/sso/okta/reauth", { return_to: "/settings" }));
+    await waitFor(() => expect(mocked.post).toHaveBeenCalledWith("/auth/sso/okta/reauth", { return_to: "/settings?section=general" }));
     expect(assign).toHaveBeenCalledWith("https://idp.example.com/authorize");
   });
 
   it("reopens the dialog after a successful re-authentication and clears the query", async () => {
     useAuthStore.setState({ user: ssoOnly } as never);
-    window.history.replaceState(null, "", "/settings?reauth=ok");
+    window.history.replaceState(null, "", "/settings?section=general&reauth=ok");
     renderWithClient(<OrgDangerZone org={org} onDeleted={vi.fn()} />);
 
     expect(await screen.findByText(/identity confirmed/i)).toBeInTheDocument();
-    expect(window.location.search).toBe("");
+    // The section stays; only the outcome is removed.
+    expect(window.location.search).toBe("?section=general");
   });
 
   it("shows a re-authentication error", async () => {

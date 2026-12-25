@@ -17,7 +17,8 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { DomainListSkeleton, DomainsPageSkeleton } from "@/components/skeletons/page-skeletons";
+import { DomainListSkeleton, DomainsPageSkeleton, PlaceholderRoom } from "@/components/skeletons/page-skeletons";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
@@ -148,48 +149,53 @@ export default function DomainsPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Domains</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
-              {totalDomains > 0 || filtering
-                ? `${totalDomains} ${totalDomains === 1 ? "domain" : "domains"}${filtering ? " matching" : ""}`
-                : canManage ? "Add a domain to start receiving email." : "No domains have been added to this organization yet."}
-            </p>
+            {/* One short line, as in the placeholder: the count once it is
+                known (the empty state below says what to do about none). */}
+            {isLoading ? (
+              <div className="flex h-5 items-center"><Skeleton className="h-3.5 w-24" /></div>
+            ) : (
+              <p className="text-sm text-muted-foreground tabular-nums">
+                {totalDomains > 0 || filtering
+                  ? `${totalDomains} ${totalDomains === 1 ? "domain" : "domains"}${filtering ? " matching" : ""}`
+                  : "No domains yet"}
+              </p>
+            )}
           </div>
         </div>
         {canManage && <AddDomainDialog orgId={currentOrg.id} />}
       </header>
 
-      {/* Filters */}
-      {(isLoading || totalDomains > 0 || filtering) && (
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative max-w-sm flex-1">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <Input
-              placeholder="Search domains…"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); resetPaging(); }}
-              className="pl-9"
-              aria-label="Search domains by name"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Status filter">
-            {STATUS_FILTERS.map((s) => (
-              <button
-                key={s.value}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === s.value}
-                onClick={() => { setStatusFilter(s.value); resetPaging(); }}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
-                  statusFilter === s.value ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted/80"
-                )}
-              >
-                {s.label}
-              </button>
-            ))}
-          </div>
+      {/* Filters: always there, as in the placeholder, so an empty list
+          does not pull the empty state up into their place. */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative max-w-sm flex-1">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          <Input
+            placeholder="Search domains…"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); resetPaging(); }}
+            className="pl-9"
+            aria-label="Search domains by name"
+          />
         </div>
-      )}
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Status filter">
+          {STATUS_FILTERS.map((s) => (
+            <button
+              key={s.value}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === s.value}
+              onClick={() => { setStatusFilter(s.value); resetPaging(); }}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
+                statusFilter === s.value ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted/80"
+              )}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* Bulk actions: a sticky bar while domains are selected */}
       {canManage && (
@@ -246,17 +252,19 @@ export default function DomainsPage() {
       isLoading ? <DomainListSkeleton /> : (
       <>
         {domains.length === 0 ? (
-          <EmptyState
-            icon={Globe}
-            title={filtering ? "No matching domains" : "No domains yet"}
-            description={filtering ? "Try a different search or status filter." : canManage ? "Add a domain to start receiving email." : "Ask an organization admin to add a domain."}
-          >
-            {!filtering && canManage && (
-              <div className="mt-5">
-                <AddDomainDialog orgId={currentOrg.id} />
-              </div>
-            )}
-          </EmptyState>
+          <PlaceholderRoom placeholder={<DomainListSkeleton />}>
+            <EmptyState
+              icon={Globe}
+              title={filtering ? "No matching domains" : "No domains yet"}
+              description={filtering ? "Try a different search or status filter." : canManage ? "Add a domain to start receiving email." : "Ask an organization admin to add a domain."}
+            >
+              {!filtering && canManage && (
+                <div className="mt-5">
+                  <AddDomainDialog orgId={currentOrg.id} />
+                </div>
+              )}
+            </EmptyState>
+          </PlaceholderRoom>
         ) : (
           <>
             {/* Desktop: table view */}

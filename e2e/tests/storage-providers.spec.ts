@@ -435,6 +435,9 @@ test("storage UI: another system admin sees it all read-only, with the owner nam
   await page.goto("/settings?section=users");
   await page.getByRole("searchbox").or(page.getByPlaceholder(/search/i)).first().fill(ownerEmail);
   const row = page.getByRole("row").filter({ hasText: ownerEmail });
+  // The search runs on the server over every account, so the owner (the
+  // oldest account, on the last page of the unfiltered list) is found.
+  await expect(row).toHaveCount(1);
   await expect(row.getByTitle("Platform owner", { exact: true })).toHaveText("Owner");
   await expect(row.getByRole("button", { name: /Delete user \(unavailable/ })).toBeDisabled();
 });

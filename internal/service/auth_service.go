@@ -1921,8 +1921,10 @@ func generateSecureToken(bytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func (s *AuthService) ListAllUsers(ctx context.Context, page, perPage int) ([]domain.User, int, error) {
-	return s.userRepo.ListAll(ctx, page, perPage)
+// ListAllUsers is a page of the platform user list (system admins only; the
+// route checks it), with the size of each of its filters.
+func (s *AuthService) ListAllUsers(ctx context.Context, opts postgres.UserListOpts) ([]postgres.AdminUser, int, postgres.UserListCounts, error) {
+	return s.userRepo.List(ctx, opts)
 }
 
 // DeleteUser is a system admin's deletion of another account. It runs the
