@@ -73,9 +73,13 @@ func newListEnv(t *testing.T) *listEnv {
 
 	adminH := NewAdminHandler(nil, orgSvc, authSvc, nil, nil, nil, nil, nil, nil, cfg, pool, rdb, nil, nil)
 	orgH := NewOrgHandler(orgSvc, authSvc, time.Minute)
+	keyH := NewAPIKeyHandler(service.NewAPIKeyService(postgres.NewAPIKeyRepo(pool)))
+	hookH := NewWebhookHandler(service.NewWebhookService(postgres.NewWebhookRepo(pool)))
 	r := chi.NewRouter()
 	r.With(auth.RequireSystemAdmin).Get("/admin/users", adminH.ListUsers)
 	r.Get("/orgs/{orgId}/members", orgH.ListMembers)
+	r.Get("/orgs/{orgId}/teams/{teamId}/api-keys", keyH.List)
+	r.Get("/orgs/{orgId}/teams/{teamId}/webhooks", hookH.List)
 	e.router = r
 	return e
 }
@@ -267,3 +271,65 @@ func TestIntegration_OrgListMembers_ServerSideSearch(t *testing.T) {
 		t.Fatalf("another organization's member matched: %d %v", code, body["total"])
 	}
 }
+
+// The API key and webhook lists carry a summary of the whole list, not of
+// the page they return.
+func TestIntegration_TeamLists_SummaryCoversEveryPage(t *testing.T) {
+	e := newListEnv(t)
+	base := "/orgs/" + e.org.String() + "/teams/" + e.team.String()
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	for i, k := range []struct {
+		active  bool
+		expires *time.Time
+		revoked bool
+	}{
+		{true, nil, false}, {true, &future, false}, {true, &past, false}, {false, nil, false}, {true, nil, true},
+	} {
+		var revokedAt *time.Time
+		if k.revoked {
+			revokedAt = &past
+		}
+		hExec(t, e.pool, `INSERT INTO api_keys (team_id, created_by, key_hash, key_prefix, name, scopes, is_active, expires_at, revoked_at)
+		                  VALUES ($1,$2,$3,$4,$5,'[]'::jsonb,$6,$7,$8)`,
+			e.team, e.orgAdmin, uuid.NewString(), fmt.Sprintf("bb_ls%d", i), fmt.Sprintf("key %d", i), k.active, k.expires, revokedAt)
+	}
+	if code, _ := e.get(t, e.out, base+"/api-keys"); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Fatalf("outsider: %d", code)
+	}
+	code, body := e.get(t, e.orgAdmin, base+"/api-keys?per_page=1")
+	sum, _ := body["summary"].(map[string]any)
+	if code != 200 || body["total"] != float64(4) || len(body["data"].([]any)) != 1 || sum["active"] != float64(2) || sum["inactive"] != float64(2) {
+		t.Fatalf("api keys: %d %v", code, body)
+	}
+	_, body = e.get(t, e.orgAdmin, base+"/api-keys?per_page=1&include_revoked=true")
+	if sum, _ := body["summary"].(map[string]any); sum["active"] != float64(2) || sum["inactive"] != float64(3) {
+		t.Fatalf("api keys with revoked: %v", body["summary"])
+	}
+
+	for _, h := range []struct {
+		active     bool
+		encrypted  bool
+		streak     int
+		autoReason *string
+	}{
+		{true, false, 0, nil}, {true, false, 2, nil}, {false, false, 0, ptr("failures")},
+		{false, true, 0, ptr("failures")}, {true, true, 1, nil}, {false, false, 0, nil},
+	} {
+		hExec(t, e.pool, `INSERT INTO webhooks (team_id, created_by, url, secret, secret_encrypted, events, active, consecutive_failures, disabled_reason)
+		                  VALUES ($1,$2,'https://hooks.example/x','whsec_plain',$3,'["email.received"]'::jsonb,$4,$5,$6)`,
+			e.team, e.orgAdmin, h.encrypted, h.active, h.streak, h.autoReason)
+	}
+	code, body = e.get(t, e.orgAdmin, base+"/webhooks?per_page=2")
+	sum, _ = body["summary"].(map[string]any)
+	if code != 200 || body["total"] != float64(6) || len(body["data"].([]any)) != 2 {
+		t.Fatalf("webhooks: %d %v", code, body)
+	}
+	want := map[string]float64{"active": 3, "failing": 2, "auto_disabled": 1, "secret_unavailable": 2}
+	for k, v := range want {
+		if sum[k] != v {
+			t.Fatalf("webhook summary %s = %v, want %v (%v)", k, sum[k], v, sum)
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

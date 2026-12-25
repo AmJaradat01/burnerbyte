@@ -183,7 +183,8 @@ func (s *APIKeyService) Get(ctx context.Context, teamID, keyID uuid.UUID) (*doma
 	return k, nil
 }
 
-func (s *APIKeyService) List(ctx context.Context, teamID uuid.UUID, includeRevoked bool, page, perPage int) ([]domain.APIKey, int, error) {
+// List is a page of the team's keys, their number and how many are active.
+func (s *APIKeyService) List(ctx context.Context, teamID uuid.UUID, includeRevoked bool, page, perPage int) ([]domain.APIKey, int, postgres.APIKeySummary, error) {
 	if page < 1 {
 		page = 1
 	}

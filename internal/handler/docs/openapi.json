@@ -3032,6 +3032,46 @@
           "unverified",
           "system_admins"
         ]
+      },
+      "APIKeySummary": {
+        "type": "object",
+        "description": "The team's key list by state, over every key of the list (revoked keys only with include_revoked=true), not the page returned. An active key is enabled, not revoked and not expired.",
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "inactive": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "inactive"
+        ]
+      },
+      "WebhookSummary": {
+        "type": "object",
+        "description": "The team's webhooks by state, over all of them, not the page returned. failing: active with a failure streak; auto_disabled: turned off by the dispatcher, secret readable; secret_unavailable: the signing secret cannot be decrypted (on or off).",
+        "properties": {
+          "active": {
+            "type": "integer"
+          },
+          "failing": {
+            "type": "integer"
+          },
+          "auto_disabled": {
+            "type": "integer"
+          },
+          "secret_unavailable": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "failing",
+          "auto_disabled",
+          "secret_unavailable"
+        ]
       }
     },
     "parameters": {
@@ -7375,11 +7415,46 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "name": "include_revoked",
+            "in": "query",
+            "required": false,
+            "description": "Also list revoked keys.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Key list"
+            "description": "Key list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/PaginatedResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/APIKey"
+                          }
+                        },
+                        "summary": {
+                          "$ref": "#/components/schemas/APIKeySummary"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -8123,6 +8198,9 @@
                           "items": {
                             "$ref": "#/components/schemas/Webhook"
                           }
+                        },
+                        "summary": {
+                          "$ref": "#/components/schemas/WebhookSummary"
                         }
                       }
                     }

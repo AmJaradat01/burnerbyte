@@ -81,7 +81,14 @@ func (h *WebhookHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, paginatedResponse(webhooks, total, page, perPage))
+	summary, err := h.svc.Summary(r.Context(), teamID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed")
+		return
+	}
+	resp := paginatedResponse(webhooks, total, page, perPage)
+	resp["summary"] = summary
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *WebhookHandler) Update(w http.ResponseWriter, r *http.Request) {

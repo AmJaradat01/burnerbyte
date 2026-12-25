@@ -53,12 +53,14 @@ func (h *APIKeyHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	page, perPage := parsePagination(r)
 	includeRevoked := r.URL.Query().Get("include_revoked") == "true"
-	keys, total, err := h.svc.List(r.Context(), teamID, includeRevoked, page, perPage)
+	keys, total, summary, err := h.svc.List(r.Context(), teamID, includeRevoked, page, perPage)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, paginatedResponse(keys, total, page, perPage))
+	resp := paginatedResponse(keys, total, page, perPage)
+	resp["summary"] = summary
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *APIKeyHandler) Get(w http.ResponseWriter, r *http.Request) {
