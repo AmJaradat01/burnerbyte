@@ -284,10 +284,10 @@ which are served at the root. 204 operations across 160 paths, in these groups:
 | Sessions | `/auth/sessions`, `/auth/sessions/{id}` |
 | SSO | `/auth/sso/{provider}`, `/auth/sso/{provider}/callback`, `/auth/sso/{provider}/link`, `/auth/sso/{provider}/reauth`, `/auth/sso/exchange`, `/auth/sso-status`, `/auth/me/sso`, `/auth/me/sso/{provider}` |
 | Orgs | `/orgs`, `/orgs/{orgId}`, `/orgs/{orgId}/settings` |
-| Members | `/orgs/{orgId}/members`, `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
+| Members | `/orgs/{orgId}/members` (`?search=`), `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
 | Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
 | Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete`, `.../bulk-assign`, `.../bulk-unassign` |
-| Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
+| Teams | `/orgs/{orgId}/teams` (`?search=`), `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members` (`?search=`), `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
 | Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes` (`?search=`, `status=`, `domain_id=`, `team_id=`, `has_unread=`, `sort=`), `/inboxes/{id}`, `/inboxes/{id}/extend`, `/inboxes/bulk` |
 | Emails | `/inboxes/{id}/emails` (`?q=`, `read=`, `has_attachments=`, `received_from=`, `received_before=`, `sort=`), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}`, `/emails/bulk` |
@@ -299,7 +299,7 @@ which are served at the root. 204 operations across 160 paths, in these groups:
 | Notifications | `/notifications`, `/notifications/mark-all-read`, `/notifications/{id}`, `/notifications/{id}/read` |
 | Roles | `/roles` |
 | Demo | `/try/status`, `/try/inbox`, `/try/inbox/{id}/emails` |
-| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users`, `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
+| Admin | `/admin/stats`, `/admin/orgs`, `/admin/users` (`?search=`, `filter=`, `org_id=`), `/admin/users/{userId}/sessions`, `/admin/users/{userId}/migrate-auth`, `/admin/health`, `/admin/audit`, `/admin/version`, `/admin/platform`, `/admin/roles`, `/admin/roles/{roleId}`, `/admin/config/{mailer,storage}`, `/admin/infra/test-{smtp,storage}`, `/admin/sso/*` |
 | Storage | `/admin/storage/providers`, `.../providers/test`, `.../providers/{id}`, `.../providers/{id}/test`, `.../providers/{id}/activate`, `/admin/storage/usage`, `/admin/storage/kinds`, `/admin/storage/owner`, `/admin/storage/owner/candidates`, `/admin/storage/owner/transfer` |
 | Stored files | `/admin/storage/files`, `/admin/storage/files/{totals,orgs,inboxes}`, `/admin/storage/migrations`, `.../migrations/{id}`, `.../migrations/{id}/items`, `.../migrations/{id}/{pause,resume,cancel,retry,release-sources}` |
 | Event delivery | `/admin/outbox`, `/admin/outbox/dead`, `/admin/outbox/{id}`, `/admin/outbox/{id}/retry` |
@@ -458,8 +458,8 @@ What each effect guarantees:
 - **Backend** — Go 1.26, Chi v5, pgx/pgxpool, go-redis, minio-go (MinIO, S3,
   R2), Azure SDK for Go (azblob, azidentity), Prometheus; Google Cloud Storage
   through its JSON API with golang.org/x/oauth2
-- **Frontend** — Node 26, Next.js 16.5, React 19.2, Tailwind CSS 4, shadcn/ui,
-  Zustand, TanStack Query, Recharts
+- **Frontend** — Node 26, Next.js 16.5, React 19.3, TypeScript 6, Tailwind CSS 4,
+  shadcn/ui, Zustand, TanStack Query, Recharts
 - **Docs** — [burnerbyte.com/docs](https://burnerbyte.com/docs)
 - **Storage** — PostgreSQL 19 (16 to 19 supported), Redis 8 (Redis 7 and
   Valkey 8 also work; licences in [UPGRADING.md](UPGRADING.md#redis-8-licence-and-valkey)),
@@ -470,7 +470,7 @@ What each effect guarantees:
 
 ## Database
 
-72 migrations produce 45 tables, 118 indexes and 13 triggers. Migrations are
+73 migrations produce 45 tables, 119 indexes and 13 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
@@ -522,6 +522,21 @@ all honour them, so the schema is applied to your database. They are named
 distinctly because `.env` is shared with the from-source workflow, where
 `DATABASE_URL` points at `localhost` — which inside a container is the container
 itself.
+
+Every database statement has a time limit. An API request's or smtpd's
+statement that runs longer than `database.statement_timeout` (30 seconds by
+default) is cancelled by PostgreSQL and the API answers `503` with code
+`query_timeout` and a `Retry-After` header, instead of a server error. The
+API's background workers use `database.worker_statement_timeout` (no limit by
+default), because their sweeps legitimately run longer. The heavy read
+endpoints (analytics ranges and their CSV export, the audit logs and their
+export, admin system stats, Stored files and its totals, storage usage) run
+as reports on a small pool of their own, `database.reports_max_conns` (5)
+connections, each report within `database.reports_statement_timeout` (60
+seconds) as a whole, so a burst of reports cannot take the connections that
+sign-ins and mail need. Migrations run with the `migrate` tool on their own
+connection and are not limited; keep `statement_timeout` out of
+`DATABASE_URL`, which the migration job shares.
 
 Database and Redis are the only settings that cannot be changed from inside the
 app: the setup wizard's own state lives in that database, so the connection has

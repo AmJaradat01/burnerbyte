@@ -339,13 +339,12 @@ func (rec *Recorder) RecordWithName(ctx context.Context, orgID uuid.UUID, actorI
 	}
 }
 
-// RecordEvent records a system event (see RecordWithName) under the ID id,
-// once: recording the same id again stores nothing. It returns the storage
-// error, so a caller that must record the event (the outbox) can retry. An
-// event whose org or actor has been deleted since is skipped with a warning:
-// retrying cannot store it.
-func (rec *Recorder) RecordEvent(ctx context.Context, id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) error {
-	entry := &domain.AuditEntry{
+// EventEntry builds the entry RecordEvent stores, for a caller that stores
+// it itself in a transaction of its own (smtpd stores a received email's
+// entry with the email: see postgres.AuditRepo.InsertWithEmail). Metadata
+// is redacted, and severity and category set, as for every other entry.
+func (rec *Recorder) EventEntry(id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) *domain.AuditEntry {
+	return &domain.AuditEntry{
 		ID:           id,
 		OrgID:        orgID,
 		ActorID:      actorID,
@@ -357,6 +356,15 @@ func (rec *Recorder) RecordEvent(ctx context.Context, id, orgID uuid.UUID, actor
 		Severity:     GetSeverity(action),
 		Category:     GetCategory(action),
 	}
+}
+
+// RecordEvent records a system event (see RecordWithName) under the ID id,
+// once: recording the same id again stores nothing. It returns the storage
+// error, so a caller that must record the event (the outbox) can retry. An
+// event whose org or actor has been deleted since is skipped with a warning:
+// retrying cannot store it.
+func (rec *Recorder) RecordEvent(ctx context.Context, id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) error {
+	entry := rec.EventEntry(id, orgID, actorID, action, resourceType, resourceID, resourceName, metadata)
 	_, err := rec.svc.RecordOnce(ctx, entry)
 	if errors.Is(err, postgres.ErrAuditSubjectGone) {
 		slog.Warn("audit event skipped: its organization or actor was deleted", "action", action, "event_id", id)

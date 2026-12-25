@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
-import { Eye, EyeOff, Loader2 } from "lucide-react";
+import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { AuthShell } from "@/components/layout/auth-shell";
 import { ProviderIcon } from "@/components/provider-icon";
 import { SessionConflictDialog } from "@/components/session-conflict-dialog";
@@ -197,7 +197,7 @@ export default function LoginPage() {
                 {ssoProviders.map((p) => (
                   <a key={p.name} href={ssoStartUrl(API_BASE, p.name)} onClick={() => setSsoLoading(p.name)}>
                     <Button variant="outline" className="w-full gap-2 mb-1" type="button" disabled={ssoLoading === p.name}>
-                      {ssoLoading === p.name ? <Loader2 className="h-4 w-4 animate-spin" /> : <ProviderIcon providerType={p.provider_type} />}
+                      {ssoLoading === p.name ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <ProviderIcon providerType={p.provider_type} />}
                       {ssoLoading === p.name ? `Redirecting to ${p.label}…` : `Sign in with ${p.label}`}
                     </Button>
                   </a>

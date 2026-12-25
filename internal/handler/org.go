@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -434,7 +437,11 @@ func (h *OrgHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	page, perPage := parsePagination(r)
-	members, total, err := h.svc.ListMembers(r.Context(), orgID, page, perPage)
+	search, ok := parseListSearch(w, r)
+	if !ok {
+		return
+	}
+	members, total, err := h.svc.ListMembers(r.Context(), orgID, search, page, perPage)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list members")
 		return
@@ -753,6 +760,18 @@ func parsePagination(r *http.Request) (page, perPage int) {
 		}
 	}
 	return
+}
+
+// parseListSearch reads a list endpoint's optional search parameter, trimmed.
+// Text longer than domain.MaxSearchLength characters is refused with 400
+// (the bool is false once the response is written).
+func parseListSearch(w http.ResponseWriter, r *http.Request) (string, bool) {
+	search := strings.TrimSpace(r.URL.Query().Get("search"))
+	if utf8.RuneCountInString(search) > domain.MaxSearchLength {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("search is at most %d characters", domain.MaxSearchLength))
+		return "", false
+	}
+	return search, true
 }
 
 func paginatedResponse(data any, total, page, perPage int) map[string]any {

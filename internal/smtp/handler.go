@@ -84,6 +84,7 @@ type Handler struct {
 	events        *outbox.Processor
 	outboxRepo    *postgres.OutboxRepo
 	notifications *postgres.NotificationRepo
+	audits        *postgres.AuditRepo
 	counters      *postgres.CounterRepo
 	countKick     chan struct{}
 
@@ -178,9 +179,12 @@ func (h *Handler) SetInboxLimits(maxEmails int, maxBytes int64) {
 	h.maxEmails, h.maxBytes = maxEmails, maxBytes
 }
 
-// AuditRecorder records the audit event of a stored email under the
-// event's ID, once however often it is called (*audit.Recorder).
+// AuditRecorder builds the audit entry of a stored email, which is stored
+// with the email, and records the entry of an outbox row from 1.30.0 that
+// still names the audit effect under the event's ID, once however often it
+// is called (*audit.Recorder).
 type AuditRecorder interface {
+	EventEntry(id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) *domain.AuditEntry
 	RecordEvent(ctx context.Context, id, orgID uuid.UUID, actorID *uuid.UUID, action, resourceType string, resourceID uuid.UUID, resourceName string, metadata any) error
 }
 
@@ -240,6 +244,7 @@ func NewHandler(
 		settingsChecker:   settingsChecker,
 		auditRecorder:     auditRecorder,
 		notifications:     postgres.NewNotificationRepo(nil),
+		audits:            postgres.NewAuditRepo(nil),
 		counters:          postgres.NewCounterRepo(nil),
 		countKick:         make(chan struct{}, 1),
 	}
@@ -264,23 +269,22 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	toAddr := strings.ToLower(strings.TrimSpace(email.To))
 
 	emailID := uuid.New()
+	// stored is the email ID to check for a stored copy: the delivery's,
+	// when there is a delivery key. A replay of a delivery that an earlier
+	// attempt completed (it crashed before the spool recorded it) stops at
+	// that check, before the inbox, quota and attachment work: the stored
+	// copy counts against the quota already, and the inbox may have filled
+	// up or expired since, which would report a permanent failure for mail
+	// that was delivered.
+	var stored *uuid.UUID
 	if email.DeliveryKey != "" {
-		// A replay of a delivery that an earlier attempt completed (it
-		// crashed before the spool recorded it) stops here, before the
-		// inbox, quota and attachment work: the stored copy counts against
-		// the quota already, and the inbox may have filled up or expired
-		// since, which would report a permanent failure for mail that was
-		// delivered.
 		emailID = deliveryEmailID(email.DeliveryKey, toAddr)
-		stored, err := h.emailRepo.Exists(ctx, emailID)
-		if err != nil {
-			return fmt.Errorf("check stored email: %w", err)
-		}
-		if stored {
-			slog.Info("smtp: recipient already stored, skipping",
-				"email_id", emailID, "message_id", email.MessageID, "to", toAddr)
-			return nil
-		}
+		stored = &emailID
+	}
+	alreadyStored := func() error {
+		slog.Info("smtp: recipient already stored, skipping",
+			"email_id", emailID, "message_id", email.MessageID, "to", toAddr)
+		return nil
 	}
 
 	// Fast lookup in Redis
@@ -294,6 +298,9 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	// not visible may belong to an inbox that is being created right now.
 	routed := false
 	var inbox *domain.Inbox
+	// target is the inbox read with the stored-copy check and its domain
+	// assignment in one query, when Redis routed the address.
+	var target *postgres.DeliveryTarget
 	if inboxID != "" {
 		id, err := uuid.Parse(inboxID)
 		if err != nil {
@@ -301,12 +308,27 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 			inboxID = "" // Force PG fallback
 		} else {
 			routed = true
-			inbox, err = h.inboxRepoPG.GetByID(ctx, id)
-			if errors.Is(err, postgres.ErrNotFound) {
-				inboxID = "" // stale cache entry; confirm by address below
-			} else if err != nil {
+			target, err = h.inboxRepoPG.GetDeliveryTarget(ctx, id, stored)
+			if err != nil {
 				return fmt.Errorf("inbox lookup by ID: %w", err)
 			}
+			if target.EmailStored {
+				return alreadyStored()
+			}
+			stored = nil // checked
+			inbox = target.Inbox
+			if inbox == nil {
+				inboxID = "" // stale cache entry; confirm by address below
+			}
+		}
+	}
+	if stored != nil {
+		ok, err := h.emailRepo.Exists(ctx, *stored)
+		if err != nil {
+			return fmt.Errorf("check stored email: %w", err)
+		}
+		if ok {
+			return alreadyStored()
 		}
 	}
 	if inboxID == "" {
@@ -328,6 +350,7 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		if err != nil {
 			return fmt.Errorf("inbox lookup for %s: %w", toAddr, err)
 		}
+		target = nil // its assignment is looked up below
 		// Re-populate Redis
 		remaining := time.Until(inbox.ExpiresAt)
 		if remaining > 0 {
@@ -375,7 +398,14 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	// and the analytics counts.
 	var teamID uuid.UUID
 	var domainName string
-	if h.assignmentRepo != nil {
+	switch {
+	case h.assignmentRepo == nil:
+	case target != nil:
+		// Read with the inbox.
+		if target.HasAssignment {
+			teamID, domainName = target.TeamID, target.AssignmentDomain
+		}
+	default:
 		assignment, err := h.assignmentRepo.GetByID(ctx, inbox.DomainAssignmentID)
 		switch {
 		case err == nil:
@@ -406,11 +436,12 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 		ReceivedAt:     email.ReceivedAt,
 		ExpiresAt:      inbox.ExpiresAt,
 	}
-	// The email's effects. Its notification and a record of its analytics
-	// counts are inserted with the email, in the same statement, and so is
-	// an outbox row naming its webhook, audit and realtime events, which
-	// are performed right after the commit; the outbox worker repeats
-	// whatever a crash or an outage leaves undone.
+	// The email's effects. Its notification, its audit entry (under the
+	// event's ID) and a record of its analytics counts are inserted with
+	// the email, in the same statement, and so is an outbox row naming its
+	// webhook and realtime events, which are performed right after the
+	// commit; the outbox worker repeats whatever a crash or an outage
+	// leaves undone.
 	rt := realtime.NewEmailReceivedData(e)
 	ev, err := h.events.NewEvent(EmailEventID(e.ID), EventEmailReceived, e.ID, orgPtr(inbox.OrgID), &emailReceived{
 		EmailID: e.ID, InboxID: inbox.ID, InboxAddress: inbox.FullAddress, OrgID: inbox.OrgID,
@@ -429,6 +460,11 @@ func (h *Handler) Process(ctx context.Context, email *InboundEmail) error {
 	if inbox.CreatedBy != uuid.Nil {
 		notifInbox := inbox.ID
 		side = append(side, h.notifications.CreateWithEmail(inbox.CreatedBy, EventEmailReceived, title, body, &notifInbox))
+	}
+	if h.auditRecorder != nil {
+		// The inbox address is the resource name, for searchability.
+		side = append(side, h.audits.InsertWithEmail(h.auditRecorder.EventEntry(ev.ID, inbox.OrgID, userPtr(inbox.CreatedBy),
+			EventEmailReceived, "email", e.ID, inbox.FullAddress, emailAuditMetadata(email.From, email.Subject, inbox.ID, inbox.FullAddress))))
 	}
 	if h.outboxRepo != nil {
 		side = append(side, h.outboxRepo.InsertWithEmail(ev))

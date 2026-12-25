@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CheckCircle2, HardDrive, Loader2, Play, XCircle } from "lucide-react";
+import { CircleCheck, HardDrive, LoaderCircle, Play, CircleX } from "lucide-react";
 import { SectionHeading } from "./section-heading";
 import type { SmtpTestResult } from "./types";
 
@@ -88,7 +88,7 @@ export function StorageConfigSection() {
             </dl>
             {result && (
               <div className="flex items-center gap-2 text-sm rounded-lg border px-3 py-2">
-                {result.success ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" /> : <XCircle className="h-4 w-4 shrink-0 text-destructive" />}
+                {result.success ? <CircleCheck className="h-4 w-4 shrink-0 text-success" /> : <CircleX className="h-4 w-4 shrink-0 text-destructive" />}
                 <span className={result.success ? "text-success" : "text-destructive"}>{result.message}</span>
                 {result.response_time && (
                   <span className="font-mono text-xs text-muted-foreground tabular-nums ml-auto">{result.response_time}</span>
@@ -100,7 +100,7 @@ export function StorageConfigSection() {
                 Storage providers and owner
               </Link>
               <Button variant="outline" size="sm" onClick={test} disabled={testing} className="gap-1.5">
-                {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {testing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
                 {testing ? "Testing…" : "Test Connection"}
               </Button>
             </div>

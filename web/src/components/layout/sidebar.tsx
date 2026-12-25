@@ -20,7 +20,7 @@ import {
   ChevronsRight,
   ExternalLink,
   LogOut,
-  Home,
+  House,
   BookOpen,
   type LucideIcon,
 } from "lucide-react";
@@ -96,7 +96,7 @@ export function Sidebar({ collapsed, onToggle }: SidebarProps) {
   });
 
   const navItems = [
-    { href: "/", label: "Home", icon: Home },
+    { href: "/", label: "Home", icon: House },
     // The documentation is published at burnerbyte.com/docs from this repo's
     // own web/content/docs, so it is readable before you have an instance and
     // indexed exactly once rather than once per deployment.

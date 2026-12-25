@@ -278,7 +278,7 @@ func (rl *RateLimiter) VerificationResendLimiter(next http.Handler) http.Handler
 	return rl.classLimiter("verify_resend", rl.cfg.VerificationResend, 5, time.Hour)(next)
 }
 
-// StorageTestLimiter limits storage connection tests (per IP, per minute).
+// StorageTestLimiter limits storage connection tests and move starts (per IP, per minute).
 // Each one writes, reads, lists and deletes an object on a remote store, so
 // they get a small budget of their own.
 func (rl *RateLimiter) StorageTestLimiter(next http.Handler) http.Handler {

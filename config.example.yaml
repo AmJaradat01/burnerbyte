@@ -17,6 +17,24 @@ database:
   max_open_conns: 25
   max_idle_conns: 5
   conn_max_lifetime: 5m
+  # PostgreSQL cancels any statement of an API request or of smtpd that runs
+  # longer than this; the API answers 503 query_timeout. 0 leaves the
+  # server's default (no limit unless the role or database sets one).
+  statement_timeout: 30s
+  # The API's background workers (cleanup, retention, the storage mover,
+  # deletion queue and orphan sweep) run long sweeps: their statements get
+  # this limit instead. 0 means no limit.
+  worker_statement_timeout: 0s
+  # The heavy read endpoints (analytics ranges and their CSV export, the
+  # audit log and its export, admin system stats, Stored files and its
+  # totals, storage usage) run on a pool of their own, so they cannot take
+  # the connections sign-ins and mail need. 0 runs them on the main pool
+  # (still within reports_statement_timeout).
+  reports_max_conns: 5
+  # Limit for each report statement and for the whole report request,
+  # waiting for a reports connection included; the response then has
+  # server.write_timeout more to be sent.
+  reports_statement_timeout: 60s
 
 redis:
   # The bundled Redis always requires a password.
@@ -181,7 +199,7 @@ rate_limit:
   token: 10             # email verification + password reset per minute per IP
   verification_resend: 5 # "resend verification email" per hour per IP
   public: 120           # unauthenticated reads (roles, invite preview, setup/SSO/demo status, API docs) per minute per IP
-  storage_test: 10      # storage connection tests per minute per user (each writes, reads and deletes a probe object)
+  storage_test: 10      # storage connection tests and move starts per minute per client IP (each test writes, reads and deletes a probe object)
   # CIDRs whose X-Forwarded-For is trusted when resolving the client IP.
   trusted_proxies: []
 

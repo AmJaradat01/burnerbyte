@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/amjaradat01/burnerbyte/internal/domain"
+	"github.com/amjaradat01/burnerbyte/internal/middleware"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
@@ -41,8 +42,12 @@ type schemaContract struct {
 var schemaContracts = []schemaContract{
 	{schema: "WebhookEventPayload", typ: reflect.TypeOf(webhook.EventPayload{})},
 	{schema: "OutboxCounts", typ: reflect.TypeOf(postgres.OutboxCounts{})},
+	{schema: "QueryTimeoutError", typ: reflect.TypeOf(middleware.QueryTimeoutError{})},
 	{schema: "OutboxEvent", typ: reflect.TypeOf(postgres.OutboxEvent{})},
 	{schema: "OutboxDeadEvent", typ: reflect.TypeOf(postgres.OutboxDeadEvent{})},
+	{schema: "UserListCounts", typ: reflect.TypeOf(postgres.UserListCounts{})},
+	{schema: "APIKeySummary", typ: reflect.TypeOf(postgres.APIKeySummary{})},
+	{schema: "WebhookSummary", typ: reflect.TypeOf(postgres.WebhookSummary{})},
 	{schema: "SSOProviderInput", typ: reflect.TypeOf(ssoProviderRequest{}),
 		notInSchema: []string{"id", "linked_user_count", "created_at", "updated_at"}},
 	{schema: "OrgSettingsUpdate", typ: reflect.TypeOf(domain.OrgSettings{})},

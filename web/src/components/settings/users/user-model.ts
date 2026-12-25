@@ -1,4 +1,4 @@
-import type { Membership, User } from "@/types";
+import type { AdminUser, Membership, User } from "@/types";
 
 /** A platform user joined with their membership in the current organization. */
 export type MergedUser = User & {
@@ -46,18 +46,12 @@ export function lastActiveLabel(date: string, now: number = Date.now()): string 
 }
 
 /**
- * The rows of the users table. A system admin sees every platform user, with
- * the organization role of those who are members; anyone else sees the
- * organization's members only.
+ * The rows of the users table. A system admin sees platform users, each with
+ * their membership in this organization as the server joined it; anyone else
+ * sees the organization's members only.
  */
-export function mergeUsers(isAdmin: boolean, users: User[], members: Membership[]): MergedUser[] {
-  if (isAdmin) {
-    const memberMap = new Map(members.map((m) => [m.user_id, m]));
-    return users.map((u) => {
-      const m = memberMap.get(u.id);
-      return { ...u, org_role: m?.role, membership_id: m?.id, member_created_at: m?.created_at, last_login_at: u.last_login_at || m?.last_login_at };
-    });
-  }
+export function mergeUsers(isAdmin: boolean, users: AdminUser[], members: Membership[]): MergedUser[] {
+  if (isAdmin) return users;
   return members.map((m) => ({
     id: m.user_id, email: m.email ?? "", display_name: m.display_name ?? "", is_system_admin: false,
     email_verified: true, created_at: m.created_at, updated_at: m.created_at,
@@ -65,25 +59,26 @@ export function mergeUsers(isAdmin: boolean, users: User[], members: Membership[
   }));
 }
 
-/** Users matching the search (name, address or id) and the filter. */
-export function filterUsers(users: MergedUser[], search: string, filter: UsersFilter): MergedUser[] {
-  const q = search.toLowerCase();
-  return users.filter((u) => {
-    const matchesSearch = !q || u.email.toLowerCase().includes(q) || u.display_name.toLowerCase().includes(q) || u.id.toLowerCase().includes(q);
-    const matchesFilter =
-      filter === "all" ||
-      (filter === "members" && !!u.org_role) ||
-      (filter === "non-members" && !u.org_role) ||
-      (filter === "unverified" && !u.email_verified) ||
-      (filter === "admin" && u.is_system_admin);
-    return matchesSearch && matchesFilter;
-  });
-}
+/** The users table's filters as GET /admin/users names them. */
+const FILTER_PARAM: Record<UsersFilter, string> = {
+  all: "all", members: "members", "non-members": "non_members", unverified: "unverified", admin: "system_admins",
+};
 
-export function countUsers(users: MergedUser[]) {
-  return {
-    members: users.filter((u) => u.org_role).length,
-    nonMembers: users.filter((u) => !u.org_role).length,
-    unverified: users.filter((u) => !u.email_verified).length,
-  };
+/** Users shown per page of the platform list. */
+export const ADMIN_USERS_PER_PAGE = 50;
+
+/** Longest search the user and member lists accept (the server refuses more). */
+export const MAX_USER_SEARCH = 200;
+
+/**
+ * The query of GET /admin/users for a page of the table. The search and the
+ * filter run on the server over every user, so the page, its total and the
+ * filter counts all describe the whole matching list.
+ */
+export function adminUsersQuery(orgId: string, page: number, search: string, filter: UsersFilter): Record<string, string> {
+  const q: Record<string, string> = { page: String(page), per_page: String(ADMIN_USERS_PER_PAGE), org_id: orgId };
+  const text = search.trim();
+  if (text) q.search = text;
+  if (filter !== "all") q.filter = FILTER_PARAM[filter];
+  return q;
 }

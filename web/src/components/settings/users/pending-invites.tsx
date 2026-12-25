@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Clock, RefreshCw, XCircle } from "lucide-react";
+import { Clock, RefreshCw, CircleX } from "lucide-react";
 import { useResendInvite, useRevokeInvite } from "@/hooks/use-org-users";
 import type { Invite } from "@/types";
 import { ROLE_COLORS } from "./user-model";
@@ -82,7 +82,7 @@ function PendingInviteRow({ invite: inv, orgId }: { invite: Invite; orgId: strin
           <RefreshCw className={`h-3 w-3 ${resend.isPending ? "animate-spin" : ""}`} /> Resend
         </Button>
         <ConfirmDialog
-          trigger={<Button variant="ghost" size="sm" aria-label="Revoke invite" className="h-7 w-7 p-0 text-destructive hover:text-destructive"><XCircle className="h-3.5 w-3.5" /></Button>}
+          trigger={<Button variant="ghost" size="sm" aria-label="Revoke invite" className="h-7 w-7 p-0 text-destructive hover:text-destructive"><CircleX className="h-3.5 w-3.5" /></Button>}
           title="Revoke invite?"
           description={`The invite to ${inv.email} will be cancelled.`}
           onConfirm={onRevoke}

@@ -51,7 +51,49 @@ test("signed-out pages", async ({ page }) => {
 test.describe("signed-in pages", () => {
   test.use({ orgRole: "admin" });
 
-  test("main pages", async ({ signedIn: page, world }) => {
+  // The main pages are audited in groups, each its own test, so that every
+  // test stays well within the timeout; together they cover every page.
+  async function auditPages(page: Page, pages: [string, string | RegExp][]) {
+    for (const [path, heading] of pages) {
+      await page.goto(path);
+      await settled(page, heading);
+      await audit(page, path);
+    }
+  }
+
+  test("main pages: dashboard, inboxes, domains and teams", async ({ signedIn: page }) => {
+    await auditPages(page, [
+      ["/dashboard", /^Good (morning|afternoon|evening)/],
+      ["/inboxes", "Inboxes"],
+      ["/domains", "Domains"],
+      ["/teams", "Teams"],
+    ]);
+  });
+
+  test("main pages: analytics, webhooks, API keys and audit", async ({ signedIn: page }) => {
+    await auditPages(page, [
+      ["/analytics", "Analytics"],
+      ["/webhooks", "Webhooks"],
+      ["/api-keys", "API Keys"],
+      ["/audit", /Audit/],
+    ]);
+  });
+
+  test("main pages: settings, profile, not found and home", async ({ signedIn: page, world }) => {
+    await auditPages(page, [
+      ["/settings?section=general", "Settings"],
+      ["/settings?section=users", "Settings"],
+      ["/profile", `User ${world.uid}`],
+      ["/nowhere", "Page not found"],
+    ]);
+
+    // Home: the address generator.
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Generate Email Address" })).toBeVisible();
+    await audit(page, "home");
+  });
+
+  test("main pages: an inbox with an email open", async ({ signedIn: page, world }) => {
     const inbox = await world.newInbox(`a11y-${world.uid}`);
     await sendMail({
       to: inbox.address,
@@ -59,31 +101,6 @@ test.describe("signed-in pages", () => {
       html: "<p>Hello</p>",
       attachments: [{ filename: "notes.txt", content: "hello" }],
     });
-
-    const pages: [string, string | RegExp][] = [
-      ["/dashboard", /^Good (morning|afternoon|evening)/],
-      ["/inboxes", "Inboxes"],
-      ["/domains", "Domains"],
-      ["/teams", "Teams"],
-      ["/analytics", "Analytics"],
-      ["/webhooks", "Webhooks"],
-      ["/api-keys", "API Keys"],
-      ["/audit", /Audit/],
-      ["/settings?section=general", "Settings"],
-      ["/settings?section=users", "Settings"],
-      ["/profile", `User ${world.uid}`],
-      ["/nowhere", "Page not found"],
-    ];
-    for (const [path, heading] of pages) {
-      await page.goto(path);
-      await settled(page, heading);
-      await audit(page, path);
-    }
-
-    // Home: the address generator.
-    await page.goto("/");
-    await expect(page.getByRole("button", { name: "Generate Email Address" })).toBeVisible();
-    await audit(page, "home");
 
     // An inbox with an open email, and the bulk bar.
     await page.goto(`/inboxes/${inbox.id}`);
@@ -94,8 +111,9 @@ test.describe("signed-in pages", () => {
     await page.getByRole("checkbox", { name: "Select all emails on this page" }).check();
     await expect(page.getByRole("toolbar", { name: /^Actions for 1 selected/ })).toBeVisible();
     await audit(page, "inbox with an email open");
+  });
 
-    // Dialogs.
+  test("main pages: domain and team dialogs", async ({ signedIn: page }) => {
     await page.goto("/domains");
     await settled(page, "Domains");
     await page.getByRole("button", { name: "Add Domain" }).click();
@@ -107,7 +125,9 @@ test.describe("signed-in pages", () => {
     await page.getByRole("button", { name: "Create Team" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await audit(page, "create team dialog");
+  });
 
+  test("main pages: API key and webhook dialogs and the command palette", async ({ signedIn: page }) => {
     await page.goto("/api-keys");
     await settled(page, "API Keys");
     await page.getByRole("button", { name: "Create API Key" }).click();
@@ -125,6 +145,7 @@ test.describe("signed-in pages", () => {
     await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
     await audit(page, "command palette");
   });
+
   test("labels and keyboard paths axe cannot judge", async ({ signedIn: page, world }) => {
     // The organization name field is named by its visible label.
     await page.goto("/settings?section=general");

@@ -9,7 +9,7 @@ import { useManageNav } from "@/hooks/use-manage-nav";
 import { MANAGE_NAV } from "@/components/layout/nav-items";
 import type { NavHref } from "@/lib/permissions";
 import {
-  Home,
+  House,
   Inbox,
   User,
   Monitor,
@@ -27,7 +27,7 @@ export interface CommandItem {
 
 /** Pages every signed-in user can open. */
 const personalItems: CommandItem[] = [
-  { label: "Home", path: "/", icon: Home, group: "Navigation" },
+  { label: "Home", path: "/", icon: House, group: "Navigation" },
   { label: "Inboxes", path: "/inboxes", icon: Inbox, group: "Navigation" },
   { label: "Profile", path: "/profile", icon: User, group: "Navigation" },
   { label: "Profile Sessions", path: "/profile/sessions", icon: Monitor, group: "Navigation" },

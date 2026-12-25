@@ -328,6 +328,7 @@ A consistent shape across all variants; differentiation through fill and border,
 ### Search, Filters and Bulk Selection
 
 - **Filter state lives in the URL.** Search text, filter chips, date range, sort and page are query parameters (defaults left out), so a filtered list survives a reload and can be shared. The search box is debounced (300 ms) and the server does the filtering and paging.
+- **A paged list is never filtered or counted in the browser.** The browser holds one page; a search, a filter chip, a result count, a filter's count or a header summary ("12 keys · 9 active") computed from it misses every other page. The server searches, filters and counts the whole list (`total`, `counts`, `summary`), and a new search or filter starts on its first page; while it loads, the previous rows stay, dimmed, with "Searching…" in place of the count.
 - **Filter chips:** Pill buttons with `aria-pressed`; a segmented group for mutually exclusive choices (All / Unread / Read, inbox status). Active chips use the primary tint. "Clear filters" appears only while something narrows the list, and the empty state for a filtered list says so and offers the same action.
 - **Matches are highlighted** with `<mark>` (amber tint) in the sender, subject and snippet. The search is taken literally: no wildcards, no regex.
 - **Selection:** A native checkbox per row (keyboard and screen readers treat it as one), a page-level checkbox that is mixed when part of the page is selected, and Shift-click to select a range from the last row clicked. Changing a filter clears the selection.
@@ -346,6 +347,7 @@ A consistent shape across all variants; differentiation through fill and border,
 
 - **Shape the page, not a spinner.** A route's `loading.tsx` renders the page's own skeleton: the real header (icon, title, description where they are static), then blocks sized like the cards, rows and toolbars that will replace them, at every breakpoint. A skeleton that jumps when data arrives is a bug.
 - **One loader at a time.** The page keeps showing the same skeleton until its first query settles, so the route skeleton hands over without a flash. The top progress bar hides while a skeleton is on screen. Later refetches keep the old data on screen and do not bring the skeleton back.
+- **The loaded page keeps the skeleton's layout, whatever the data.** Toolbars and filter rows the skeleton shows stay on the loaded page, empty or not (an API key list always has its bar; Domains keeps its search with no domains). An empty state starts where the list skeleton started and keeps at least its room (`PlaceholderRoom`), so nothing below it moves. A description that counts things or names a team keeps the skeleton's line count on phones (`TWO_LINE_PHONE_DESCRIPTION`), and one that depends on data shows a placeholder line until the data is there. `e2e/tests/layout-shift.spec.ts` checks every page with a skeleton.
 - **Accessible:** the wrapper is `aria-busy`, a polite `role="status"` names what is loading ("Loading domains"), and the blocks themselves are `aria-hidden`.
 
 ### Not-Found States

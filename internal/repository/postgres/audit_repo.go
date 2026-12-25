@@ -55,6 +55,15 @@ func (r *AuditRepo) CreateOnce(ctx context.Context, e *domain.AuditEntry) (bool,
 }
 
 func (r *AuditRepo) insert(ctx context.Context, e *domain.AuditEntry) error {
+	_, err := r.db.Exec(ctx,
+		`INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`,
+		auditInsertArgs(e)...)
+	return err
+}
+
+// auditInsertArgs are the values of an entry's row, in insert column order.
+func auditInsertArgs(e *domain.AuditEntry) []any {
 	metadata, _ := json.Marshal(e.Metadata)
 	// Platform-level events (registration, login, password reset, …) have no
 	// owning org; store NULL rather than the zero UUID so they satisfy the FK
@@ -63,12 +72,21 @@ func (r *AuditRepo) insert(ctx context.Context, e *domain.AuditEntry) error {
 	if e.OrgID != uuid.Nil {
 		orgID = &e.OrgID
 	}
-	_, err := r.db.Exec(ctx,
-		`INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8::inet,$9,$10,$11,$12,$13)`,
-		e.ID, orgID, e.ActorID, e.Action, e.ResourceType, e.ResourceID, metadata, e.IPAddress,
-		e.UserAgent, e.ResourceName, e.ActorDisplayName, e.Severity, e.Category)
-	return err
+	return []any{e.ID, orgID, e.ActorID, e.Action, e.ResourceType, e.ResourceID, metadata, e.IPAddress,
+		e.UserAgent, e.ResourceName, e.ActorDisplayName, e.Severity, e.Category}
+}
+
+// InsertWithEmail is the insert of e as a side write of a new email (see
+// EmailRepo.CreateWithAttachmentsAnd): stored with the email, in its
+// statement, and only when the email is new, so it is stored exactly once
+// without an outbox effect, a round trip or a commit of its own. e.ID must
+// be derived from the email's ID, as the email.received event's is.
+func (r *AuditRepo) InsertWithEmail(e *domain.AuditEntry) EmailSideWrite {
+	return EmailSideWrite{
+		Query: `INSERT INTO audit_logs (id, org_id, actor_id, action, resource_type, resource_id, metadata, ip_address, user_agent, resource_name, actor_display_name, severity, category)
+			SELECT $1::uuid, $2::uuid, $3::uuid, $4::text, $5::text, $6::uuid, $7::jsonb, $8::inet, $9::text, $10::text, $11::text, $12::text, $13::text FROM stored`,
+		Args: auditInsertArgs(e),
+	}
 }
 
 func (r *AuditRepo) List(ctx context.Context, orgID uuid.UUID, filter domain.AuditFilter, page, perPage int) ([]domain.AuditEntry, int, error) {

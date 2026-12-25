@@ -7,6 +7,9 @@ const (
 	DefaultPerPage = 20
 	// MaxPerPage is the largest page any list endpoint returns.
 	MaxPerPage = 100
+	// MaxSearchLength is the longest search text (in characters) a list
+	// endpoint accepts; a longer one is refused with 400.
+	MaxSearchLength = 200
 )
 
 // ClampPerPage normalises a requested page size. A missing or non-positive

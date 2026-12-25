@@ -4,6 +4,100 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.30.1
+
+Run the migrations, then upgrade the API, smtpd and the web app. The new
+`database.*` settings below are optional and their defaults fit a typical
+install.
+
+- **Migration `000073`** adds a trigram index on `users` (address and display
+  name) for searching the user and member lists on the server. It is built
+  with `CREATE INDEX CONCURRENTLY`, so sign-ups and profile changes go on
+  while it builds; on 200,000 users it took about 6 seconds, and it brought a
+  search's count from a full scan (114 ms) to an index scan (under 10 ms). If
+  the build is interrupted it leaves an INVALID index: drop it
+  (`DROP INDEX CONCURRENTLY idx_users_search_trgm`) and run the migrations
+  again.
+- **Upgrade the API and smtpd together**, from the same release and the
+  same configuration: both apply the new `database.statement_timeout`, and
+  smtpd now writes a received email's audit entry in the statement that
+  stores the email. Mixed replicas during a rolling upgrade are safe: a
+  1.30.1 smtpd completes the outbox rows a 1.30.0 smtpd stored (writing their
+  audit entry once), and a 1.30.0 smtpd does nothing more for rows that no
+  longer name the audit effect. Upgrade the web app with or after the API:
+  its Users & Members search relies on the new `search` parameter.
+
+### Database time limits and a reports pool
+
+- **Every statement of an API request and of smtpd has a time limit**,
+  `database.statement_timeout` (`BB_DATABASE_STATEMENT_TIMEOUT`, `30s`).
+  PostgreSQL cancels a statement that runs longer, and the API answers
+  `503` with code `query_timeout` and a `Retry-After` header instead of a
+  `500`; the statement is logged at warning level (`database: query
+  cancelled: it ran out of time`, with the pool, the elapsed time and the
+  statement's text without its values). `0` leaves the server's default.
+  Single requests that do a lot of work in one statement are the ones to
+  watch: deleting an organization, team, domain or account cascades to its
+  inboxes, emails and attachments in one statement, which on PostgreSQL 16
+  took about half a second per 10,000 emails, so 30 seconds covers an
+  organization with several hundred thousand stored emails. Raise the limit
+  if you delete larger ones.
+- **Background workers have their own limit**,
+  `database.worker_statement_timeout` (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`,
+  `0`: no limit, as before). The retention purges, the expired-email cleanup
+  (one statement for all expired emails), the storage mover, the deletion
+  queue and the orphan sweep can legitimately run long, for example after
+  downtime; set a limit only if you prefer a sweep to fail and retry on its
+  next run over running long. smtpd's outbox worker and count folder work
+  in batches (100 events, 500 completions, 1,000 counts a statement) and
+  stay within `database.statement_timeout`.
+- **Reports run on a pool of their own.** The heavy read endpoints, the
+  analytics range and its CSV export (organization and team), the audit log
+  list and export and the platform audit list, admin system stats, the
+  Stored files list and its totals, and storage usage, take connections from
+  a second pool, `database.reports_max_conns` (`BB_DATABASE_REPORTS_MAX_CONNS`,
+  `5`), so that a burst of reports waits for those instead of taking the
+  connections sign-ins and mail need. Each report has
+  `database.reports_statement_timeout` (`BB_DATABASE_REPORTS_STATEMENT_TIMEOUT`,
+  `60s`) for all of its database work, waiting for a reports connection
+  included, and answers `503 query_timeout` past it; the response then has
+  `server.write_timeout` more to be sent, also when the report took longer
+  than the server's write timeout. The exports read their rows (at most
+  10,000 audit entries, one row per bucket of an analytics range) before
+  sending the first byte, so this deadline bounds the whole export and a
+  slow download never holds a database connection. `0` connections runs
+  reports on the main pool, still within their deadline.
+- **Connections.** The API opens up to `database.max_open_conns` plus
+  `database.reports_max_conns` connections (30 by default) and smtpd up to
+  `database.max_open_conns`; make sure PostgreSQL's `max_connections` covers
+  every replica.
+- **Migrations are not limited**: the `migrate` job connects on its own,
+  without these settings. Do not put `statement_timeout` into
+  `DATABASE_URL` (or `EXTERNAL_DATABASE_URL`), which the migration job
+  shares; use the settings above.
+- **Admin system stats** (`GET /admin/stats` and the live admin dashboard)
+  are read in one statement instead of twelve, without the fallbacks that
+  counted every stored email or summed every email's size when a counter
+  query failed: an error is now reported as one.
+
+### API changes
+
+- **For API clients, all additive:** `GET /admin/users` takes optional
+  `search`, `filter` and `org_id` parameters and adds `counts` (and, with
+  `org_id`, each row's `org_role`, `membership_id` and `member_created_at`);
+  `GET /orgs/{orgId}/members` takes `search`; the API key and webhook lists
+  add a `summary` of the whole list. Without the new parameters the lists
+  are what they were. A `search` longer than 200 characters is refused
+  with 400, on these lists and on the team list and team member list,
+  whose `search` now also matches `%`, `_` and `\` literally.
+- **Deprecated SSO return paths.** `return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
+  as `/settings?section=general`, `/settings?section=storage` and
+  `/settings?section=files`, matched exactly. The 1.30.0 values `/settings`
+  and `/settings/storage` are still accepted (and come back to the general
+  and storage sections) so re-verifications started before the upgrade
+  finish where they began; they will be refused from 1.31.0, so send the
+  new values.
+
 ## 1.30
 
 1.30 adds storage providers besides MinIO, a platform owner who alone
@@ -87,7 +181,7 @@ never returned by the API (only which secret fields are set), and never
 logged. A provider is saved only after a real connection test passes: the
 bucket is checked, and a small object under `.burnerbyte-probe/` is written,
 read back, found in a listing and deleted. Tests are rate-limited
-(`rate_limit.storage_test`, 10 per minute per user).
+(`rate_limit.storage_test`, 10 per minute per client IP).
 
 **Endpoints are checked for SSRF.** A provider's endpoint (and an Azure
 connection string's endpoints) must resolve to public addresses, checked
@@ -324,8 +418,10 @@ rate-limited like connection tests (`rate_limit.storage_test`).
 
 smtpd now stores a received email, its attachment rows (on the active
 storage provider), its notification, a record of its analytics counts and an
-outbox row naming its webhook, audit and live-update events in one INSERT
-statement, so they commit together. It performs the events right after the
+outbox row naming its webhook and live-update events in one INSERT
+statement, so they commit together; from 1.30.1 the same statement also
+writes the `email.received` audit entry, which 1.30.0 wrote as a third
+outbox event. It performs the events right after the
 commit, and a worker in every smtpd replica repeats whatever a crash, a
 restart or a Redis outage left undone. Migration `000068` adds the
 `event_outbox` and `email_count_deltas` tables and drops the unique index on
@@ -352,14 +448,24 @@ attempt out of the delivery log); nothing has to be backfilled.
   effects keep failing for `workers.outbox_max_age`.
 - **Throughput.** smtpd does more per email than before (the notification
   and the counts were written by every API replica until now, and the
-  outbox row and its completion are new), in the same single statement. With
-  the ingest benchmark (`go test -run '^$' -bench Ingest ./internal/smtp`, 4
-  workers, 3 recipients a message, PostgreSQL and Redis on the same 4-CPU
-  machine), a one-line message was stored for about 1,000 recipients a
-  second with 1.29 and about 800 with 1.30, and a typical message (4 KB of
-  text and 12 KB of HTML) for 340 to 390 a second; the API no longer writes
-  a notification or counts per received email. If smtpd falls behind, raise `smtp.workers`
-  or run another smtpd replica.
+  outbox row and its completion are new). In 1.30.0 that cost about a fifth
+  of the tiny-message throughput; 1.30.1 stores the email, its
+  attachments, the outbox row and the audit entry in one autocommit
+  statement and reads the inbox in one query, which brings smtpd back to
+  1.29's throughput. With the ingest benchmark (`go test -run '^$' -bench
+  Ingest ./internal/smtp`, 3 recipients a message, PostgreSQL 16 and Redis
+  on the same 4-CPU machine, 200,000 inboxes and emails in the database,
+  median of four alternating rounds, in recipients a second):
+
+  | Message | Workers | 1.29.0 | 1.30.0 | 1.30.1 |
+  |---|---|---|---|---|
+  | one line | 1 | 272 | 205 | 329 |
+  | one line | 4 | 1,267 | 968 | 1,270 |
+  | typical (4 KB text, 12 KB HTML) | 1 | 141 | 123 | 152 |
+  | typical (4 KB text, 12 KB HTML) | 4 | 447 | 419 | 478 |
+
+  The API no longer writes a notification or counts per received email.
+  If smtpd falls behind, raise `smtp.workers` or run another smtpd replica.
 
 ### Migrations and locking
 

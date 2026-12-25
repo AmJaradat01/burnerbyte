@@ -1,0 +1,12 @@
+-- The platform user list (Settings, Users & Members; GET /admin/users) and
+-- the organization member list (GET /orgs/{orgId}/members) search users by
+-- part of their address or display name (ILIKE '%text%') on the server, for
+-- the page and for the totals that drive its pagination. A trigram index on
+-- both columns serves either match (a bitmap OR of the two), instead of a
+-- full scan of users for every keystroke of the search box.
+-- pg_trgm is installed by 000033.
+-- CONCURRENTLY builds it without blocking sign-ups or profile changes; it must
+-- be the only statement in the file. If a build is interrupted it leaves an
+-- INVALID index: drop it (DROP INDEX CONCURRENTLY idx_users_search_trgm) and
+-- run the migration again.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_search_trgm ON users USING gin (email gin_trgm_ops, display_name gin_trgm_ops);

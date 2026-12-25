@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // The wizard's connection tests answer anyone before setup completes, so they
@@ -16,6 +18,9 @@ import (
 // security.storage_allowed_cidrs instead.
 func TestIntegration_SetupConnectionTests_PrivateAddressIsNotTested(t *testing.T) {
 	pool := handlerTestPool(t)
+	// Reopening setup is global, as for the other setup tests; the owner
+	// it restores afterwards is guarded by ownertest's lock.
+	sweeplock.Shared(t, pool)
 	reopenSetup(t, pool)
 	h := newSetupTestHandler(t, pool)
 

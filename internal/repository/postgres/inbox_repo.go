@@ -57,6 +57,64 @@ func (r *InboxRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.Inbox, e
 	return &i, nil
 }
 
+// DeliveryTarget is what storing a received email for an inbox needs to
+// know, read by GetDeliveryTarget in one query.
+type DeliveryTarget struct {
+	// Inbox is the inbox (as GetByID returns it), or nil when no inbox has
+	// the ID.
+	Inbox *domain.Inbox
+	// EmailStored reports that the email being delivered is stored already.
+	EmailStored bool
+	// HasAssignment reports that the inbox's domain assignment exists;
+	// TeamID and AssignmentDomain are its team and its domain's name.
+	HasAssignment    bool
+	TeamID           uuid.UUID
+	AssignmentDomain string
+}
+
+// GetDeliveryTarget reads, in one round trip, whether the email emailID is
+// stored already (false when emailID is nil), the inbox inboxID and its
+// domain assignment's team and domain: what smtpd otherwise asks for in
+// three queries before storing an email.
+func (r *InboxRepo) GetDeliveryTarget(ctx context.Context, inboxID uuid.UUID, emailID *uuid.UUID) (*DeliveryTarget, error) {
+	var t DeliveryTarget
+	var (
+		id, asgID, domID, createdBy, orgID, teamID  *uuid.UUID
+		address, fullAddress, domainName, asgDomain *string
+		active                                      *bool
+		expires, created                            *time.Time
+		ttl                                         *string
+	)
+	err := r.db.QueryRow(ctx,
+		`SELECT $2::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM emails WHERE id = $2::uuid),
+		        i.id, i.domain_assignment_id, i.domain_id, i.created_by, i.address, i.full_address,
+		        (i.is_active AND i.expires_at > NOW()), i.expires_at, i.created_at, i.original_ttl, d.domain_name, d.org_id,
+		        da.team_id, dd.domain_name
+		   FROM (SELECT 1) AS one
+		   LEFT JOIN (inboxes i JOIN domains d ON i.domain_id = d.id) ON i.id = $1
+		   LEFT JOIN domain_assignments da ON da.id = i.domain_assignment_id
+		   LEFT JOIN domains dd ON dd.id = da.domain_id`, inboxID, emailID).
+		Scan(&t.EmailStored, &id, &asgID, &domID, &createdBy, &address, &fullAddress,
+			&active, &expires, &created, &ttl, &domainName, &orgID, &teamID, &asgDomain)
+	if err != nil {
+		return nil, fmt.Errorf("delivery lookup: %w", err)
+	}
+	if id == nil {
+		return &t, nil
+	}
+	in := &domain.Inbox{ID: *id, DomainAssignmentID: *asgID, DomainID: *domID, Address: *address,
+		FullAddress: *fullAddress, IsActive: *active, ExpiresAt: *expires, CreatedAt: *created,
+		OriginalTTL: ttl, DomainName: *domainName, OrgID: *orgID}
+	if createdBy != nil {
+		in.CreatedBy = *createdBy
+	}
+	t.Inbox = in
+	if teamID != nil {
+		t.HasAssignment, t.TeamID, t.AssignmentDomain = true, *teamID, *asgDomain
+	}
+	return &t, nil
+}
+
 func (r *InboxRepo) GetByFullAddress(ctx context.Context, addr string) (*domain.Inbox, error) {
 	var i domain.Inbox
 	err := r.db.QueryRow(ctx,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { countUsers, filterUsers, lastActiveLabel, mergeUsers, userInitial, userLabel, type MergedUser } from "./user-model";
+import { adminUsersQuery, lastActiveLabel, mergeUsers, userInitial, userLabel } from "./user-model";
 import { allowedAuth, nextTeamAssignment } from "./invite-access";
 import { parseEmailList } from "./invite-dialogs";
 import { inviteDaysLeft } from "./pending-invites";
@@ -15,14 +15,16 @@ const member = (userId: string, role: string, over: Partial<Membership> = {}): M
 } as Membership);
 
 describe("mergeUsers", () => {
-  it("gives a system admin every platform user, with roles for members", () => {
-    const rows = mergeUsers(true, [user("a", { last_login_at: "2026-03-01T00:00:00Z" }), user("b")], [member("a", "admin"), member("b", "member", { last_login_at: "2026-04-01T00:00:00Z" })]);
+  it("gives a system admin the platform users with the memberships the server joined", () => {
+    const rows = mergeUsers(true, [
+      { ...user("a", { last_login_at: "2026-03-01T00:00:00Z" }), org_role: "admin", membership_id: "m-a", member_created_at: "2026-02-01T00:00:00Z" },
+      user("c"),
+    ], [member("c", "owner")]);
     expect(rows.map((r) => [r.id, r.org_role, r.membership_id, r.last_login_at])).toEqual([
       ["a", "admin", "m-a", "2026-03-01T00:00:00Z"],
-      ["b", "member", "m-b", "2026-04-01T00:00:00Z"],
+      // The member list is not consulted: the platform row says c is not a member.
+      ["c", undefined, undefined, undefined],
     ]);
-    const outsider = mergeUsers(true, [user("c")], [])[0];
-    expect(outsider.org_role).toBeUndefined();
   });
 
   it("gives anyone else the organization's members", () => {
@@ -32,30 +34,18 @@ describe("mergeUsers", () => {
   });
 });
 
-describe("filterUsers and countUsers", () => {
-  const rows: MergedUser[] = [
-    { ...user("ann", { display_name: "Ann Lee" }), org_role: "admin" },
-    { ...user("bob", { email_verified: false }), org_role: "member" },
-    { ...user("cid", { is_system_admin: true }) },
-  ];
-
-  it("matches name, address or id, case-insensitively", () => {
-    expect(filterUsers(rows, "LEE", "all").map((u) => u.id)).toEqual(["ann"]);
-    expect(filterUsers(rows, "bob@", "all").map((u) => u.id)).toEqual(["bob"]);
-    expect(filterUsers(rows, "ci", "all").map((u) => u.id)).toEqual(["cid"]);
-    expect(filterUsers(rows, "", "all")).toHaveLength(3);
+describe("adminUsersQuery", () => {
+  it("asks for a page of 50 with this org's memberships", () => {
+    expect(adminUsersQuery("o1", 1, "", "all")).toEqual({ page: "1", per_page: "50", org_id: "o1" });
   });
 
-  it("applies each filter", () => {
-    expect(filterUsers(rows, "", "members").map((u) => u.id)).toEqual(["ann", "bob"]);
-    expect(filterUsers(rows, "", "non-members").map((u) => u.id)).toEqual(["cid"]);
-    expect(filterUsers(rows, "", "unverified").map((u) => u.id)).toEqual(["bob"]);
-    expect(filterUsers(rows, "", "admin").map((u) => u.id)).toEqual(["cid"]);
-    expect(filterUsers(rows, "ann", "non-members")).toEqual([]);
-  });
-
-  it("counts members, non-members and unverified addresses", () => {
-    expect(countUsers(rows)).toEqual({ members: 2, nonMembers: 1, unverified: 1 });
+  it("sends the trimmed search and each filter under its API name", () => {
+    expect(adminUsersQuery("o1", 4, "  Ann Lee ", "all")).toEqual({ page: "4", per_page: "50", org_id: "o1", search: "Ann Lee" });
+    expect(adminUsersQuery("o1", 1, "", "members").filter).toBe("members");
+    expect(adminUsersQuery("o1", 1, "", "non-members").filter).toBe("non_members");
+    expect(adminUsersQuery("o1", 1, "", "unverified").filter).toBe("unverified");
+    expect(adminUsersQuery("o1", 1, "", "admin").filter).toBe("system_admins");
+    expect(adminUsersQuery("o1", 1, "   ", "all")).not.toHaveProperty("search");
   });
 });
 

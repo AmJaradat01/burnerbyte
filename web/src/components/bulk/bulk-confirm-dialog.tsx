@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { AlertTriangle } from "lucide-react";
+import { TriangleExclamationPoint } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -24,7 +24,7 @@ export function BulkConfirmDialog({ open, onOpenChange, title, description, conf
       <AlertDialogContent className="max-w-[calc(100%-2rem)] rounded-lg sm:max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
-            {destructive && <AlertTriangle className="h-5 w-5 text-destructive" aria-hidden="true" />}
+            {destructive && <TriangleExclamationPoint className="h-5 w-5 text-destructive" aria-hidden="true" />}
             {title}
           </AlertDialogTitle>
           <AlertDialogDescription asChild>

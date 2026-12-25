@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { removeFromCachedPage, restoreCachedPage } from "@/hooks/optimistic-remove";
-import type { APIKey, PaginatedResponse } from "@/types";
+import type { APIKey, APIKeySummary, PaginatedResponse } from "@/types";
 
 // Query keys. Every API key list page shares the "api-keys" prefix, so a
 // mutation refreshes whichever pages are cached.
@@ -17,11 +17,11 @@ export const apiKeyKeys = {
 const base = (orgId: string, teamId: string) => `/orgs/${orgId}/teams/${teamId}/api-keys`;
 const errMsg = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback);
 
-/** One page (20 keys) of a team's API keys. */
+/** One page (20 keys) of a team's API keys, with the whole list's summary. */
 export function useApiKeys(orgId: string | undefined, teamId: string | undefined, page: number) {
   return useQuery({
     queryKey: apiKeyKeys.page(teamId, page),
-    queryFn: () => api.get<PaginatedResponse<APIKey>>(base(orgId!, teamId!), { page: String(page), per_page: "20" }),
+    queryFn: () => api.get<PaginatedResponse<APIKey> & { summary?: APIKeySummary }>(base(orgId!, teamId!), { page: String(page), per_page: "20" }),
     enabled: !!orgId && !!teamId,
   });
 }

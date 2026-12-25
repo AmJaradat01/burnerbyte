@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { toast } from "sonner";
-import { Activity, Clock, Copy, Globe, Key, Trash2 } from "lucide-react";
+import { Activity, Clock, Copy, Globe, Key, Trash } from "lucide-react";
 import type { APIKey } from "@/types";
 import { ApiKeyStatusBadge } from "./api-key-status-badge";
 
@@ -83,7 +83,7 @@ export function ApiKeyCard({
             <ConfirmDialog
               trigger={
                 <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive shrink-0" aria-label={`Revoke API key "${k.name}"`}>
-                  <Trash2 className="h-4 w-4" />
+                  <Trash className="h-4 w-4" />
                 </Button>
               }
               title="Revoke API key?"

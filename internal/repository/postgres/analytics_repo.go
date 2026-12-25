@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,51 +109,40 @@ func (r *AnalyticsRepo) GetTeamStats(ctx context.Context, teamID uuid.UUID) (*do
 	return stats, nil
 }
 
+// systemStatsSQL reads every system-wide count in one statement (one round
+// trip and one snapshot, so the numbers agree with each other). Emails and
+// storage are the cumulative counters, which survive the emails table being
+// cleaned up as inboxes expire; inboxes created is the same per-org counter
+// the org dashboard reads, summed. The filtered counts are answered by
+// partial indexes: active inboxes by idx_inboxes_expires (is_active), live
+// sessions by idx_sessions_expires (NOT revoked); API keys are a small table
+// read in full.
+const systemStatsSQL = `SELECT
+	(SELECT COUNT(*) FROM users),
+	(SELECT COUNT(*) FROM teams),
+	(SELECT COUNT(*) FROM domains),
+	c.emails,
+	(SELECT COUNT(*) FROM inboxes),
+	(SELECT COUNT(*) FROM inboxes WHERE is_active = TRUE AND expires_at > NOW()),
+	(SELECT COUNT(*) FROM sessions WHERE revoked = FALSE AND expires_at > NOW()),
+	c.inboxes_created,
+	c.storage,
+	(SELECT COUNT(*) FROM webhooks),
+	(SELECT COUNT(*) FROM api_keys WHERE expires_at IS NULL OR expires_at > NOW())
+  FROM (SELECT COALESCE(SUM(total_emails_received), 0) AS emails,
+               COALESCE(SUM(total_inboxes_created), 0) AS inboxes_created,
+               COALESCE(SUM(total_storage_bytes), 0) AS storage
+          FROM org_analytics_counters) c`
+
+// GetSystemStats returns the platform-wide counts of the admin dashboard.
 func (r *AnalyticsRepo) GetSystemStats(ctx context.Context) (*domain.SystemStats, error) {
 	stats := &domain.SystemStats{}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&stats.TotalUsers); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM teams`).Scan(&stats.TotalTeams); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM domains`).Scan(&stats.TotalDomains); err != nil {
-		return nil, err
-	}
-	// Use cumulative counters for emails (emails table gets cleaned up as inboxes expire)
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(total_emails_received), 0) FROM org_analytics_counters`).Scan(&stats.TotalEmails); err != nil {
-		// Fallback to current emails table if counters table doesn't exist
-		if err2 := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM emails`).Scan(&stats.TotalEmails); err2 != nil {
-			return nil, err2
-		}
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM inboxes`).Scan(&stats.TotalInboxes); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM inboxes WHERE is_active = TRUE AND expires_at > NOW()`).Scan(&stats.ActiveInboxes); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE revoked = FALSE AND expires_at > NOW()`).Scan(&stats.TotalSessions); err != nil {
-		return nil, err
-	}
-	// The same per-org counter the org dashboard reads, summed. The per-domain
-	// inboxes_created_count is lost with its domain, so the two pages used to
-	// disagree once a domain had been deleted.
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(total_inboxes_created), 0) FROM org_analytics_counters`).Scan(&stats.TotalInboxesCreated); err != nil {
-		return nil, err
-	}
-	// Use cumulative counters for storage (emails table gets cleaned up)
-	if err := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(total_storage_bytes), 0) FROM org_analytics_counters`).Scan(&stats.StorageUsedBytes); err != nil {
-		// Fallback to current emails table if counters table doesn't exist
-		if err2 := r.db.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM emails`).Scan(&stats.StorageUsedBytes); err2 != nil {
-			return nil, err2
-		}
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM webhooks`).Scan(&stats.TotalWebhooks); err != nil {
-		return nil, err
-	}
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM api_keys WHERE (expires_at IS NULL OR expires_at > NOW())`).Scan(&stats.TotalAPIKeys); err != nil {
-		return nil, err
+	err := r.db.QueryRow(ctx, systemStatsSQL).Scan(
+		&stats.TotalUsers, &stats.TotalTeams, &stats.TotalDomains, &stats.TotalEmails,
+		&stats.TotalInboxes, &stats.ActiveInboxes, &stats.TotalSessions, &stats.TotalInboxesCreated,
+		&stats.StorageUsedBytes, &stats.TotalWebhooks, &stats.TotalAPIKeys)
+	if err != nil {
+		return nil, fmt.Errorf("system stats: %w", err)
 	}
 	return stats, nil
 }

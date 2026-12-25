@@ -373,3 +373,34 @@ func TestStorageSettings(t *testing.T) {
 		t.Error("BB_STORAGE_SIGNED_LINKS=false should turn signed links off")
 	}
 }
+
+// The query time limits and the reports pool have safe defaults in an
+// env-only deployment, and their BB_ variables reach them.
+func TestDatabaseTimeoutsAndReportsPool(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.Database.StatementTimeout != 30*time.Second {
+		t.Errorf("database.statement_timeout = %v, want 30s", cfg.Database.StatementTimeout)
+	}
+	if cfg.Database.WorkerStatementTimeout != 0 {
+		t.Errorf("database.worker_statement_timeout = %v, want 0 (no limit)", cfg.Database.WorkerStatementTimeout)
+	}
+	if cfg.Database.ReportsMaxConns != 5 || cfg.Database.ReportsStatementTimeout != time.Minute {
+		t.Errorf("reports pool = %d conns, %v; want 5 and 60s", cfg.Database.ReportsMaxConns, cfg.Database.ReportsStatementTimeout)
+	}
+
+	t.Setenv("BB_DATABASE_STATEMENT_TIMEOUT", "12s")
+	t.Setenv("BB_DATABASE_WORKER_STATEMENT_TIMEOUT", "30m")
+	t.Setenv("BB_DATABASE_REPORTS_MAX_CONNS", "3")
+	t.Setenv("BB_DATABASE_REPORTS_STATEMENT_TIMEOUT", "2m")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if cfg.Database.StatementTimeout != 12*time.Second || cfg.Database.WorkerStatementTimeout != 30*time.Minute ||
+		cfg.Database.ReportsMaxConns != 3 || cfg.Database.ReportsStatementTimeout != 2*time.Minute {
+		t.Errorf("env overrides not applied: %+v", cfg.Database)
+	}
+}

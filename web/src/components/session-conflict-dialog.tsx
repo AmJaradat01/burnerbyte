@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
-import { Globe, Monitor, Smartphone, Tablet, Clock, Loader2 } from "lucide-react";
+import { Globe, Monitor, Smartphone, Tablet, Clock, LoaderCircle } from "lucide-react";
 import { UAParser } from "ua-parser-js";
 import type { User, TokenPair, Session } from "@/types";
 import { isLoginBindingMismatch, LOGIN_HANDOFF_FAILED } from "@/lib/login-binding";
@@ -175,7 +175,7 @@ export function SessionConflictDialog({
                   >
                     {resolving === session.id ? (
                       <>
-                        <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                        <LoaderCircle className="h-3 w-3 animate-spin mr-1" />
                         Signing out…
                       </>
                     ) : (

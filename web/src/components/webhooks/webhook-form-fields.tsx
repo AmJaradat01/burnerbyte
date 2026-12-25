@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { AlertCircle, ChevronDown, ChevronRight, Code2 } from "lucide-react";
+import { CircleExclamationPoint, ChevronDown, ChevronRight, CodeXml } from "lucide-react";
 import { EVENT_INFO, isValidWebhookUrl } from "./event-info";
 
 /** One subscribable event: what it is, a switch, and its example payload. */
@@ -38,7 +38,7 @@ export function EventCard({ info, selected, onToggle }: { info: typeof EVENT_INF
         className="ml-11 mt-2 inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors duration-150 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         aria-expanded={showExample}
       >
-        <Code2 className="h-3 w-3" aria-hidden="true" />
+        <CodeXml className="h-3 w-3" aria-hidden="true" />
         {showExample ? "Hide" : "Show"} example payload
         {showExample ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
       </button>
@@ -71,7 +71,7 @@ export function UrlInput({ url, onChange }: { url: string; onChange: (v: string)
       />
       {showError && (
         <p id={`${id}-error`} className="text-xs text-destructive flex items-center gap-1">
-          <AlertCircle className="h-3 w-3" />
+          <CircleExclamationPoint className="h-3 w-3" />
           URL must use https:// (required for signature verification)
         </p>
       )}
@@ -95,7 +95,7 @@ export function EventSelector({ events, onToggle }: { events: string[]; onToggle
       </div>
       {events.length === 0 && (
         <p className="text-xs text-destructive flex items-center gap-1">
-          <AlertCircle className="h-3 w-3" /> Select at least one event
+          <CircleExclamationPoint className="h-3 w-3" /> Select at least one event
         </p>
       )}
     </div>

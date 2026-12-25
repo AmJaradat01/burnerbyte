@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CheckCheck, Clock, Inbox as InboxIcon, Mail, Plus, Search, SearchX, Timer, Trash2, X,
+  CheckCheck, Clock, Inbox as InboxIcon, Mail, Plus, Search, SearchX, Timer, Trash, X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useDebounce } from "@/hooks/use-debounce";
@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ErrorState } from "@/components/error-state";
-import { InboxListPageSkeleton, InboxListRowsSkeleton, RouteLoading } from "@/components/skeletons/page-skeletons";
+import { InboxListPageSkeleton, InboxListRowsSkeleton, PlaceholderRoom, RouteLoading } from "@/components/skeletons/page-skeletons";
 import { EmptyState } from "@/components/empty-state";
 import { Pagination } from "@/components/pagination";
 import { BulkActionBar } from "@/components/bulk/bulk-action-bar";
@@ -273,21 +273,23 @@ function InboxesView() {
       ) : isLoading ? (
         <RouteLoading label="Loading inboxes"><InboxListRowsSkeleton /></RouteLoading>
       ) : inboxes.length === 0 ? (
-        filtered ? (
-          <EmptyState
-            icon={SearchX}
-            title="No inboxes match these filters"
-            description="Try another search, status or domain."
-            action={{ label: "Clear filters", onClick: clearFilters }}
-          />
-        ) : (
-          <EmptyState
-            icon={InboxIcon}
-            title="No active inboxes"
-            description="Create a disposable inbox to start receiving mail."
-            action={{ label: "Create an inbox", onClick: () => router.push("/") }}
-          />
-        )
+        <PlaceholderRoom placeholder={<InboxListRowsSkeleton />}>
+          {filtered ? (
+            <EmptyState
+              icon={SearchX}
+              title="No inboxes match these filters"
+              description="Try another search, status or domain."
+              action={{ label: "Clear filters", onClick: clearFilters }}
+            />
+          ) : (
+            <EmptyState
+              icon={InboxIcon}
+              title="No active inboxes"
+              description="Create a disposable inbox to start receiving mail."
+              action={{ label: "Create an inbox", onClick: () => router.push("/") }}
+            />
+          )}
+        </PlaceholderRoom>
       ) : (
         <div className={cn("overflow-hidden rounded-xl border bg-card transition-opacity", isFetching && "opacity-80")} aria-busy={isFetching}>
           <div className="flex items-center gap-3 border-b bg-muted/30 px-4 py-2">
@@ -402,7 +404,7 @@ function InboxesView() {
           <Timer className="h-3.5 w-3.5" aria-hidden="true" /> Renew
         </Button>
         <Button variant="outline" size="sm" className="h-8 gap-1 text-xs text-destructive hover:text-destructive" onClick={() => setConfirm("delete")}>
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" /> Delete
+          <Trash className="h-3.5 w-3.5" aria-hidden="true" /> Delete
         </Button>
       </BulkActionBar>
 

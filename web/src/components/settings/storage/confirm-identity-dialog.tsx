@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Loader2, ShieldCheck } from "lucide-react";
+import { LoaderCircle, ShieldCheck } from "lucide-react";
 import { isSessionRevokedReauth } from "@/lib/api";
 import { isReauthRequired, userHasPassword } from "@/lib/reauth";
 import { storageErrorMessage } from "@/lib/storage-providers";
@@ -181,7 +181,7 @@ export function ConfirmIdentityDialog({
                 <div className="space-y-2 rounded-md border p-3">
                   <p className="flex items-center gap-2 text-sm font-medium"><ShieldCheck className="h-4 w-4" aria-hidden="true" /> Confirm it&apos;s you</p>
                   <SSOReauthButtons
-                    returnTo="/settings/storage"
+                    returnTo="/settings?section=storage"
                     noProviderHint="No identity provider is linked to your account. Sign out and sign in again, then repeat the change right away."
                   />
                 </div>
@@ -200,7 +200,7 @@ export function ConfirmIdentityDialog({
             </Button>
             {!blocked && (
               <Button type="submit" variant={destructive ? "destructive" : "default"} disabled={!ready} className="gap-1.5">
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                {submitting && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
                 {submitting ? pendingLabel : actionLabel}
               </Button>
             )}

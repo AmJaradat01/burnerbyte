@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { api } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import { useDebounce } from "@/hooks/use-debounce";
@@ -102,7 +102,7 @@ export function MemberSearchInput({
       {open && value.trim() && (
         <div ref={boxRef} className="absolute z-50 mt-1 w-full rounded-md border bg-popover shadow-lg max-h-56 overflow-auto" role="listbox">
           {loading ? (
-            <div className="flex items-center justify-center py-4"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>
+            <div className="flex items-center justify-center py-4"><LoaderCircle className="h-4 w-4 animate-spin text-muted-foreground" /></div>
           ) : failed ? (
             <div className="px-3 py-3 text-sm text-destructive text-center">Failed to search members</div>
           ) : suggestions.length === 0 ? (

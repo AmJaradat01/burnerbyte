@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Archive, ArchiveRestore, ArrowRightLeft, Trash2 } from "lucide-react";
+import { TriangleExclamationPoint, Archive, ArchiveArrowUp, ArrowRightLeft, Trash } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { isValidTTL } from "@/lib/assignments";
@@ -99,7 +99,7 @@ export function TeamSettingsTab({
           {canArchive && (
             <CardContent>
               <Button onClick={() => restore.mutate()} disabled={restore.isPending} className="gap-1.5">
-                <ArchiveRestore className="h-4 w-4" /> {restore.isPending ? "Restoring…" : "Restore Team"}
+                <ArchiveArrowUp className="h-4 w-4" /> {restore.isPending ? "Restoring…" : "Restore Team"}
               </Button>
             </CardContent>
           )}
@@ -230,11 +230,11 @@ function DeleteTeamDialog({ orgId, team, canPreview, onDone }: { orgId: string; 
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setConfirmText(""); }}>
       <DialogTrigger asChild>
-        <Button variant="destructive" size="sm" className="gap-1.5 shrink-0"><Trash2 className="h-3.5 w-3.5" /> Delete</Button>
+        <Button variant="destructive" size="sm" className="gap-1.5 shrink-0"><Trash className="h-3.5 w-3.5" /> Delete</Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-destructive" /> Delete &quot;{team.name}&quot;?</DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><TriangleExclamationPoint className="h-5 w-5 text-destructive" /> Delete &quot;{team.name}&quot;?</DialogTitle>
           <DialogDescription>
             {canPreview && isLoading
               ? "Loading impact…"
@@ -250,7 +250,7 @@ function DeleteTeamDialog({ orgId, team, canPreview, onDone }: { orgId: string; 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="destructive" onClick={() => del.mutate()} disabled={confirmText !== team.name || del.isPending} className="gap-1.5">
-            <Trash2 className="h-3.5 w-3.5" /> {del.isPending ? "Deleting…" : "Delete Team"}
+            <Trash className="h-3.5 w-3.5" /> {del.isPending ? "Deleting…" : "Delete Team"}
           </Button>
         </div>
       </DialogContent>
