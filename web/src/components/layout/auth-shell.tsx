@@ -66,7 +66,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
 
             <div className="flex items-center gap-3">
               <span className={`h-px w-10 shrink-0 ${panel.rule}`} />
-              <span className={`font-mono text-[11px] ${panel.dim}`}>RBAC · Real-time · Apache-2.0</span>
+              <span className={`font-mono text-[11px] ${panel.dim}`}>RBAC · Real-time · Self-hosted</span>
             </div>
           </div>
         </div>

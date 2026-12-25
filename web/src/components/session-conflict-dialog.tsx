@@ -15,7 +15,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { toast } from "sonner";
 import { Globe, Monitor, Smartphone, Tablet, Clock, LoaderCircle } from "lucide-react";
-import { UAParser } from "ua-parser-js";
+import { parseUserAgent } from "@/lib/user-agent";
 import type { User, TokenPair, Session } from "@/types";
 import { isLoginBindingMismatch, LOGIN_HANDOFF_FAILED } from "@/lib/login-binding";
 
@@ -32,20 +32,6 @@ interface SessionConflictDialogProps {
   sessions: Session[];
   limit: number;
   onResolved: (user: User, tokens: TokenPair) => void;
-}
-
-function parseUserAgent(ua?: string): { browser: string; os: string; device: string } {
-  if (!ua) return { browser: "Unknown browser", os: "Unknown OS", device: "desktop" };
-  const parser = new UAParser(ua);
-  const browser = parser.getBrowser();
-  const os = parser.getOS();
-  const device = parser.getDevice();
-
-  return {
-    browser: browser.name || "Unknown browser",
-    os: os.name ? `${os.name}${os.version ? " " + os.version : ""}` : "Unknown OS",
-    device: device.type || "desktop",
-  };
 }
 
 function getDeviceIcon(deviceType: string) {

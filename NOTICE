@@ -1,0 +1,14 @@
+BurnerByte
+Copyright 2026 Ali Jaradat
+
+BurnerByte is source-available software licensed under the Elastic License
+2.0. The full terms are in the LICENSE file.
+
+Versions up to and including 1.31.1 were released under the Apache License,
+Version 2.0, and remain available under it. The text of that license is kept
+in LICENSES/Apache-2.0.txt for those versions.
+
+Third-party components keep their own licenses. The MinIO server and client
+built by deploy/minio for the bundled stack are licensed under the GNU Affero
+General Public License v3.0; they run as a separate container, and their
+LICENSE and CREDITS files are installed in /licenses inside that image.
