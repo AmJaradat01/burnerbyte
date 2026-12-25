@@ -29,29 +29,29 @@ type DBTX interface {
 // instead of hanging on the operating system's TCP timeout.
 const defaultConnectTimeout = 5 * time.Second
 
+// NewPostgres connects the process's main pool: database.max_open_conns
+// connections with database.statement_timeout (see PoolOptions).
 func NewPostgres(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
-	poolCfg, err := parsePoolConfig(cfg.URL)
-	if err != nil {
-		return nil, err
-	}
+	return NewPool(ctx, cfg.URL, PoolOptions{
+		Name:             "main",
+		MaxConns:         int32(cfg.MaxOpenConns),
+		MinConns:         int32(cfg.MaxIdleConns),
+		StatementTimeout: cfg.StatementTimeout,
+		MaxConnLifetime:  cfg.ConnMaxLifetime,
+	})
+}
 
-	poolCfg.MaxConns = int32(cfg.MaxOpenConns)
-	poolCfg.MinConns = int32(cfg.MaxIdleConns)
-	poolCfg.MaxConnLifetime = cfg.ConnMaxLifetime
-	poolCfg.MaxConnIdleTime = 10 * time.Minute
-	poolCfg.HealthCheckPeriod = 30 * time.Second
-
-	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
-	if err != nil {
-		return nil, fmt.Errorf("create pool: %w", err)
-	}
-
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("ping database: %w", err)
-	}
-
-	return pool, nil
+// NewReportsPool connects the API's reports pool: database.reports_max_conns
+// connections with database.reports_statement_timeout, for the heavy read
+// endpoints (see Router), so that they cannot take the connections sign-ins
+// and mail need.
+func NewReportsPool(ctx context.Context, cfg config.DatabaseConfig) (*pgxpool.Pool, error) {
+	return NewPool(ctx, cfg.URL, PoolOptions{
+		Name:             "reports",
+		MaxConns:         int32(cfg.ReportsMaxConns),
+		StatementTimeout: cfg.ReportsStatementTimeout,
+		MaxConnLifetime:  cfg.ConnMaxLifetime,
+	})
 }
 
 // parsePoolConfig parses a DSN in either form libpq accepts — a URL

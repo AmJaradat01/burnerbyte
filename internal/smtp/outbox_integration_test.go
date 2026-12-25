@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -32,12 +33,14 @@ import (
 
 // These tests store mail through the real Handler with the outbox enabled,
 // against PostgreSQL and Redis, a real webhook endpoint and the real audit
-// recorder, and crash the email's events at every point: after the commit
-// before they run, between two of them, and in the outbox worker after it
-// performed them but before it recorded that. Every crash must end, once
-// the worker has run, with each effect performed at least once, exactly one
-// audit entry, and every webhook copy carrying the same event id. Crashes
-// are injected with hooks; time is the processor's clock, moved by the test.
+// recorder, and crash the email's events at every point: before the commit,
+// after the commit before they run, between two of them, and in the outbox
+// worker after it performed them but before it recorded that. Every crash
+// must end, once the worker has run, with each effect performed at least
+// once, exactly one audit entry (stored with the email, under the event id),
+// and every webhook copy carrying the same event id. A row stored by 1.30.0,
+// which still names the audit effect, is completed the same way. Crashes are
+// injected with hooks; time is the processor's clock, moved by the test.
 
 // fakeClock is the processor's clock.
 type fakeClock struct {
@@ -277,7 +280,13 @@ func newOutboxRig(t *testing.T) *outboxRig {
 // deliver stores one message for the rig's inbox and returns the email ID.
 func (r *outboxRig) deliver(t *testing.T) (uuid.UUID, error) {
 	t.Helper()
-	key := uuid.New().String()
+	return r.deliverKey(t, uuid.New().String())
+}
+
+// deliverKey delivers a message under the spool delivery key key: a second
+// call with the same key is the spool's replay of the same message.
+func (r *outboxRig) deliverKey(t *testing.T, key string) (uuid.UUID, error) {
+	t.Helper()
 	n := r.seq.Add(1)
 	err := r.handler.Process(context.Background(), &InboundEmail{
 		MessageID: "<ob" + key + "@sender.test>", From: "a@sender.test", To: r.addr, Subject: "Outbox " + key[:8],
@@ -400,9 +409,38 @@ func TestIntegration_OutboxInlinePathCompletesEverything(t *testing.T) {
 	}
 }
 
+// Crash before the commit (after the attachments were uploaded): nothing
+// is stored, neither the email nor its audit entry, notification or outbox
+// row; the spool's replay stores them all once.
+func TestIntegration_OutboxCrashBeforeCommitStoresNothing(t *testing.T) {
+	r := newOutboxRig(t)
+	r.handler.afterAttachmentUpload = func() error { return errHookCrash }
+	key := uuid.New().String()
+	id, err := r.deliverKey(t, key)
+	if !errors.Is(err, errHookCrash) {
+		t.Fatalf("deliver: %v, want the crash", err)
+	}
+	r.handler.afterAttachmentUpload = nil
+	if n := countT(t, r.pool, `SELECT COUNT(*) FROM emails WHERE id = $1`, id); n != 0 {
+		t.Fatal("an email was stored before the commit point")
+	}
+	if n := countT(t, r.pool, `SELECT COUNT(*) FROM event_outbox WHERE id = $1`, EmailEventID(id)); n != 0 {
+		t.Fatal("an outbox row was stored without its email")
+	}
+	if r.auditCount(t, id) != 0 {
+		t.Fatal("an audit entry was stored without its email")
+	}
+	again, err := r.deliverKey(t, key)
+	if err != nil || again != id {
+		t.Fatalf("replay: %s %v, want %s stored", again, err, id)
+	}
+	r.checkEffects(t, id, 1, 1)
+}
+
 // Crash after the commit, before any effect ran: the spool's replay finds
 // the email stored and stops, and the worker performs every effect once the
-// lease the crashed run held runs out.
+// lease the crashed run held runs out. The audit entry committed with the
+// email and is not repeated.
 func TestIntegration_OutboxCrashAfterCommitBeforeInlineRun(t *testing.T) {
 	r := newOutboxRig(t)
 	r.handler.afterEmailCommit = func() error { return errHookCrash }
@@ -412,15 +450,18 @@ func TestIntegration_OutboxCrashAfterCommitBeforeInlineRun(t *testing.T) {
 	}
 	r.handler.afterEmailCommit = nil
 	row := r.row(t, id)
-	if row.Status != postgres.OutboxPending || len(row.Pending) != 3 {
-		t.Fatalf("after the crash: %s, pending %v; want all three effects pending", row.Status, row.Pending)
+	if row.Status != postgres.OutboxPending || len(row.Pending) != 2 {
+		t.Fatalf("after the crash: %s, pending %v; want both effects pending", row.Status, row.Pending)
 	}
-	if len(r.deliveriesOf(id)) != 0 || r.auditCount(t, id) != 0 {
+	if len(r.deliveriesOf(id)) != 0 || r.rt.count(id) != 0 {
 		t.Fatal("effects ran before the crash point")
+	}
+	if r.auditCount(t, id) != 1 {
+		t.Fatal("the audit entry did not commit with the email")
 	}
 	// Not due while the crashed run's lease lasts.
 	r.drain(t, testLease/2)
-	if r.row(t, id).Status != postgres.OutboxPending || r.auditCount(t, id) != 0 {
+	if r.row(t, id).Status != postgres.OutboxPending || len(r.deliveriesOf(id)) != 0 {
 		t.Fatal("the worker took a row still under lease")
 	}
 	r.drain(t, testLease)
@@ -428,10 +469,10 @@ func TestIntegration_OutboxCrashAfterCommitBeforeInlineRun(t *testing.T) {
 }
 
 // Crash between effects: the webhook was queued (and is delivered), the
-// audit entry and the realtime event were not performed. The worker repeats
-// the event: the webhook arrives a second time with the same ids, the audit
-// entry and the realtime event once.
-func TestIntegration_OutboxCrashAfterWebhookBeforeAudit(t *testing.T) {
+// realtime event was not performed. The worker repeats the event: the
+// webhook arrives a second time with the same ids, the realtime event once,
+// and the audit entry stored with the email stays single.
+func TestIntegration_OutboxCrashAfterWebhookBeforeRealtime(t *testing.T) {
 	r := newOutboxRig(t)
 	r.proc.SetHooks(outbox.Hooks{AfterEffect: func(_ *outbox.Event, effect string) error {
 		if effect == EffectWebhook {
@@ -444,8 +485,8 @@ func TestIntegration_OutboxCrashAfterWebhookBeforeAudit(t *testing.T) {
 		t.Fatalf("a crash in the events must not fail the delivery: %v", err)
 	}
 	waitFor(t, func() bool { return len(r.deliveriesOf(id)) == 1 })
-	if r.auditCount(t, id) != 0 || r.rt.count(id) != 0 {
-		t.Fatal("audit or realtime ran after the crash point")
+	if r.rt.count(id) != 0 {
+		t.Fatal("realtime ran after the crash point")
 	}
 	r.proc.SetHooks(outbox.Hooks{})
 	r.drain(t, testLease+time.Second)
@@ -472,7 +513,7 @@ func TestIntegration_OutboxWorkerCrashAfterEffectsBeforeMarkingDone(t *testing.T
 		t.Fatalf("audit entries after the first worker run: %d", n)
 	}
 	row := r.row(t, id)
-	if row.Status != postgres.OutboxPending || len(row.Pending) != 3 || row.Attempts != 2 {
+	if row.Status != postgres.OutboxPending || len(row.Pending) != 2 || row.Attempts != 2 {
 		t.Fatalf("after the worker crash: %s, pending %v, attempts %d", row.Status, row.Pending, row.Attempts)
 	}
 	r.proc.SetHooks(outbox.Hooks{})
@@ -485,8 +526,44 @@ func TestIntegration_OutboxWorkerCrashAfterEffectsBeforeMarkingDone(t *testing.T
 	r.checkEffects(t, id, 2, 2)
 }
 
-// Redis is down when the email is stored: the webhook and audit entry go
-// out, the realtime event fails and is retried with backoff, and the outbox
+// An outbox row stored by 1.30.0 names the audit effect, which 1.30.1 stores
+// with the email instead. The worker still performs it, under the event id
+// and once, whether the 1.30.0 run stored the entry before it stopped or
+// not, and completes the row.
+func TestIntegration_OutboxRowFrom1300CompletesRetiredAuditEffect(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("entry stored before the crash: %v", stored), func(t *testing.T) {
+			r := newOutboxRig(t)
+			r.handler.afterEmailCommit = func() error { return errHookCrash }
+			id, _ := r.deliver(t)
+			r.handler.afterEmailCommit = nil
+			if !stored {
+				mustExecT(t, r.pool, `DELETE FROM audit_logs WHERE id = $1`, EmailEventID(id))
+			}
+			mustExecT(t, r.pool, `UPDATE event_outbox SET pending = '{webhook,audit,realtime}' WHERE id = $1`, EmailEventID(id))
+			r.drain(t, testLease+time.Second)
+			r.checkEffects(t, id, 1, 1)
+		})
+	}
+}
+
+// New rows name only the effects performed after the commit.
+func TestIntegration_OutboxNewRowsDoNotNameTheAuditEffect(t *testing.T) {
+	r := newOutboxRig(t)
+	r.handler.afterEmailCommit = func() error { return errHookCrash }
+	id, _ := r.deliver(t)
+	r.handler.afterEmailCommit = nil
+	row := r.row(t, id)
+	if len(row.Pending) != 2 || row.Pending[0] != EffectWebhook || row.Pending[1] != EffectRealtime {
+		t.Fatalf("pending %v, want [webhook realtime]", row.Pending)
+	}
+	if got := r.proc.Effects(EventEmailReceived); len(got) != 2 {
+		t.Fatalf("effects of a new event %v, want webhook and realtime", got)
+	}
+}
+
+// Redis is down when the email is stored: the webhook goes out (the audit
+// entry was stored with the email), the realtime event fails and is retried with backoff, and the outbox
 // drains once Redis is back.
 func TestIntegration_OutboxRedisDownAtPublishDrainsWhenBack(t *testing.T) {
 	r := newOutboxRig(t)

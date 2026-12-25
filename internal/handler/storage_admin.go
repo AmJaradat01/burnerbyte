@@ -31,6 +31,20 @@ type StorageAdminHandler struct {
 	users        *postgres.UserRepo
 	identity     IdentityConfirmer
 	reauthWindow time.Duration
+	reports      func(http.Handler) http.Handler
+}
+
+// SetReports installs the middleware that runs the heavy reads (storage
+// usage, and the stored files list and totals) as reports
+// (middleware.Reports).
+func (h *StorageAdminHandler) SetReports(mw func(http.Handler) http.Handler) { h.reports = mw }
+
+// reportsMw is the reports middleware, or one that changes nothing.
+func (h *StorageAdminHandler) reportsMw() func(http.Handler) http.Handler {
+	if h.reports == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return h.reports
 }
 
 // NewStorageAdminHandler builds the handler. reauthWindow is
@@ -44,7 +58,7 @@ func NewStorageAdminHandler(svc *service.StorageAdminService, users *postgres.Us
 func (h *StorageAdminHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
 	r.Get("/admin/storage/providers", h.List)
 	r.Get("/admin/storage/providers/{providerId}", h.Get)
-	r.Get("/admin/storage/usage", h.Usage)
+	r.With(h.reportsMw()).Get("/admin/storage/usage", h.Usage)
 	r.Get("/admin/storage/kinds", h.Kinds)
 	r.Get("/admin/storage/owner", h.Owner)
 	r.Get("/admin/storage/owner/candidates", h.OwnerCandidates)

@@ -37,21 +37,22 @@ func (r *EmailRepo) Create(ctx context.Context, e *domain.Email) error {
 	return nil
 }
 
-// CreateWithAttachments stores an email and its attachment rows in one
-// transaction, so the email is either stored complete or not at all. If an
-// email with e's ID already exists it stores nothing and reports false:
-// callers that derive the ID from what makes a delivery unique use this to
-// store each delivery once, however often it is attempted. The attachments'
-// objects must already be uploaded under their StorageKey.
+// CreateWithAttachments stores an email and its attachment rows atomically,
+// so the email is either stored complete or not at all. If an email with
+// e's ID already exists it stores nothing and reports false: callers that
+// derive the ID from what makes a delivery unique use this to store each
+// delivery once, however often it is attempted. The attachments' objects
+// must already be uploaded under their StorageKey.
 func (r *EmailRepo) CreateWithAttachments(ctx context.Context, e *domain.Email, atts []*domain.Attachment) (bool, error) {
 	return r.CreateWithAttachmentsAnd(ctx, e, atts)
 }
 
 // EmailSideWrite is an insert that must commit with a new email, and only
-// when the email is new: its outbox event, notification and analytics
-// counts. Query is an INSERT ... SELECT whose rows come FROM stored, the
-// email row just inserted (with its id column), so it inserts nothing when
-// the email already existed; its placeholders are numbered from $1 for Args.
+// when the email is new: its outbox event, notification, audit entry and
+// analytics counts. Query is an INSERT ... SELECT whose rows come FROM
+// stored, the email row just inserted (with its id column), so it inserts
+// nothing when the email already existed; its placeholders are numbered
+// from $1 for Args.
 type EmailSideWrite struct {
 	Query string
 	Args  []any
@@ -60,13 +61,15 @@ type EmailSideWrite struct {
 var placeholder = regexp.MustCompile(`\$(\d+)`)
 
 // CreateWithAttachmentsAnd is CreateWithAttachments that also performs side
-// in the same transaction. The side writes go in the email's own INSERT
-// statement (as data-modifying WITH clauses), so they cost no extra round
-// trip to the database.
+// writes. The email, its attachment rows and the side writes are one
+// statement (the inserts after the email's are data-modifying WITH
+// clauses), so they commit together, as one transaction, in one round trip
+// to the database: no BEGIN or COMMIT of their own. On a pool the statement
+// is retried after a deadlock or serialization failure; in a transaction it
+// is the caller's to retry (see InTx).
 func (r *EmailRepo) CreateWithAttachmentsAnd(ctx context.Context, e *domain.Email, atts []*domain.Attachment, side ...EmailSideWrite) (bool, error) {
-	db, ok := r.db.(TxStarter)
-	if !ok {
-		return false, errors.New("create email: transactions unavailable")
+	if r.db == nil {
+		return false, errors.New("create email: no database configured")
 	}
 	var q strings.Builder
 	q.WriteString(`WITH stored AS (
@@ -78,6 +81,9 @@ func (r *EmailRepo) CreateWithAttachmentsAnd(ctx context.Context, e *domain.Emai
 	args := []any{e.ID, e.InboxID, e.MessageID, e.FromAddress, e.ToAddress, e.Subject,
 		e.BodyText, e.BodyHTML, e.HasAttachments, e.RawHeaders, e.SizeBytes,
 		e.SpamScore, e.IsRead, e.ReceivedAt, e.ExpiresAt}
+	if len(atts) > 0 {
+		side = append([]EmailSideWrite{attachmentsWithEmail(atts)}, side...)
+	}
 	for i, w := range side {
 		offset := len(args)
 		fmt.Fprintf(&q, ",\n side%d AS (%s)", i, placeholder.ReplaceAllStringFunc(w.Query, func(m string) string {
@@ -89,29 +95,42 @@ func (r *EmailRepo) CreateWithAttachmentsAnd(ctx context.Context, e *domain.Emai
 	q.WriteString("\nSELECT COUNT(*) FROM stored")
 	sql := q.String()
 
-	created := false
-	err := InTx(ctx, db, func(tx pgx.Tx) error {
-		created = false
-		var n int
-		if err := tx.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
-			return fmt.Errorf("create email: %w", err)
-		}
-		if n == 0 {
-			return nil
-		}
-		attRepo := NewAttachmentRepo(tx)
-		for _, a := range atts {
-			if err := attRepo.Create(ctx, a); err != nil {
-				return err
-			}
-		}
-		created = true
-		return nil
-	})
-	if err != nil {
-		return false, err
+	var n int
+	run := func(ctx context.Context) error {
+		return r.db.QueryRow(ctx, sql, args...).Scan(&n)
 	}
-	return created, nil
+	var err error
+	if _, inTx := r.db.(pgx.Tx); inTx {
+		err = run(ctx)
+	} else {
+		err = RetryConflicts(ctx, run)
+	}
+	if err != nil {
+		return false, fmt.Errorf("create email: %w", err)
+	}
+	return n > 0, nil
+}
+
+// attachmentsWithEmail inserts a new email's attachment rows, one array
+// per column, only when the email is new.
+func attachmentsWithEmail(atts []*domain.Attachment) EmailSideWrite {
+	ids := make([]uuid.UUID, len(atts))
+	emailIDs := make([]uuid.UUID, len(atts))
+	names := make([]string, len(atts))
+	types := make([]string, len(atts))
+	sizes := make([]int64, len(atts))
+	keys := make([]string, len(atts))
+	providers := make([]uuid.UUID, len(atts))
+	for i, a := range atts {
+		ids[i], emailIDs[i], names[i], types[i] = a.ID, a.EmailID, a.Filename, a.ContentType
+		sizes[i], keys[i], providers[i] = a.SizeBytes, a.StorageKey, a.ProviderID
+	}
+	return EmailSideWrite{
+		Query: `INSERT INTO attachments (id, email_id, filename, content_type, size_bytes, storage_key, provider_id)
+			SELECT a.* FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::bigint[], $6::text[], $7::uuid[])
+			  AS a(id, email_id, filename, content_type, size_bytes, storage_key, provider_id), stored`,
+		Args: []any{ids, emailIDs, names, types, sizes, keys, providers},
+	}
 }
 
 // Exists reports whether an email with this ID is stored.

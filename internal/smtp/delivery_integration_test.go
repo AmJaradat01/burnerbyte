@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/amjaradat01/burnerbyte/internal/audit"
 	"github.com/amjaradat01/burnerbyte/internal/domain"
 	"github.com/amjaradat01/burnerbyte/internal/outbox"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -105,29 +105,16 @@ func (allowAttachments) ResolveAttachmentsEnabled(context.Context, uuid.UUID) (b
 }
 func (allowAttachments) ResolveMaxAttachmentSize(context.Context, uuid.UUID) int { return 10 << 20 }
 
-// countingAudit counts email.received events per inbox address.
-type countingAudit struct {
-	mu sync.Mutex
-	n  map[string]int
-}
-
-func (a *countingAudit) RecordEvent(_ context.Context, _, _ uuid.UUID, _ *uuid.UUID, action, _ string, _ uuid.UUID, name string, _ any) error {
-	if action != "email.received" {
-		return nil
+// auditCount counts the email.received audit entries of an inbox address
+// (the entries' resource name).
+func (r *deliveryRig) auditCount(t *testing.T, addr string) int {
+	t.Helper()
+	var n int
+	if err := r.pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM audit_logs WHERE action = 'email.received' AND resource_name = $1`, addr).Scan(&n); err != nil {
+		t.Fatal(err)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.n == nil {
-		a.n = map[string]int{}
-	}
-	a.n[name]++
-	return nil
-}
-
-func (a *countingAudit) count(addr string) int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.n[addr]
+	return n
 }
 
 type deliveryRig struct {
@@ -135,7 +122,6 @@ type deliveryRig struct {
 	handler *Handler
 	events  *outbox.Processor
 	clock   *fakeClock
-	audit   *countingAudit
 	storDir string
 }
 
@@ -156,13 +142,13 @@ func newDeliveryRig(t *testing.T) *deliveryRig {
 	reg.Register(postgres.BootstrapStorageProviderID, local, true)
 	attSvc := service.NewAttachmentService(postgres.NewAttachmentRepo(pool), postgres.NewEmailRepo(pool),
 		postgres.NewInboxRepo(pool), reg, 10, time.Minute)
-	audit := &countingAudit{}
+	auditRec := audit.NewRecorder(service.NewAuditService(postgres.NewAuditRepo(pool)))
 	h := NewHandler(postgres.NewInboxRepo(pool), keys, postgres.NewEmailRepo(pool), nil, nil, nil, nil,
-		attSvc, allowAttachments{}, nil, audit)
+		attSvc, allowAttachments{}, nil, auditRec)
 	clock := &fakeClock{now: time.Now()}
 	events := h.EnableOutbox(postgres.NewOutboxRepo(pool), outbox.Config{Lease: testLease})
 	events.SetClock(clock.Now)
-	return &deliveryRig{pool: pool, handler: h, events: events, clock: clock, audit: audit, storDir: storDir}
+	return &deliveryRig{pool: pool, handler: h, events: events, clock: clock, storDir: storDir}
 }
 
 // drainEvents runs the outbox worker past every lease, as it would once a
@@ -272,7 +258,7 @@ func (r *deliveryRig) checkDelivered(t *testing.T, addrs []string, inboxIDs []uu
 				t.Fatalf("%s: attachment %s = %q, want %q", addr, name, got[name], want)
 			}
 		}
-		if n := r.audit.count(addr); n != announced {
+		if n := r.auditCount(t, addr); n != announced {
 			t.Fatalf("%s: email.received recorded %d times, want %d", addr, n, announced)
 		}
 	}
@@ -378,7 +364,7 @@ func TestIntegration_ReplayOfStoredRecipientSkipsQuotaAndInboxChecks(t *testing.
 	if n := countT(t, rig.pool, `SELECT COUNT(*) FROM emails WHERE inbox_id = $1`, ids[0]); n != 1 {
 		t.Fatalf("%d emails stored, want 1", n)
 	}
-	if n := rig.audit.count(addrs[0]); n != 1 {
+	if n := rig.auditCount(t, addrs[0]); n != 1 {
 		t.Fatalf("email.received recorded %d times, want 1", n)
 	}
 }

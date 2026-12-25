@@ -104,6 +104,9 @@ type Processor struct {
 	cfg     Config
 	effects map[string]map[string]Effect
 	order   map[string][]string
+	// retired are effects that new rows no longer name, still performed
+	// for rows stored before (see HandleRetired).
+	retired map[string]map[string]bool
 	tasks   *bgtask.Group
 	now     func() time.Time
 
@@ -136,6 +139,7 @@ func New(store Store, cfg Config) *Processor {
 		cfg:     cfg.withDefaults(),
 		effects: map[string]map[string]Effect{},
 		order:   map[string][]string{},
+		retired: map[string]map[string]bool{},
 		tasks:   bgtask.Default,
 		now:     time.Now,
 	}
@@ -178,10 +182,28 @@ func (p *Processor) Handle(event, effect string, fn Effect) {
 	p.effects[event][effect] = fn
 }
 
-// Effects returns the effect names registered for event, in order: what a
-// new row of that event has pending.
+// HandleRetired registers fn as the effect named effect of event for rows
+// that already name it, without adding it to new rows: an effect a newer
+// version performs elsewhere (in the event's own transaction), whose rows
+// stored by an older version must still be completed.
+func (p *Processor) HandleRetired(event, effect string, fn Effect) {
+	p.Handle(event, effect, fn)
+	if p.retired[event] == nil {
+		p.retired[event] = map[string]bool{}
+	}
+	p.retired[event][effect] = true
+}
+
+// Effects returns the effect names a new row of event has pending: those
+// registered for it, in order, except retired ones.
 func (p *Processor) Effects(event string) []string {
-	return append([]string(nil), p.order[event]...)
+	var out []string
+	for _, e := range p.order[event] {
+		if !p.retired[event][e] {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // NewEvent builds the row for a new event with every registered effect

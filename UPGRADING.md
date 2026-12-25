@@ -324,8 +324,10 @@ rate-limited like connection tests (`rate_limit.storage_test`).
 
 smtpd now stores a received email, its attachment rows (on the active
 storage provider), its notification, a record of its analytics counts and an
-outbox row naming its webhook, audit and live-update events in one INSERT
-statement, so they commit together. It performs the events right after the
+outbox row naming its webhook and live-update events in one INSERT
+statement, so they commit together; from 1.30.1 the same statement also
+writes the `email.received` audit entry, which 1.30.0 wrote as a third
+outbox event. It performs the events right after the
 commit, and a worker in every smtpd replica repeats whatever a crash, a
 restart or a Redis outage left undone. Migration `000068` adds the
 `event_outbox` and `email_count_deltas` tables and drops the unique index on
@@ -352,14 +354,24 @@ attempt out of the delivery log); nothing has to be backfilled.
   effects keep failing for `workers.outbox_max_age`.
 - **Throughput.** smtpd does more per email than before (the notification
   and the counts were written by every API replica until now, and the
-  outbox row and its completion are new), in the same single statement. With
-  the ingest benchmark (`go test -run '^$' -bench Ingest ./internal/smtp`, 4
-  workers, 3 recipients a message, PostgreSQL and Redis on the same 4-CPU
-  machine), a one-line message was stored for about 1,000 recipients a
-  second with 1.29 and about 800 with 1.30, and a typical message (4 KB of
-  text and 12 KB of HTML) for 340 to 390 a second; the API no longer writes
-  a notification or counts per received email. If smtpd falls behind, raise `smtp.workers`
-  or run another smtpd replica.
+  outbox row and its completion are new). In 1.30.0 that cost about a fifth
+  of the tiny-message throughput; 1.30.1 stores the email, its
+  attachments, the outbox row and the audit entry in one autocommit
+  statement and reads the inbox in one query, which brings smtpd back to
+  1.29's throughput. With the ingest benchmark (`go test -run '^$' -bench
+  Ingest ./internal/smtp`, 3 recipients a message, PostgreSQL 16 and Redis
+  on the same 4-CPU machine, 200,000 inboxes and emails in the database,
+  median of four alternating rounds, in recipients a second):
+
+  | Message | Workers | 1.29.0 | 1.30.0 | 1.30.1 |
+  |---|---|---|---|---|
+  | one line | 1 | 272 | 205 | 329 |
+  | one line | 4 | 1,267 | 968 | 1,270 |
+  | typical (4 KB text, 12 KB HTML) | 1 | 141 | 123 | 152 |
+  | typical (4 KB text, 12 KB HTML) | 4 | 447 | 419 | 478 |
+
+  The API no longer writes a notification or counts per received email.
+  If smtpd falls behind, raise `smtp.workers` or run another smtpd replica.
 
 ### Migrations and locking
 
@@ -429,6 +441,62 @@ the variables listed in `internal/storage/realcloud_test.go`
 (`BB_REALCLOUD_S3_*`, `BB_REALCLOUD_R2_*`, `BB_REALCLOUD_AZURE_*`,
 `BB_REALCLOUD_GCS_*`) and run `go test -run RealCloud ./internal/storage/`.
 They write and delete objects under a random prefix of a bucket you name.
+
+### 1.30.1: database time limits and a reports pool
+
+Nothing to do: 1.30.1 needs no migration, and the defaults below fit a
+typical install. What changes:
+
+- **Every statement of an API request and of smtpd has a time limit**,
+  `database.statement_timeout` (`BB_DATABASE_STATEMENT_TIMEOUT`, `30s`).
+  PostgreSQL cancels a statement that runs longer, and the API answers
+  `503` with code `query_timeout` and a `Retry-After` header instead of a
+  `500`; the statement is logged at warning level (`database: query
+  cancelled: it ran out of time`, with the pool, the elapsed time and the
+  statement's text without its values). `0` leaves the server's default.
+  Single requests that do a lot of work in one statement are the ones to
+  watch: deleting an organization, team, domain or account cascades to its
+  inboxes, emails and attachments in one statement, which on PostgreSQL 16
+  took about half a second per 10,000 emails, so 30 seconds covers an
+  organization with several hundred thousand stored emails. Raise the limit
+  if you delete larger ones.
+- **Background workers have their own limit**,
+  `database.worker_statement_timeout` (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`,
+  `0`: no limit, as before). The retention purges, the expired-email cleanup
+  (one statement for all expired emails), the storage mover, the deletion
+  queue and the orphan sweep can legitimately run long, for example after
+  downtime; set a limit only if you prefer a sweep to fail and retry on its
+  next run over running long. smtpd's outbox worker and count folder work
+  in batches (100 events, 500 completions, 1,000 counts a statement) and
+  stay within `database.statement_timeout`.
+- **Reports run on a pool of their own.** The heavy read endpoints, the
+  analytics range and its CSV export (organization and team), the audit log
+  list and export and the platform audit list, admin system stats, the
+  Stored files list and its totals, and storage usage, take connections from
+  a second pool, `database.reports_max_conns` (`BB_DATABASE_REPORTS_MAX_CONNS`,
+  `5`), so that a burst of reports waits for those instead of taking the
+  connections sign-ins and mail need. Each report has
+  `database.reports_statement_timeout` (`BB_DATABASE_REPORTS_STATEMENT_TIMEOUT`,
+  `60s`) for all of its database work, waiting for a reports connection
+  included, and answers `503 query_timeout` past it; the response then has
+  `server.write_timeout` more to be sent, also when the report took longer
+  than the server's write timeout. The exports read their rows (at most
+  10,000 audit entries, one row per bucket of an analytics range) before
+  sending the first byte, so this deadline bounds the whole export and a
+  slow download never holds a database connection. `0` connections runs
+  reports on the main pool, still within their deadline.
+- **Connections.** The API opens up to `database.max_open_conns` plus
+  `database.reports_max_conns` connections (30 by default) and smtpd up to
+  `database.max_open_conns`; make sure PostgreSQL's `max_connections` covers
+  every replica.
+- **Migrations are not limited**: the `migrate` job connects on its own,
+  without these settings. Do not put `statement_timeout` into
+  `DATABASE_URL` (or `EXTERNAL_DATABASE_URL`), which the migration job
+  shares; use the settings above.
+- **Admin system stats** (`GET /admin/stats` and the live admin dashboard)
+  are read in one statement instead of twelve, without the fallbacks that
+  counted every stored email or summed every email's size when a counter
+  query failed: an error is now reported as one.
 
 ## 1.29
 

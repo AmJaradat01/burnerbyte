@@ -18,12 +18,15 @@ import (
 const EventEmailReceived = "email.received"
 
 // The effects of an email.received outbox event, in the order they run.
-// The email's notification and analytics counts are not among them: they
-// are database writes, stored in the email's own transaction.
+// The email's notification, analytics counts and audit entry are not among
+// them: they are database writes, stored in the email's own statement.
 const (
 	EffectWebhook  = "webhook"
-	EffectAudit    = "audit"
 	EffectRealtime = "realtime"
+	// EffectAudit is retired: 1.30.0 wrote the audit entry as an effect
+	// after the commit. Rows it stored that still name it are completed by
+	// the same handler; new rows do not name it.
+	EffectAudit = "audit"
 )
 
 // emailEventNamespace scopes the event IDs derived from email IDs.
@@ -79,9 +82,17 @@ func decodeEmailReceived(ev *outbox.Event) (*emailReceived, error) {
 	return &p, nil
 }
 
+// emailAuditMetadata is the metadata of a received email's audit entry. The
+// subject is dropped by the recorder (audit logs keep no content).
+func emailAuditMetadata(from, subject string, inboxID uuid.UUID, inboxAddress string) map[string]any {
+	return map[string]any{
+		"from": from, "subject": subject, "inbox_id": inboxID.String(), "inbox_address": inboxAddress,
+	}
+}
+
 // registerEmailEffects installs the handler's effects of email.received on
-// p: the webhook event, the audit entry and the realtime event, in that
-// order.
+// p: the webhook event and the realtime event, in that order, and the
+// retired audit effect for rows stored by 1.30.0.
 func (h *Handler) registerEmailEffects(p *outbox.Processor) {
 	p.Handle(EventEmailReceived, EffectWebhook, func(ctx context.Context, ev *outbox.Event) (<-chan error, error) {
 		if h.webhookDispatcher == nil {
@@ -100,24 +111,6 @@ func (h *Handler) registerEmailEffects(p *outbox.Processor) {
 		}
 		return h.webhookDispatcher.DispatchEvent(ctx, e.TeamID, ev.ID, EventEmailReceived, occurred, map[string]any{
 			"email_id": e.EmailID, "inbox_id": e.InboxID, "from": e.From, "subject": e.Subject,
-		})
-	})
-	p.Handle(EventEmailReceived, EffectAudit, func(ctx context.Context, ev *outbox.Event) (<-chan error, error) {
-		if h.auditRecorder == nil {
-			return nil, nil
-		}
-		e, err := decodeEmailReceived(ev)
-		if err != nil {
-			return nil, err
-		}
-		// The inbox address is the resource name, for searchability. The
-		// subject is dropped by the recorder (audit logs keep no content).
-		var actor *uuid.UUID
-		if e.UserID != uuid.Nil {
-			actor = &e.UserID
-		}
-		return nil, h.auditRecorder.RecordEvent(ctx, ev.ID, e.OrgID, actor, EventEmailReceived, "email", e.EmailID, e.InboxAddress, map[string]any{
-			"from": e.From, "subject": e.Subject, "inbox_id": e.InboxID.String(), "inbox_address": e.InboxAddress,
 		})
 	})
 	p.Handle(EventEmailReceived, EffectRealtime, func(ctx context.Context, ev *outbox.Event) (<-chan error, error) {
@@ -148,4 +141,25 @@ func (h *Handler) registerEmailEffects(p *outbox.Processor) {
 		}
 		return nil, nil
 	})
+	// Registered last: a 1.30.0 row naming it ran it between the webhook
+	// and the realtime event; the order of independent effects does not
+	// matter, and the entry is stored once under the event id either way.
+	p.HandleRetired(EventEmailReceived, EffectAudit, func(ctx context.Context, ev *outbox.Event) (<-chan error, error) {
+		if h.auditRecorder == nil {
+			return nil, nil
+		}
+		e, err := decodeEmailReceived(ev)
+		if err != nil {
+			return nil, err
+		}
+		return nil, h.auditRecorder.RecordEvent(ctx, ev.ID, e.OrgID, userPtr(e.UserID), EventEmailReceived, "email", e.EmailID, e.InboxAddress,
+			emailAuditMetadata(e.From, e.Subject, e.InboxID, e.InboxAddress))
+	})
+}
+
+func userPtr(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }

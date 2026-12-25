@@ -129,6 +129,23 @@ type DatabaseConfig struct {
 	MaxOpenConns    int           `mapstructure:"max_open_conns"`
 	MaxIdleConns    int           `mapstructure:"max_idle_conns"`
 	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
+	// StatementTimeout cancels any statement of the API's requests and of
+	// smtpd that runs longer (PostgreSQL's statement_timeout); 0 leaves the
+	// server's default.
+	StatementTimeout time.Duration `mapstructure:"statement_timeout"`
+	// WorkerStatementTimeout is the limit for the API's background workers
+	// (cleanup, retention, the storage mover and deletion queue, the orphan
+	// sweep), whose sweeps can legitimately run longer than a request; 0
+	// means no limit.
+	WorkerStatementTimeout time.Duration `mapstructure:"worker_statement_timeout"`
+	// ReportsMaxConns sizes the API's reports pool, which serves the heavy
+	// read endpoints (analytics ranges and their export, the audit log and
+	// its export, admin system stats, stored files and storage usage) so
+	// they cannot take the main pool's connections.
+	ReportsMaxConns int `mapstructure:"reports_max_conns"`
+	// ReportsStatementTimeout limits each statement of a report, and the
+	// whole report request (waiting for a reports connection included).
+	ReportsStatementTimeout time.Duration `mapstructure:"reports_statement_timeout"`
 }
 
 type RedisConfig struct {
@@ -611,6 +628,10 @@ func Load() (*Config, error) {
 	v.SetDefault("database.max_open_conns", 25)
 	v.SetDefault("database.max_idle_conns", 5)
 	v.SetDefault("database.conn_max_lifetime", "5m")
+	v.SetDefault("database.statement_timeout", "30s")
+	v.SetDefault("database.worker_statement_timeout", "0s")
+	v.SetDefault("database.reports_max_conns", 5)
+	v.SetDefault("database.reports_statement_timeout", "60s")
 	v.SetDefault("redis.max_retries", 3)
 
 	// JWT lifetimes — without these tokens carry exp == iat (expires_in: 0) and
