@@ -29,8 +29,8 @@ func TestConfigExampleParses(t *testing.T) {
 	if cfg.SMTP.Hostname != "mail.example.com" {
 		t.Errorf("smtp.hostname = %q, want mail.example.com", cfg.SMTP.Hostname)
 	}
-	if cfg.Password.BcryptCost != 10 {
-		t.Errorf("password_policy.bcrypt_cost = %d, want 10", cfg.Password.BcryptCost)
+	if cfg.Password.BcryptCost != 12 {
+		t.Errorf("password_policy.bcrypt_cost = %d, want 12", cfg.Password.BcryptCost)
 	}
 	if cfg.Defaults.WebhookMaxRetries != 3 {
 		t.Errorf("defaults.webhook_max_retries = %d, want 3", cfg.Defaults.WebhookMaxRetries)

@@ -162,7 +162,10 @@ sso:
   provider: ""
   client_id: ""
   client_secret: "CHANGE_ME"
-  redirect_url: http://localhost:8080/api/v1/auth/sso/callback
+  # The provider's callback: /api/v1/auth/sso/{provider}/callback, where
+  # {provider} is the value of provider above (google, github, azure, okta
+  # or oidc).
+  redirect_url: http://localhost:8080/api/v1/auth/sso/google/callback
   tenant_id: ""          # azure
   issuer_url: ""         # okta / generic oidc discovery
   auto_provision: false  # give first-time SSO users an org (and team) membership
@@ -219,7 +222,7 @@ password_policy:
   require_lowercase: true
   require_number: true
   require_special: true
-  bcrypt_cost: 10       # bcrypt.DefaultCost; out-of-range falls back to it
+  bcrypt_cost: 12       # 4 to 31; a value outside that range uses 10
 
 defaults:
   attachments_enabled: true
