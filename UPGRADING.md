@@ -23,6 +23,33 @@ operator has to do.
   `/settings/storage` stays a web page that forwards bookmarks to the
   storage section.
 
+### Behaviour changes
+
+- **Background workers now have a query time limit by default.**
+  `database.worker_statement_timeout`
+  (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`) defaults to `5m` instead of `0`.
+  PostgreSQL cancels any statement of the API's background workers (cleanup,
+  retention, analytics and admin stats, the storage mover, the storage
+  deletion queue and orphan sweep, invite expiry, the DNS recheck, webhook
+  maintenance) that runs longer. The workers work in batches, so on a
+  database of 600,000 emails and 400,000 attachments the slowest of their
+  statements took 0.72 seconds; the limit only stops one that is stuck, for
+  example waiting on a lock. A cancelled statement is logged at warning
+  level with the job's name (`worker run stopped: a query ran out of time`
+  and `database: query cancelled ... job=<name>`), its transaction is
+  rolled back, and the job carries on at its next run. To keep the old
+  behaviour set it to `0`. **Check your configuration:** the 1.30.1
+  `.env.example` and `config.example.yaml` set it to `0s` explicitly, so an
+  install whose `.env` or `config.yaml` was copied from them keeps no limit
+  until that line is removed or changed to `5m`. A value below a few seconds is not recommended: a batch that waits
+  briefly for a row a request holds would then be retried on every run.
+- **The expired-email cleanup deletes 1,000 emails a statement** instead of
+  all of them in one, and **a storage move resolves its files 20,000 a
+  statement** when it starts. The first run after downtime takes about as
+  long as before in total, but each statement is short, the work already
+  committed is kept if the run is interrupted, and neither grows with the
+  backlog or the number of stored files. Nothing to do.
+
 ## 1.30.1
 
 Run the migrations, then upgrade the API, smtpd and the web app. The new
