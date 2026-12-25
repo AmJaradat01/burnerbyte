@@ -33,9 +33,9 @@ func TestReauthReturnPath(t *testing.T) {
 		"/settings?section=general": {"/settings?section=general", true},
 		"/settings?section=storage": {"/settings?section=storage", true},
 		"/settings?section=files":   {"/settings?section=files", true},
-		// 1.30.0 paths, rewritten to the section style.
-		"/settings":         {"/settings?section=general", true},
-		"/settings/storage": {"/settings?section=storage", true},
+		// 1.30.0 paths, deprecated in 1.30.1 and removed in 1.31.0.
+		"/settings":         {"", false},
+		"/settings/storage": {"", false},
 	}
 	for in, tc := range cases {
 		got, ok := reauthReturnPath(in)
@@ -46,24 +46,18 @@ func TestReauthReturnPath(t *testing.T) {
 }
 
 // Every accepted value resolves to a listed path, so nothing outside the
-// list can reach a redirect; the 1.30.0 paths are never handed back as given.
+// list can reach a redirect.
 func TestReauthReturnPath_OnlyListedPathsComeBack(t *testing.T) {
 	accepted := append([]string{""}, reauthReturnPaths...)
-	for legacy := range reauthLegacyReturnPaths {
-		accepted = append(accepted, legacy)
-	}
 	for _, in := range accepted {
 		got, ok := reauthReturnPath(in)
 		if !ok || !slices.Contains(reauthReturnPaths, got) {
 			t.Errorf("reauthReturnPath(%q) = %q, %v; want one of %v", in, got, ok, reauthReturnPaths)
 		}
 	}
-	for legacy, current := range reauthLegacyReturnPaths {
-		if slices.Contains(reauthReturnPaths, legacy) {
-			t.Errorf("%q is both a current and a 1.30.0 return path", legacy)
-		}
-		if !slices.Contains(reauthReturnPaths, current) {
-			t.Errorf("1.30.0 path %q maps to %q, which is not a current return path", legacy, current)
+	for _, removed := range []string{"/settings", "/settings/storage"} {
+		if slices.Contains(reauthReturnPaths, removed) {
+			t.Errorf("%q was removed in 1.31.0 but is listed again", removed)
 		}
 	}
 	for _, p := range reauthReturnPaths {
@@ -78,6 +72,7 @@ func TestReauthReturnPath_OnlyListedPathsComeBack(t *testing.T) {
 // and any URL that could leave the app.
 func TestReauthReturnPath_RefusesEverythingElse(t *testing.T) {
 	refused := []string{
+		"/settings", "/settings/storage",
 		"/", "/admin", "/settings/", "/settings/storage/", "/settings/storage?a=b", "/settings/files",
 		"/settings?section=sso", "/settings?section=users", "/settings?section=system", "/settings?section=",
 		"/settings?x=1", "/settings?section=files&x=1", "/settings?section=files&section=sso", "/settings?section=files#top",
@@ -120,11 +115,7 @@ func TestReauthReturnPath_MatchesOpenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	prop := doc.Paths["/auth/sso/{provider}/reauth"]["post"].RequestBody.Content["application/json"].Schema.Properties["return_to"]
-	want := slices.Clone(reauthReturnPaths)
-	for legacy := range reauthLegacyReturnPaths {
-		want = append(want, legacy)
-	}
-	slices.Sort(want)
+	want := slices.Sorted(slices.Values(reauthReturnPaths))
 	got := slices.Sorted(slices.Values(prop.Enum))
 	if !slices.Equal(got, want) {
 		t.Errorf("openapi return_to enum = %v, want %v", got, want)
@@ -152,6 +143,7 @@ func TestSSOReauthStart_RejectsUnlistedReturnTo(t *testing.T) {
 	for _, body := range []string{
 		`{"return_to":"https://evil.example.com"}`, `{"return_to":"//evil.example.com"}`, `{"return_to":"/admin"}`,
 		`{"return_to":"/settings?section=sso"}`, `{"return_to":"/settings?section=files&next=//evil.example.com"}`,
+		`{"return_to":"/settings"}`, `{"return_to":"/settings/storage"}`,
 		`{"return_to":"/settings/storage/"}`, `{"return_to":"/settings?section=General"}`, `{"return_to":7}`, `{`,
 	} {
 		rec := httptest.NewRecorder()
@@ -175,10 +167,10 @@ func TestFinishSSOReauth_UsesRecordedReturnTo(t *testing.T) {
 		"/settings?section=storage": "https://app.example.com/settings?section=storage&reauth_error=",
 		"/settings?section=files":   "https://app.example.com/settings?section=files&reauth_error=",
 		"/profile/delete":           "https://app.example.com/profile/delete?reauth_error=",
-		// Recorded by a 1.30.0 server before an upgrade: the section style.
-		"/settings":         "https://app.example.com/settings?section=general&reauth_error=",
-		"/settings/storage": "https://app.example.com/settings?section=storage&reauth_error=",
-		// Never recorded by this server; the default, not the value.
+		// Never recorded by this server (the 1.30.0 values among them, which
+		// only a 1.30.0 server stored); the default, not the value.
+		"/settings":               "https://app.example.com/profile/delete?reauth_error=",
+		"/settings/storage":       "https://app.example.com/profile/delete?reauth_error=",
 		"":                        "https://app.example.com/profile/delete?reauth_error=",
 		"https://evil.test/":      "https://app.example.com/profile/delete?reauth_error=",
 		"//evil.test/":            "https://app.example.com/profile/delete?reauth_error=",
@@ -198,8 +190,8 @@ func TestFinishSSOReauth_UsesRecordedReturnTo(t *testing.T) {
 }
 
 // End to end against the database: starting a re-authentication from a
-// settings section records that section in the section style (a 1.30.0 path
-// is recorded in its current form), and a successful callback returns there.
+// settings section records that section, and a successful callback returns
+// there; the removed 1.30.0 paths are refused with 400 and record nothing.
 func TestSSOReauth_ReturnsToSettingsIntegration(t *testing.T) {
 	pool := handlerTestPool(t)
 	installCapture(t)
@@ -243,8 +235,6 @@ func TestSSOReauth_ReturnsToSettingsIntegration(t *testing.T) {
 		{"/settings?section=general", "/settings?section=general"},
 		{"/settings?section=storage", "/settings?section=storage"},
 		{"/settings?section=files", "/settings?section=files"},
-		{"/settings", "/settings?section=general"},
-		{"/settings/storage", "/settings?section=storage"},
 	} {
 		body, _ := json.Marshal(map[string]string{"return_to": tc.requested})
 		req := httptest.NewRequest(http.MethodPost, "/auth/sso/github/reauth", strings.NewReader(string(body)))
@@ -275,6 +265,16 @@ func TestSSOReauth_ReturnsToSettingsIntegration(t *testing.T) {
 			&domain.SSOCallbackResult{Provider: "github", Subject: "sub-" + userID.String(), Email: email, AuthTime: &now})
 		if loc := rec.Header().Get("Location"); rec.Code != http.StatusFound || loc != "https://app.example.com"+tc.recorded+"&reauth=ok" {
 			t.Fatalf("%s: callback: got %d %q", tc.requested, rec.Code, loc)
+		}
+	}
+	for _, removed := range []string{"/settings", "/settings/storage"} {
+		body, _ := json.Marshal(map[string]string{"return_to": removed})
+		req := httptest.NewRequest(http.MethodPost, "/auth/sso/github/reauth", strings.NewReader(string(body)))
+		req.Header.Set("Origin", "https://app.example.com")
+		rec := httptest.NewRecorder()
+		reauthRouter(h, uc).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || len(rec.Result().Cookies()) != 0 {
+			t.Fatalf("%s: start: status %d, cookies %v, want 400 and none (%s)", removed, rec.Code, rec.Result().Cookies(), rec.Body.String())
 		}
 	}
 	// The session now counts as recently authenticated.

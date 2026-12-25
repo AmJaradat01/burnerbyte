@@ -527,8 +527,11 @@ Every database statement has a time limit. An API request's or smtpd's
 statement that runs longer than `database.statement_timeout` (30 seconds by
 default) is cancelled by PostgreSQL and the API answers `503` with code
 `query_timeout` and a `Retry-After` header, instead of a server error. The
-API's background workers use `database.worker_statement_timeout` (no limit by
-default), because their sweeps legitimately run longer. The heavy read
+API's background workers use `database.worker_statement_timeout` (5 minutes by
+default; `0` for no limit): they work in small batches, so each of their
+statements takes well under a second, and one cancelled by the limit is logged
+as a warning with the worker's name and picked up again on the worker's next
+run. The heavy read
 endpoints (analytics ranges and their CSV export, the audit logs and their
 export, admin system stats, Stored files and its totals, storage usage) run
 as reports on a small pool of their own, `database.reports_max_conns` (5)

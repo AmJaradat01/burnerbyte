@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/amjaradat01/burnerbyte/internal/database"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/storage"
 )
@@ -110,6 +111,9 @@ func (c *StorageMigrationConfig) normalize() {
 	}
 }
 
+// storageMoverJob names the file mover in logs.
+const storageMoverJob = "storage_mover"
+
 // StorageMigrationRunner moves stored files between providers. Every API
 // process runs one; they share the work through the database: items are
 // claimed with SKIP LOCKED under a lease, so replicas never copy the same
@@ -146,12 +150,21 @@ func NewStorageMigrationRunner(store migrationStore, providers providerLookup, n
 
 // Run works until ctx ends, then cancels the copies in progress and waits
 // for them. A cancelled copy is retried later by any worker.
+//
+// Its statements are attributed to the job "storage_mover"
+// (database.WithJob). A round stopped by the worker statement timeout is
+// logged at warning level and simply runs again: each step is one
+// transaction (starting a job, claiming items, finishing a job), rolled
+// back when cancelled, so a queued job stays queued, no item is leased by
+// a claim that did not commit, and an item whose copy was under way keeps
+// its lease only until it ends.
 func (r *StorageMigrationRunner) Run(ctx context.Context) {
+	ctx = database.WithJob(ctx, storageMoverJob)
 	t := time.NewTicker(r.cfg.PollInterval)
 	defer t.Stop()
 	for {
 		if err := r.Tick(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("storage move: worker round failed", "error", err)
+			slog.Log(ctx, errorLevel(err), "storage move: worker round failed", "name", storageMoverJob, "error", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -199,8 +212,8 @@ func (r *StorageMigrationRunner) Tick(ctx context.Context) error {
 		if r.cfg.Jobs != nil && !r.cfg.Jobs(id) {
 			continue
 		}
-		if err := r.tickJob(ctx, id); err != nil {
-			slog.Error("storage move: job round failed", "job_id", id, "error", err)
+		if err := r.tickJob(ctx, id); err != nil && ctx.Err() == nil {
+			slog.Log(ctx, errorLevel(err), "storage move: job round failed", "name", storageMoverJob, "job_id", id, "error", err)
 		}
 	}
 	return nil
@@ -385,7 +398,8 @@ func (r *StorageMigrationRunner) process(ctx context.Context, job *postgres.Migr
 		msg = "interrupted: " + msg
 	}
 	if ferr := r.store.FailAttempt(bg, it, msg, retryAt, final); ferr != nil && !errors.Is(ferr, postgres.ErrLeaseLost) {
-		slog.Error("storage move: failed to record a failed attempt", "item_id", it.ID, "error", ferr)
+		// The item keeps its lease until it ends; then it is claimed again.
+		slog.Log(bg, errorLevel(ferr), "storage move: failed to record a failed attempt", "item_id", it.ID, "error", ferr)
 	}
 	lvl := slog.LevelWarn
 	if final {

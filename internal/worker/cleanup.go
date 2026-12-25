@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -71,44 +72,56 @@ func CleanupJob(inboxRepo ExpiredInboxDeleter, emailRepo *postgres.EmailRepo, at
 		// a no-op: by then the cascade had already removed the rows it
 		// looks for, which is how the objects leaked.
 		_ = attachmentCleaner // retained for signature compatibility
-		if n, err := emailRepo.DeleteExpired(ctx); err != nil {
-			slog.Error("cleanup: failed to delete expired emails", "error", err)
-		} else if n > 0 {
+		//
+		// Every step runs even if an earlier one fails, and the errors are
+		// returned together, so the manager reports a step stopped by the
+		// worker statement timeout as such (each step deletes in batches
+		// and commits as it goes, so the next run carries on from there).
+		var errs []error
+		n, err := emailRepo.DeleteExpired(ctx)
+		if n > 0 {
 			slog.Info("cleanup: expired emails deleted (attachment objects queued for deletion)", "count", n)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("expired emails: %w", err))
 		}
 
 		// Delete expired inboxes in batches and announce exactly the rows
 		// each batch removed.
 		if n, err := expireInboxes(ctx, inboxRepo, expiryBatchSize, expiryDispatchBudget, dispatcher, auditRec, publisher); err != nil {
-			slog.Error("cleanup: failed to delete expired inboxes", "deleted", n, "error", err)
+			errs = append(errs, fmt.Errorf("expired inboxes (%d deleted before the error): %w", n, err))
 		} else if n > 0 {
 			slog.Info("cleanup: expired inboxes deleted, inbox.expired emitted", "count", n)
 		}
 
 		// Clean expired sessions
 		if sessionRepo != nil {
-			if n, err := sessionRepo.DeleteExpired(ctx); err == nil && n > 0 {
+			if n, err := sessionRepo.DeleteExpired(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("expired sessions: %w", err))
+			} else if n > 0 {
 				slog.Info("cleanup: expired sessions deleted", "count", n)
 			}
 		}
 
 		// Clean expired password reset tokens
 		if resetRepo != nil {
-			if n, err := resetRepo.DeleteExpired(ctx); err == nil && n > 0 {
+			if n, err := resetRepo.DeleteExpired(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("expired password resets: %w", err))
+			} else if n > 0 {
 				slog.Info("cleanup: expired password resets deleted", "count", n)
 			}
 		}
 
 		// Clean expired API keys
 		if apikeyRepo != nil {
-			if n, err := apikeyRepo.DeleteExpiredKeys(ctx); err == nil && n > 0 {
+			if n, err := apikeyRepo.DeleteExpiredKeys(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("expired API keys: %w", err))
+			} else if n > 0 {
 				slog.Info("cleanup: expired API keys deleted", "count", n)
-			} else if err != nil {
-				slog.Error("cleanup: failed to delete expired API keys", "error", err)
 			}
 		}
 
-		return nil
+		return errors.Join(errs...)
 	}
 }
 
