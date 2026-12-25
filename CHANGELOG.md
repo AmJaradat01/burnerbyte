@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Changed
+- **Documentation describes the current release only.** README, UPGRADING, CONTRIBUTING, DESIGN, PRODUCT, the example configuration files and the OpenAPI descriptions no longer carry release history, and claims that no longer matched the code are corrected (the API runs eleven scheduled jobs and the file mover, not seven workers; toasts appear top right). UPGRADING keeps only the steps each release needs, and the storage provider setup it held is on the documentation site. The in-app storage help links open the storage page of the documentation instead of UPGRADING.md.
+
 ## v1.31.0 (December 2026) — Worker query time limits, batched cleanup and move starts, pgx 5.14 and the old SSO return paths removed
 
 ### Security
