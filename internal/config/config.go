@@ -133,10 +133,12 @@ type DatabaseConfig struct {
 	// smtpd that runs longer (PostgreSQL's statement_timeout); 0 leaves the
 	// server's default.
 	StatementTimeout time.Duration `mapstructure:"statement_timeout"`
-	// WorkerStatementTimeout is the limit for the API's background workers
-	// (cleanup, retention, the storage mover and deletion queue, the orphan
-	// sweep), whose sweeps can legitimately run longer than a request; 0
-	// means no limit.
+	// WorkerStatementTimeout is the limit for each statement of the API's
+	// background workers (cleanup, retention, analytics and admin stats, the
+	// storage mover and deletion queue, the orphan sweep, invite expiry, DNS
+	// recheck, webhook maintenance). They work in batches, so each statement
+	// is short (under a second on 600,000 emails); the default, 5 minutes,
+	// only stops a statement that is stuck. 0 means no limit.
 	WorkerStatementTimeout time.Duration `mapstructure:"worker_statement_timeout"`
 	// ReportsMaxConns sizes the API's reports pool, which serves the heavy
 	// read endpoints (analytics ranges and their export, the audit log and
@@ -629,7 +631,7 @@ func Load() (*Config, error) {
 	v.SetDefault("database.max_idle_conns", 5)
 	v.SetDefault("database.conn_max_lifetime", "5m")
 	v.SetDefault("database.statement_timeout", "30s")
-	v.SetDefault("database.worker_statement_timeout", "0s")
+	v.SetDefault("database.worker_statement_timeout", "5m")
 	v.SetDefault("database.reports_max_conns", 5)
 	v.SetDefault("database.reports_statement_timeout", "60s")
 	v.SetDefault("redis.max_retries", 3)

@@ -870,30 +870,17 @@ var reauthReturnPaths = []string{
 	"/settings?section=files",
 }
 
-// reauthLegacyReturnPaths are the settings return paths 1.30.0 pages sent,
-// still accepted and rewritten to the section style above: a
-// re-authentication started from a 1.30.0 page (a tab opened before the
-// upgrade, or a state recorded by a 1.30.0 server and completed by this one)
-// still comes back to the right section. They are never sent back as given;
-// /settings/storage stays a page of the web app only to forward old links.
-// Remove these in 1.31.0.
-var reauthLegacyReturnPaths = map[string]string{
-	"/settings":         "/settings?section=general",
-	"/settings/storage": "/settings?section=storage",
-}
-
 // reauthReturnPath resolves a requested return_to to the page to come back
-// to: empty means the default, a listed path itself, a 1.30.0 path its
-// current form; anything else is refused (ok == false).
+// to: empty means the default, a listed path itself; anything else is
+// refused (ok == false). The 1.30.0 values /settings and /settings/storage,
+// deprecated in 1.30.1, were removed in 1.31.0 and are refused like any
+// other unlisted value.
 func reauthReturnPath(requested string) (string, bool) {
 	if requested == "" {
 		return reauthReturnPaths[0], true
 	}
 	if slices.Contains(reauthReturnPaths, requested) {
 		return requested, true
-	}
-	if current, ok := reauthLegacyReturnPaths[requested]; ok {
-		return current, true
 	}
 	return "", false
 }

@@ -35,6 +35,7 @@ const (
 	stmtTimeoutKey ctxKey = iota
 	timeoutFlagKey
 	reportsKey
+	jobKey
 )
 
 // connTimeoutKey is the key of a connection's CustomData holding the
@@ -55,6 +56,19 @@ func WithStatementTimeout(ctx context.Context, d time.Duration) context.Context 
 func statementTimeoutOverride(ctx context.Context) (time.Duration, bool) {
 	d, ok := ctx.Value(stmtTimeoutKey).(time.Duration)
 	return d, ok
+}
+
+// WithJob returns a context whose statements are attributed to the
+// background job name: a statement of it that runs out of time is logged
+// with the job's name.
+func WithJob(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, jobKey, name)
+}
+
+// JobFrom returns the background job named by WithJob, or "".
+func JobFrom(ctx context.Context) string {
+	name, _ := ctx.Value(jobKey).(string)
+	return name
 }
 
 // PoolOptions are the settings of one connection pool.
@@ -219,6 +233,9 @@ func (t *timeoutTracer) report(ctx context.Context, what, sql string, took time.
 	}
 	attrs := []any{"pool", t.pool, "during", what, "elapsed_ms", took.Milliseconds(),
 		"statement_timeout", limit.String(), "error", err}
+	if job := JobFrom(ctx); job != "" {
+		attrs = append(attrs, "job", job)
+	}
 	if sql != "" {
 		attrs = append(attrs, "sql", firstLine(sql, 160))
 	}

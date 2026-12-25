@@ -4,6 +4,62 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.31.0
+
+### Breaking changes
+
+- **SSO re-verification no longer accepts `/settings` or
+  `/settings/storage` as `return_to`.** 1.30.1 deprecated them; 1.31.0
+  removes them. `POST /auth/sso/{provider}/reauth` now answers `400` for
+  either, like any other unlisted page. The accepted values are exactly
+  `/profile/delete` (the default), `/settings?section=general`,
+  `/settings?section=storage` and `/settings?section=files`. The 1.30.1 web
+  app already sends only these, so nothing changes for users of the
+  bundled web app; an API client that still sends an old value must switch
+  to the section form. Upgrade the web app to 1.30.1 or later before (or
+  with) the API. A re-verification that a 1.30.0 server started with an old
+  value and a 1.31.0 server completes comes back to `/profile/delete`
+  instead of the settings page; the user just starts it again there.
+  `/settings/storage` stays a web page that forwards bookmarks to the
+  storage section.
+
+### Behaviour changes
+
+- **`sslmode=verify-ca` without a root certificate now checks the host
+  name.** The PostgreSQL driver (pgx 5.14.0) fixes a vulnerability where
+  `verify-ca` with no `sslrootcert` (nor `~/.postgresql/root.crt`) accepted
+  any publicly trusted certificate for any host. Such a `DATABASE_URL` or
+  `EXTERNAL_DATABASE_URL` now behaves like `verify-full`: if the server's
+  certificate does not name the host you connect to, the API and smtpd fail
+  to connect. Give the server's CA with `sslrootcert=` to keep `verify-ca`,
+  or connect by the name on the certificate. `require`, `verify-full` and
+  `verify-ca` with a root certificate are unchanged.
+
+- **Background workers now have a query time limit by default.**
+  `database.worker_statement_timeout`
+  (`BB_DATABASE_WORKER_STATEMENT_TIMEOUT`) defaults to `5m` instead of `0`.
+  PostgreSQL cancels any statement of the API's background workers (cleanup,
+  retention, analytics and admin stats, the storage mover, the storage
+  deletion queue and orphan sweep, invite expiry, the DNS recheck, webhook
+  maintenance) that runs longer. The workers work in batches, so on a
+  database of 600,000 emails and 400,000 attachments the slowest of their
+  statements took 0.72 seconds; the limit only stops one that is stuck, for
+  example waiting on a lock. A cancelled statement is logged at warning
+  level with the job's name (`worker run stopped: a query ran out of time`
+  and `database: query cancelled ... job=<name>`), its transaction is
+  rolled back, and the job carries on at its next run. To keep the old
+  behaviour set it to `0`. **Check your configuration:** the 1.30.1
+  `.env.example` and `config.example.yaml` set it to `0s` explicitly, so an
+  install whose `.env` or `config.yaml` was copied from them keeps no limit
+  until that line is removed or changed to `5m`. A value below a few seconds is not recommended: a batch that waits
+  briefly for a row a request holds would then be retried on every run.
+- **The expired-email cleanup deletes 1,000 emails a statement** instead of
+  all of them in one, and **a storage move resolves its files 20,000 a
+  statement** when it starts. The first run after downtime takes about as
+  long as before in total, but each statement is short, the work already
+  committed is kept if the run is interrupted, and neither grows with the
+  backlog or the number of stored files. Nothing to do.
+
 ## 1.30.1
 
 Run the migrations, then upgrade the API, smtpd and the web app. The new

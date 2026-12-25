@@ -134,7 +134,9 @@ func StorageDeletionJob(queue deletionQueue, providers providerSet, cfg StorageD
 					failed++
 					retryAt := time.Now().Add(deletionBackoff(it.Attempts, cfg.BaseBackoff, cfg.MaxBackoff))
 					if ferr := queue.Fail(ctx, pid, it.StorageKey, err.Error(), retryAt); ferr != nil {
-						slog.Error("storage deletion: failed to reschedule", "provider_id", pid, "key", it.StorageKey, "error", ferr)
+						// The key stays leased until its lease ends, then it
+						// is claimed and removed again.
+						slog.Log(ctx, errorLevel(ferr), "storage deletion: failed to reschedule", "provider_id", pid, "key", it.StorageKey, "error", ferr)
 					}
 					lvl := slog.LevelWarn
 					if it.Attempts+1 >= 10 {
@@ -146,7 +148,7 @@ func StorageDeletionJob(queue deletionQueue, providers providerSet, cfg StorageD
 				if err := queue.Complete(ctx, pid, done); err != nil {
 					// The objects are gone; the rows will be claimed again after
 					// the lease and the idempotent remove will succeed.
-					slog.Error("storage deletion: failed to dequeue removed keys", "provider_id", pid, "count", len(done), "error", err)
+					slog.Log(ctx, errorLevel(err), "storage deletion: failed to dequeue removed keys", "provider_id", pid, "count", len(done), "error", err)
 				} else {
 					removed += len(done)
 				}
