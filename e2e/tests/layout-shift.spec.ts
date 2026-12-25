@@ -156,24 +156,29 @@ async function clientLoad(page: Page, path: string, title: string, api: RegExp, 
 /** Switches to another organization with the switcher (in the menu on phones). */
 async function switchOrg(page: Page, name: string) {
   const menu = page.getByRole("button", { name: "Open menu" });
-  if (await menu.isVisible()) await menu.click();
-  await page.getByRole("button", { name: /Switch organization/ }).first().click();
+  const switcher = page.getByRole("button", { name: /Switch organization/ }).first();
+  // Below the md breakpoint (768 px) the switcher is in the menu. Decided by
+  // the viewport, not by whether the menu button is on screen at a given
+  // moment: during the switch the page re-renders, and such a check could
+  // take a phone for a wide screen.
+  const phone = (page.viewportSize()?.width ?? 0) < 768;
+  if (phone) await menu.click();
+  await switcher.click();
   await page.getByRole("menuitem", { name }).click();
   // Switching opens the home page of the organization switched to.
   await expect(page).toHaveURL(`${WEB_URL}/`);
   const sheet = page.getByRole("dialog", { name: "Navigation" });
   const current = page.getByRole("button", { name: `Organization: ${name}. Switch organization` }).first();
-  if (await menu.isVisible()) {
+  if (phone) {
     // The menu closes itself when the route changes; open it once that is done.
     await expect(async () => {
-      if (!(await sheet.isVisible())) await menu.click();
+      if (!(await sheet.isVisible())) await menu.click({ timeout: 1_000 });
       await expect(current).toBeVisible({ timeout: 1_000 });
     }).toPass();
-  }
-  await expect(current).toBeVisible();
-  if (await sheet.isVisible()) {
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
+  } else {
+    await expect(current).toBeVisible();
   }
 }
 
