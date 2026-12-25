@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/amjaradat01/burnerbyte/internal/testutil/sweeplock"
 )
 
 // listUsersFixture seeds n users whose addresses all hold a token unique to
@@ -60,6 +62,11 @@ func userIDs(rows []AdminUser) []uuid.UUID {
 // through a search visits each match once in the list's order.
 func TestIntegration_UserList_SearchFilterAndCounts(t *testing.T) {
 	pool := testPool(t)
+	// The fixture holds system admins. The last-admin tests demote every
+	// system admin and count them across the database (sweeplock.Exclusive),
+	// so they would take these and see them: hold the lock shared until the
+	// counts are checked.
+	sweeplock.Shared(t, pool)
 	ctx := context.Background()
 	repo := NewUserRepo(pool)
 	f := seedListUsers(t, ctx, pool, 60)
