@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import { tryGetStatus } from "@/lib/api";
-import { TryInbox } from "@/components/landing/try-inbox";
+import { TryInbox } from "@/components/demo/try-inbox";
 import { Logo } from "@/components/logo";
 
 export default function TryPage() {
@@ -18,9 +18,8 @@ export default function TryPage() {
     <div className="flex min-h-svh flex-col bg-background">
       <header className="border-b">
         <div className="mx-auto flex h-14 max-w-3xl items-center justify-between px-4">
-          <Link href="/" className="flex items-center gap-2">
+          <Link href="/" aria-label="BurnerByte home">
             <Logo size="sm" />
-            <span className="font-semibold">BurnerByte</span>
           </Link>
           <Link
             href="/"

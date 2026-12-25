@@ -17,7 +17,7 @@ import (
 )
 
 // TryHandler powers the public, unauthenticated "try it" demo inbox on the
-// landing page. It is inert unless demo mode is enabled and configured with a
+// /try page. It is inert unless demo mode is enabled and configured with a
 // provisioned demo assignment + user; otherwise every endpoint returns 404 and
 // the frontend falls back to the simulated demo.
 type TryHandler struct {

@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuthStore } from "@/stores/auth-store";
-import { api, API_BASE, setAccessToken, setSessionHint } from "@/lib/api";
+import { api, API_BASE, setAccessToken, setSessionHint, tryGetStatus } from "@/lib/api";
 import { ssoStartUrl } from "@/lib/sso";
 import { isEmailUnverified, isLoginBindingMismatch, LOGIN_HANDOFF_FAILED } from "@/lib/login-binding";
 import { ResendVerification } from "@/components/resend-verification";
@@ -57,6 +57,12 @@ export default function LoginPage() {
     queryKey: ["sso-status"],
     queryFn: () => api.get<SSOStatus>("/auth/sso-status"),
     staleTime: 60000,
+  });
+  // The public demo inbox (/try), offered here only while demo mode is on.
+  const { data: demoEnabled } = useQuery({
+    queryKey: ["demo-status"],
+    queryFn: tryGetStatus,
+    staleTime: 60_000,
   });
 
   useEffect(() => {
@@ -275,6 +281,15 @@ export default function LoginPage() {
           </>
 
         </Card>
+
+      {demoEnabled && (
+        <p className="mt-6 text-center text-sm text-muted-foreground">
+          Just looking?{" "}
+          <Link href="/try" className="font-medium text-foreground underline-offset-4 hover:underline">
+            Try the live demo inbox
+          </Link>
+        </p>
+      )}
 
       {sessionConflict && (
         <SessionConflictDialog

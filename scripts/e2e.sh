@@ -238,7 +238,6 @@ local_up() {
     [ -d node_modules ] || pnpm install --frozen-lockfile
     NEXT_PUBLIC_API_URL="http://localhost:$API_PORT/api/v1" \
       NEXT_PUBLIC_WS_URL="ws://localhost:$API_PORT/api/v1/ws" \
-      NEXT_PUBLIC_SITE_URL="http://localhost:$WEB_PORT" \
       pnpm exec next build > "$STATE/logs/web-build.log" 2>&1 || { tail -50 "$STATE/logs/web-build.log" >&2; exit 1; }
   )
 

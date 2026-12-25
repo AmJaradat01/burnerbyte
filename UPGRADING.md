@@ -14,6 +14,22 @@ the API. The [CHANGELOG](CHANGELOG.md) lists every change.
 When you skip releases, follow the steps of every release in between, oldest
 first.
 
+## 1.33.0
+
+- **`/` no longer shows a public landing page.** Signed-out visitors are sent
+  to `/login` (and a fresh install to `/setup`); signed in, `/` is the home
+  page as before. Point any link you published at `/login` instead. The
+  sign-in page links to `/try` while demo mode is on.
+- **No instance is indexed by search engines.** The web app, the API and the
+  installer send an `X-Robots-Tag: noindex` header on every response, pages
+  carry a matching robots meta tag, and `robots.txt` allows crawling with no
+  sitemap so crawlers see the noindex. `/sitemap.xml`,
+  `/.well-known/api-catalog` and the social-card images now answer `404`.
+  Nothing to configure.
+- **`NEXT_PUBLIC_SITE_URL` is gone.** The web image no longer takes it as a
+  build argument; remove it from your build if you set it. `FRONTEND_URL` is
+  unchanged.
+
 ## 1.32.0
 
 - **License changed to the Elastic License 2.0.** BurnerByte is now

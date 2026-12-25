@@ -286,7 +286,7 @@ func (rl *RateLimiter) StorageTestLimiter(next http.Handler) http.Handler {
 }
 
 // DemoLimiter returns middleware for the public "try it" demo (per-IP,
-// per-minute). More generous than LoginLimiter because the landing page polls a
+// per-minute). More generous than LoginLimiter because the /try page polls a
 // demo inbox for incoming mail; still bounded so it can't be abused for load.
 func (rl *RateLimiter) DemoLimiter(next http.Handler) http.Handler {
 	if !rl.cfg.Enabled {

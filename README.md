@@ -100,6 +100,9 @@ deployment:
 - **Managed services.** Set `EXTERNAL_DATABASE_URL` and `EXTERNAL_REDIS_URL`
   to use your own PostgreSQL and Redis. The API, smtpd and the migration job
   all use them.
+- **Search engines.** Nothing to do: the web app and the API send
+  `X-Robots-Tag: noindex` on every response, so an instance is never indexed
+  by search engines.
 
 Postgres, Redis and MinIO publish no host ports in `docker-compose.yml`.
 [SECURITY.md](SECURITY.md) and the
@@ -259,8 +262,8 @@ application's own state lives there.
 
 | | |
 |---|---|
-| ![Landing](web/public/screenshots/landing.png) **Landing** | ![Sign in](web/public/screenshots/login.png) **Sign in** |
-| ![Home](web/public/screenshots/home.png) **Home**: generate an inbox | ![Inbox](web/public/screenshots/inbox.png) **Inbox**: live list with TTL countdown |
+| ![Sign in](web/public/screenshots/login.png) **Sign in** | ![Home](web/public/screenshots/home.png) **Home**: generate an inbox |
+| ![Inbox](web/public/screenshots/inbox.png) **Inbox**: live list with TTL countdown | ![Email](web/public/screenshots/email.png) **Email**: reading a message |
 | ![Dashboard](web/public/screenshots/dashboard.png) **Dashboard** | ![Domains](web/public/screenshots/domains.png) **Domains**: DNS verification |
 | ![Teams](web/public/screenshots/teams.png) **Teams** | ![Analytics](web/public/screenshots/analytics.png) **Analytics** |
 | ![Audit log](web/public/screenshots/audit.png) **Audit log** | ![Settings](web/public/screenshots/settings.png) **Settings** |
