@@ -1,69 +1,15 @@
 import type { MetadataRoute } from "next";
 
-const BASE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://burnerbyte.com";
-
+/**
+ * Crawling is allowed on purpose. Every page and response says noindex (the
+ * robots meta tag in the root layout and the X-Robots-Tag header from
+ * next.config.mjs), and a crawler only sees that if it may fetch the page:
+ * blocking crawling here would hide the noindex, and search engines can still
+ * list a blocked URL they find linked elsewhere. No sitemap: nothing here is
+ * meant to be found.
+ */
 export default function robots(): MetadataRoute.Robots {
   return {
-    rules: [
-      // Allow search engines to index public pages
-      {
-        userAgent: "*",
-        allow: ["/", "/login"],
-        disallow: [
-          "/dashboard",
-          "/settings",
-          "/profile",
-          "/analytics",
-          "/audit",
-          "/api-keys",
-          "/webhooks",
-          "/teams",
-          "/domains",
-          "/inboxes",
-          "/register",
-          "/setup",
-          "/onboarding",
-          "/invite",
-          "/reset-password",
-          "/verify-email",
-          "/api/",
-        ],
-      },
-      // Block AI training crawlers — BurnerByte content is not for training
-      {
-        userAgent: "GPTBot",
-        disallow: "/",
-      },
-      {
-        userAgent: "ChatGPT-User",
-        disallow: "/",
-      },
-      {
-        userAgent: "OAI-SearchBot",
-        allow: ["/"],
-        disallow: ["/dashboard", "/settings", "/api/"],
-      },
-      {
-        userAgent: "Claude-Web",
-        disallow: "/",
-      },
-      {
-        userAgent: "Google-Extended",
-        disallow: "/",
-      },
-      {
-        userAgent: "CCBot",
-        disallow: "/",
-      },
-      {
-        userAgent: "anthropic-ai",
-        disallow: "/",
-      },
-      {
-        userAgent: "Bytespider",
-        disallow: "/",
-      },
-    ],
-    sitemap: `${BASE_URL}/sitemap.xml`,
+    rules: [{ userAgent: "*", allow: "/" }],
   };
 }
