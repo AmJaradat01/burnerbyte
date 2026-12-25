@@ -44,13 +44,12 @@ redis:
   url: redis://:burnerbyte-redis@localhost:6379/0
   max_retries: 3
 
-# The bootstrap storage provider ("Bundled storage"). Since 1.30 storage
-# providers (MinIO, local disk, AWS S3, Cloudflare R2, Azure Blob Storage,
-# Google Cloud Storage) are managed by the platform owner through the admin
-# API; this section keeps configuring the provider every install starts with,
-# until the owner saves its settings through the API, after which the
-# database copy wins. Whether it is MinIO or a local directory is fixed the
-# first time 1.30 starts. See UPGRADING.md, "Storage providers".
+# The bootstrap storage provider ("Bundled storage"), which every install
+# starts with. Other providers (local disk, AWS S3, Cloudflare R2, Azure Blob
+# Storage, Google Cloud Storage, another MinIO) are added by the platform
+# owner in the app. This section configures the bootstrap provider until the
+# owner saves its settings in the app; from then on the saved copy is used.
+# Whether it is MinIO or a local directory is fixed on first start.
 minio:
   # Leave endpoint empty to store attachments on the local filesystem
   # (./data/attachments). localhost:9000 is what `make docker-infra` starts; an
@@ -82,10 +81,9 @@ jwt:
   refresh_ttl: 168h
   # A refresh token presented again within this window after it was rotated,
   # by the same client (IP and user agent), is answered from the session that
-  # replaced it instead of being treated as theft. Two browser tabs loading at
-  # once send the same refresh cookie; without this the second request revoked
-  # the whole session. Reuse after the window, or from another client, still
-  # revokes the session. 0 disables; capped at 1m.
+  # replaced it instead of being treated as theft, so two browser tabs that
+  # refresh at once keep the session. Reuse after the window, or from another
+  # client, still revokes the session. 0 disables; capped at 1m.
   refresh_reuse_grace: 20s
 
 # httpOnly refresh-token cookie for browser clients (web UI).
@@ -155,8 +153,8 @@ mailer:
   from: noreply@example.com
   tls: true
   # TCP connect timeout, and the deadline for the whole send (connect, TLS,
-  # SMTP dialogue and message upload). A stalled relay can no longer hang a
-  # sender indefinitely.
+  # SMTP dialogue and message upload), so a stalled relay cannot hang a
+  # sender.
   dial_timeout: 10s
   send_timeout: 30s
 
@@ -175,7 +173,6 @@ sso:
 cors:
   allowed_origins:
     - http://localhost:3000
-    - http://10.10.1.50:3000
   allowed_methods:
     - GET
     - POST
@@ -339,8 +336,7 @@ workers:
   dns_recheck_interval: 1h
   cleanup_interval: 5m
   # Webhook maintenance: encrypts signing secrets still stored in plaintext
-  # and retires previous secrets after a rotation's overlap window. (The name
-  # is kept from the former retry job.)
+  # and retires previous secrets after a rotation's overlap window.
   webhook_retry_interval: 1m
   reconciler_interval: 1m
   analytics_interval: 5m
@@ -373,8 +369,8 @@ workers:
   # its outbox worker repeats whatever a crash or an outage (Redis down, a
   # full webhook queue) left undone, every outbox_interval, outbox_batch_size
   # events at a time. Events still failing after outbox_max_age are
-  # dead-lettered: system admins see them under Settings > System and can
-  # retry or discard them. Completed events are deleted after
+  # dead-lettered: system admins see them under Settings > Event delivery and
+  # can retry or discard them. Completed events are deleted after
   # outbox_retention by the retention job (0 = keep forever).
   outbox_interval: 5s
   outbox_batch_size: 100
