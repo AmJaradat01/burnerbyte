@@ -49,7 +49,7 @@ export default function OpengraphImage() {
         <div style={{ display: "flex", alignItems: "center", gap: "16px", fontSize: "23px", color: MUTED }}>
           <div style={{ width: "11px", height: "11px", borderRadius: "9999px", background: INDIGO }} />
           <div style={{ display: "flex", letterSpacing: "2px" }}>
-            REAL-TIME · SELF-HOSTED · APACHE-2.0
+            REAL-TIME · SELF-HOSTED · SOURCE-AVAILABLE
           </div>
         </div>
       </div>

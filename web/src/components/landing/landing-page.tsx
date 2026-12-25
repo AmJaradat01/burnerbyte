@@ -12,7 +12,7 @@ import { LiveInboxDemo } from "./live-inbox-demo";
 
 /** Canonical repository, from the go.mod module path (github.com/amjaradat01/burnerbyte). */
 const REPO_URL = "https://github.com/AmJaradat01/burnerbyte";
-const APACHE_URL = "https://www.apache.org/licenses/LICENSE-2.0";
+const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 
 interface SSOStatus {
   enabled: boolean;
@@ -125,7 +125,7 @@ export function LandingPage() {
         <div className="border-b border-border">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-2.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground sm:px-8">
             <span className="truncate">Self-hosted mail infrastructure</span>
-            <span className="shrink-0 text-foreground/70">Apache-2.0</span>
+            <span className="shrink-0 text-foreground/70">Source-available</span>
           </div>
         </div>
 
@@ -173,7 +173,7 @@ export function LandingPage() {
                 className="anim-rise mt-9 flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground"
                 style={{ animationDelay: "210ms" }}
               >
-                {["RBAC with custom roles", "Real-time WebSocket", "HMAC webhooks", "Docker", "Apache-2.0"].map((item, i) => (
+                {["RBAC with custom roles", "Real-time WebSocket", "HMAC webhooks", "Docker"].map((item, i) => (
                   <li key={item} className="flex items-center gap-4">
                     {i > 0 && <span className="h-3.5 w-px bg-border" aria-hidden="true" />}
                     <span>{item}</span>
@@ -299,7 +299,7 @@ export function LandingPage() {
                 Your servers. Your data. No exceptions.
               </h2>
               <p className={cn("mt-5 max-w-lg text-pretty leading-relaxed", dark.body)}>BurnerByte runs entirely on infrastructure you control. No inbox contents, no addresses, and no metadata ever reach a third party. Every administrative action is written to an audit trail your security team can defend.</p>
-              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>Apache-2.0 · Self-hosted · No telemetry · Your domains</p>
+              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>Source-available · Self-hosted · No telemetry · Your domains</p>
               <a
                 href={docsUrl("self-hosting/production")}
                 target="_blank"
@@ -390,16 +390,16 @@ export function LandingPage() {
               <FooterLink href={REPO_URL} external>
                 GitHub
               </FooterLink>
-              <FooterLink href={APACHE_URL} external>
+              <FooterLink href={LICENSE_URL} external>
                 License
               </FooterLink>
             </FooterCol>
           </div>
           <div className="mt-10 flex flex-col gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <p>
-              {"©"} {year} BurnerByte. Open source temporary email platform.
+              {"©"} {year} BurnerByte. Source-available, self-hosted temporary email platform.
             </p>
-            <p className="font-mono">Apache 2.0 licensed.</p>
+            <p className="font-mono">Elastic License 2.0.</p>
           </div>
         </div>
       </footer>

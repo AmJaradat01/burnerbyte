@@ -26,7 +26,7 @@ export const metadata: Metadata = {
     "burner inbox",
     "privacy",
     "email testing",
-    "open source",
+    "source-available",
   ],
   icons: {
     icon: "/favicon.svg",
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
   },
 };
 
-// Structured data for rich results: a free, open-source self-hosted app.
+// Structured data for rich results: a free, source-available, self-hosted app.
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
@@ -58,7 +58,7 @@ const jsonLd = {
   operatingSystem: "Linux, Docker",
   description: SITE_DESCRIPTION,
   url: SITE_URL,
-  license: "https://www.apache.org/licenses/LICENSE-2.0",
+  license: "https://github.com/AmJaradat01/burnerbyte/blob/main/LICENSE",
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
 };
 
