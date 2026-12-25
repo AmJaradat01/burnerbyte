@@ -1088,6 +1088,69 @@ func TestIntegration_StorageMove_ProtectsCopiesInFlight(t *testing.T) {
 	}
 }
 
+// The end of a job is reported even when the worker stops right after
+// committing it: the audit entry and the owner's email must not be lost to
+// the cancelled context.
+func TestIntegration_StorageMove_EndReportedWhileStopping(t *testing.T) {
+	f := newMoveFixture(t)
+	src, dst := buildMoveProvider(t, "local"), buildMoveProvider(t, "local")
+	a, b := f.addProvider("A", src), f.addProvider("B", dst)
+	job := f.createJob(b, []movedFile{f.addFile(a, 3000)}, jobOpts{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &stopAfterFinish{migrationStore: f.repo, stop: cancel}
+	note := &recordingNotifier{}
+	r := f.runnerWith(store, f.reg, StorageMigrationConfig{})
+	r.notify = note
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		cancel()
+		<-done
+		t.Fatal("the job did not finish")
+	}
+	if end := f.waitJob(job.ID, time.Second, finished); end.State != postgres.JobCompleted {
+		t.Fatalf("%+v", end)
+	}
+	note.mu.Lock()
+	defer note.mu.Unlock()
+	if len(note.finished) != 1 || note.finished[0] != nil {
+		t.Fatalf("end reported %d times, context errors %v; want once with a live context", len(note.finished), note.finished)
+	}
+}
+
+// stopAfterFinish stops the worker as soon as a job's end is committed.
+type stopAfterFinish struct {
+	migrationStore
+	stop func()
+}
+
+func (s *stopAfterFinish) Finish(ctx context.Context, id uuid.UUID) (postgres.FinishResult, error) {
+	res, err := s.migrationStore.Finish(ctx, id)
+	if err == nil && res.Finished {
+		s.stop()
+	}
+	return res, err
+}
+
+type recordingNotifier struct {
+	mu       sync.Mutex
+	finished []error
+}
+
+func (n *recordingNotifier) MigrationStarted(context.Context, *postgres.MigrationJob) {}
+
+func (n *recordingNotifier) MigrationFinished(ctx context.Context, _ *postgres.MigrationJob) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.finished = append(n.finished, ctx.Err())
+}
+
 // A claim never takes more items than the job's concurrency leaves free,
 // however many are due and however many the worker could take.
 func TestIntegration_StorageMove_ClaimKeepsToConcurrency(t *testing.T) {
