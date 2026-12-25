@@ -9,6 +9,7 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
 ### Changed
 - **Documentation describes the current release only.** README, UPGRADING, CONTRIBUTING, DESIGN, PRODUCT, the example configuration files and the OpenAPI descriptions no longer carry release history, and claims that no longer matched the code are corrected (the API runs eleven scheduled jobs and the file mover, not seven workers; toasts appear top right). UPGRADING keeps only the steps each release needs, and the storage provider setup it held is on the documentation site. The in-app storage help links open the storage page of the documentation instead of UPGRADING.md.
+- **Example configuration corrected.** The SSO redirect URL in `config.example.yaml` and `.env.example` is `/api/v1/auth/sso/{provider}/callback`, the route the API serves (it read `/api/v1/auth/sso/callback`). `password_policy.bcrypt_cost` is shown as `12`, the built-in default; `.env.example` set `BB_PASSWORD_POLICY_BCRYPT_COST=10`, so a `.env` copied from it used a lower cost than the default. Check your `.env` if it was copied from an earlier example.
 
 ## v1.31.0 (December 2026) — Worker query time limits, batched cleanup and move starts, pgx 5.14 and the old SSO return paths removed
 
