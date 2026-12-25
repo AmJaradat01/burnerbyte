@@ -236,7 +236,7 @@ application's own state lives there.
 | `cmd/api`, `cmd/smtpd` | The two binaries |
 | `internal/` | Go packages: `handler` (HTTP and the OpenAPI document), `service`, `repository`, `auth`, `smtp`, `storage`, `webhook`, `outbox`, `worker`, `config` and others |
 | `pkg/randaddr` | Random inbox address generator |
-| `migrations/` | PostgreSQL migrations (73), applied with golang-migrate |
+| `migrations/` | PostgreSQL migrations (74), applied with golang-migrate |
 | `web/` | Next.js web app |
 | `e2e/` | Playwright end-to-end suite |
 | `deploy/` | Container entrypoints and the MinIO build |
