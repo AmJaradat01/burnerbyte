@@ -33,6 +33,10 @@ FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c60
 # without waiting for a new digest.
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/api /usr/local/bin/api
+# The license terms travel with every image (the Elastic License 2.0 requires
+# that anyone who gets a copy also gets the terms).
+LABEL org.opencontainers.image.licenses="Elastic-2.0"
+COPY LICENSE NOTICE /usr/share/licenses/burnerbyte/
 COPY migrations /migrations
 RUN mkdir -p /data/attachments && chown appuser:appuser /data/attachments
 USER appuser
@@ -43,6 +47,8 @@ ENTRYPOINT ["api"]
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS smtpd
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/smtpd /usr/local/bin/smtpd
+LABEL org.opencontainers.image.licenses="Elastic-2.0"
+COPY LICENSE NOTICE /usr/share/licenses/burnerbyte/
 # /data/attachments is the default directory of local-disk attachment storage
 # (./data/attachments from the working directory /), writable by appuser.
 # /data/spool holds accepted mail until it is stored (smtp.spool_dir); compose

@@ -58,6 +58,9 @@ RUN apk upgrade --no-cache \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg \
  && addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
+# The license terms travel with the image (see Dockerfile).
+LABEL org.opencontainers.image.licenses="Elastic-2.0"
+COPY LICENSE NOTICE /usr/share/licenses/burnerbyte/
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static

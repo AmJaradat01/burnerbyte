@@ -3,7 +3,7 @@
   "version": "0.26.4",
   "private": true,
   "author": "Ali Jaradat <amjaradat01@gmail.com>",
-  "license": "Apache-2.0",
+  "license": "Elastic-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/AmJaradat01/burnerbyte.git",
