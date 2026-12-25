@@ -166,9 +166,9 @@ components:
 
 BurnerByte is honest infrastructure laid out the way an experienced operator would lay out a workbench: every tool visible, every tool within reach, nothing hidden behind chrome, nothing decorative. The system is calm because the work is serious, not because it is precious. Density appears where the work needs it (audit logs, settings tables, inbox lists); breathing room appears where attention needs it (destructive confirmations, primary actions, real-time updates). Neither is the default.
 
-The aesthetic rejects four neighbouring patterns. Marketing-led SaaS dashboards lean on promotional chrome and competing colors; BurnerByte is infrastructure, not a funnel. Screenshot-driven dev tools use dark mode as a fashion statement and gradients as decoration; BurnerByte chooses light and reserves color for meaning. Undifferentiated enterprise consoles deliver everything at one weight; BurnerByte ranks information visibly. Ad-supported disposable inbox services surround the mailbox with ad units and offer no access control; BurnerByte should be something a security team can defend in a procurement review.
+The aesthetic rejects four neighbouring patterns. Marketing-led SaaS dashboards lean on promotional chrome and competing colors; BurnerByte is infrastructure, not a funnel. Screenshot-driven dev tools use gradients and glow as decoration; BurnerByte reserves color for meaning. Undifferentiated enterprise consoles deliver everything at one weight; BurnerByte ranks information visibly. Ad-supported disposable inbox services surround the mailbox with ad units and offer no access control; BurnerByte should be something a security team can defend in a procurement review.
 
-The system is light-only by design: there is no theme provider and no dark styles, and a dark theme is intentionally not shipped. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
+The interface uses a single light theme. Color is restrained: a single indigo accent for primary actions and focus states, a warm amber reserved exclusively for sidebar active state and chart accents. Everything else is a tinted neutral on the indigo hue axis. Visual intensity is rationed.
 
 **Key Characteristics:**
 - Restrained color strategy: tinted neutrals plus one accent at ≤10% surface coverage
@@ -180,7 +180,7 @@ The system is light-only by design: there is no theme provider and no dark style
 
 ## 2. Colors
 
-A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges. The app ships only the light token set below; there are no dark tokens or dark styles.
+A cool-tinted neutral palette built on a single indigo accent, with a warm amber reserved for one purpose and one purpose only. Every color is defined in OKLCH for perceptual uniformity across the lightness range; chroma is reduced as lightness approaches the extremes to avoid garish edges.
 
 ### Primary
 - **Indigo Accent** (`oklch(0.52 0.215 264)`). Primary actions, focus rings, active selection indicators, links. The single dominant accent, deep and confident. Used on ≤10% of any given screen; its rarity is the point.
@@ -244,16 +244,14 @@ Five series, deliberately not in a single hue family. Used in `recharts` visuali
 Restrained but real. Surfaces are distinguished primarily by background tint (Paper, Porcelain, Whisper, Accent Field) and reinforced by soft, layered shadows tinted to the indigo axis, never flat black. Depth reads as the same material as the rest of the system. The scale is defined as Tailwind's `shadow-*` tokens, overridden to the tinted, two-layer values below, so every elevated element is cohesive.
 
 ### Shadow Vocabulary
-- **Ambient** (`shadow-xs`). Cards at rest. A soft two-layer indigo-tinted lift (about 5-8% alpha) that defines the surface without shouting.
+- **Ambient** (`shadow-sm`). Cards at rest. A soft two-layer indigo-tinted lift (6-8% alpha) that defines the surface without shouting.
 - **Inset** (`inset 0 1px 2px rgb(30 27 75 / 0.05)`). Input fields. Recessed feel without heavier borders.
-- **Hover** (`shadow-md`). Genuinely clickable cards on hover. A clear lift confirming the affordance.
+- **Hover** (`shadow-md`). Cards on hover. A gentle lift that follows the pointer.
 - **Elevated** (`shadow-lg` / `shadow-xl`). Popovers, dropdowns, command palette, dialogs. Clear separation from the page beneath.
 
 ### Named Rules
 
-**The Restrained-Elevation Rule.** Resting cards carry the ambient shadow and nothing more. Deeper shadow is earned through interaction (hover on a clickable card) or semantic elevation (a floating element). Shadows outside the defined scale, or used decoratively, are prohibited.
-
-**The No Stacked Lift Rule.** A card already at ambient elevation does not get a hover lift unless the entire card is interactive. Cards that contain interactive children but are not themselves clickable keep only the ambient shadow.
+**The Restrained-Elevation Rule.** Resting cards carry the ambient shadow and nothing more. Deeper shadow comes from interaction (hover) or semantic elevation (a floating element). Shadows outside the defined scale, or used decoratively, are prohibited.
 
 ## 5. Components
 
@@ -273,7 +271,7 @@ A consistent shape across all variants; differentiation through fill and border,
 
 ### Inputs
 
-- **Shape:** Rounded-md (9px), 1px border in Wire color, transparent background.
+- **Shape:** Rounded-md (9px), 1px border in the input stroke color (`oklch(0.87 0.007 265)`, one step darker than Wire), transparent background.
 - **Height:** 36px (h-9). Compact for dense forms and aligned with the platform's information-density posture.
 - **Inset shadow:** Subtle (`inset 0 1px 2px rgb(30 27 75 / 0.05)`) for recessed feel without heavier borders.
 - **Focus:** Border shifts to primary, 3px ring in `primary/50`. Transition limited to color and box-shadow (never layout).
@@ -282,7 +280,7 @@ A consistent shape across all variants; differentiation through fill and border,
 ### Cards
 
 - **Shape:** Rounded-xl (15px radius), 1px border, Porcelain background.
-- **Shadow:** Ambient at rest (`shadow-xs`, soft two-layer indigo-tinted). No hover lift unless the card is itself the click target, in which case `hover:shadow-md`.
+- **Shadow:** Ambient at rest (`shadow-sm`, soft two-layer indigo-tinted), lifting to `shadow-md` on hover.
 - **Internal layout:** Gap-6 (24px) between header, content, and footer regions. Internal padding `py-6 px-6`.
 - **Header accent (optional):** A 2px top border at `primary/15` (`card-header-accent` utility) for cards that need a quiet semantic header marker. Never used decoratively.
 - **No nested cards.** Ever. If you need hierarchy inside a card, use background tint (Accent Field over Porcelain) or spacing.
@@ -357,15 +355,15 @@ A consistent shape across all variants; differentiation through fill and border,
 
 ### Toasts (Sonner)
 
-- **Shape:** Rounded-md, elevated shadow, bottom-right placement.
+- **Shape:** Rounded corners at the base radius, popover surface, top-right placement.
 - **Variants:** Default, success, error, warning, info. Each carries the matching semantic color plus an icon.
-- **Duration:** Auto-dismiss at 4s for confirmations, 6s for warnings, persistent for errors requiring action.
+- **Duration:** 4 seconds by default; 6 to 10 seconds for warnings and errors that carry a sentence to read.
 
 ## 6. Do's and Don'ts
 
 ### Do:
 
-- **Do** use semantic color tokens (`bg-primary`, `text-destructive`, `bg-muted`, `border-wire`) for every color assignment. Hard-coded Tailwind colors (`bg-emerald-500`, `text-red-600`) are prohibited in component code.
+- **Do** use semantic color tokens (`bg-primary`, `text-destructive`, `bg-muted`, `border-border`) for every color assignment. Hard-coded Tailwind colors (`bg-emerald-500`, `text-red-600`) are prohibited in component code.
 - **Do** pair every status color with an icon, and with a text label where space permits. A green dot alone means nothing to a color-blind user.
 - **Do** use `font-variant-numeric: tabular-nums` (or the `tabular-nums` utility) on all numeric displays, including countdowns, statistics, table columns, and identifiers.
 - **Do** respect `prefers-reduced-motion`. The global stylesheet already disables transitions and animations for users who request it; do not bypass this in component-local CSS.
@@ -381,7 +379,7 @@ A consistent shape across all variants; differentiation through fill and border,
 - **Don't** use `border-left` or `border-right` greater than 1px as a colored accent on cards, list items, callouts, or alerts. The sidebar's 2px active indicator is rendered as an absolutely-positioned `<span>` for this reason; it is the one approved exception.
 - **Don't** use `background-clip: text` with gradients. Gradient text is decorative and never meaningful. Emphasis comes from weight or size.
 - **Don't** use glassmorphism (`backdrop-blur` plus transparency) decoratively. If blur appears, it must serve a function (e.g. sticky header over scrolling content).
-- **Don't** reach for dark-mode styling cues as decoration: no purple gradients, no neon accents, no glow effects. The system is light-only; if a dark theme is ever added it must be a parallel functional theme, not a visual posture.
+- **Don't** add decorative effects: no purple gradients, no neon accents, no glow.
 - **Don't** create identical card grids (same-sized cards with icon + heading + text repeated endlessly). Vary sizes, use asymmetric layouts, or choose a different structure entirely.
 - **Don't** use hero-metric templates inside the product (big number + small label + supporting stats + gradient accent). That pattern belongs to a marketing page, not a dashboard.
 - **Don't** add cute illustrated empty states. No hand-drawn characters, no pastel scenes, no mascots. A single sentence and (where useful) a primary action.

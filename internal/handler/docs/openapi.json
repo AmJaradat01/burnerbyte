@@ -291,7 +291,7 @@
           },
           "secret_unavailable": {
             "type": "boolean",
-            "description": "The stored secret cannot be used to sign: it is encrypted and the server's encryption key is missing or changed, or it is ciphertext that lost its encryption flag (migration 000059 rolled back and applied again) and no configured key opens it. Deliveries are skipped, and the webhook cannot be turned on (409), until the key is configured or the secret is rotated. Rotating clears it."
+            "description": "The stored secret cannot be used to sign: it is encrypted and the server's encryption key is missing or changed, or it is stored as ciphertext without its encryption flag and no configured key opens it. Deliveries are skipped, and the webhook cannot be turned on (409), until the key is configured or the secret is rotated. Rotating clears it."
           },
           "created_at": {
             "type": "string",
@@ -2047,7 +2047,7 @@
       },
       "SetupStorageInput": {
         "type": "object",
-        "description": "The wizard's storage step. Leave it out, or send kind bundled, to keep the bundled storage (MinIO from the minio: configuration, or a local directory). Any other kind is checked against the SSRF guard and tested for real before setup is committed; it is saved and made active in the setup transaction. The flat fields (provider, endpoint, access_key, secret_key, bucket, region, use_ssl) are the 1.29 form, still accepted: provider minio or s3.",
+        "description": "The wizard's storage step. Leave it out, or send kind bundled, to keep the bundled storage (MinIO from the minio: configuration, or a local directory). Any other kind is checked against the SSRF guard and tested for real before setup is committed; it is saved and made active in the setup transaction. The flat fields (provider, endpoint, access_key, secret_key, bucket, region, use_ssl) are an alternative form for provider minio or s3.",
         "properties": {
           "kind": {
             "type": "string",
@@ -2813,7 +2813,7 @@
       },
       "WebhookEventPayload": {
         "type": "object",
-        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and the legacy X-BurnerByte-Signature.",
+        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and X-BurnerByte-Signature (hex HMAC-SHA256 of the body alone, with the current secret; it does not cover the timestamp).",
         "properties": {
           "id": {
             "type": "string",
@@ -3313,7 +3313,7 @@
           "Admin"
         ],
         "deprecated": true,
-        "summary": "Retired: storage settings moved",
+        "summary": "Moved: storage is managed under /admin/storage/providers",
         "description": "Storage is managed by the platform owner under /admin/storage/providers. Always answers 410 with code moved.",
         "responses": {
           "410": {
@@ -6552,7 +6552,7 @@
             "description": "The address is already a member, or already has a pending invite to this organization (a pending invite is never replaced: resend or revoke it), or the inviting account was deleted while the invite was being created."
           }
         },
-        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
+        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the single team_id/team_role pair) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8391,7 +8391,7 @@
           "Webhooks"
         ],
         "summary": "Rotate the signing secret",
-        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. Rotating is also how a webhook whose `secret_unavailable` is true recovers: the new secret is readable, so the webhook can be turned on again (rotate it without an overlap: the unreadable secret cannot sign one). The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
+        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. Rotating is also how a webhook whose `secret_unavailable` is true recovers: the new secret is readable, so the webhook can be turned on again (rotate it without an overlap: the unreadable secret cannot sign one). The `X-BurnerByte-Signature` header (body only) is signed with the current secret only.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -8818,7 +8818,7 @@
           "Auth"
         ],
         "summary": "Re-authenticate with a linked SSO provider",
-        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>` added to its query. `return_to` must be exactly one of the listed values (anything else, including other settings sections, extra query parameters or other hosts, is 400); it is kept with the server-side state and never read from the callback. Settings pages are named as the settings page addresses its sections, `/settings?section=<key>`. The 1.30.0 values `/settings` and `/settings/storage` were removed in 1.31.0 and are refused with 400. Not available to API keys.",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>` added to its query. `return_to` must be exactly one of the listed values (anything else, including other settings sections, extra query parameters or other hosts, is 400); it is kept with the server-side state and never read from the callback. Settings pages are named as the settings page addresses its sections, `/settings?section=<key>`. Not available to API keys.",
         "parameters": [
           {
             "name": "provider",
@@ -8881,7 +8881,7 @@
                       "/settings?section=files"
                     ],
                     "default": "/profile/delete",
-                    "description": "App page to return to after the provider, matched exactly. Settings sections are named `/settings?section=<key>`; `/settings` and `/settings/storage` are no longer accepted."
+                    "description": "App page to return to after the provider, matched exactly. Settings sections are named `/settings?section=<key>`."
                   }
                 }
               }

@@ -1,7 +1,7 @@
 // Package webhook delivers signed event notifications to team-configured
 // HTTP endpoints.
 //
-// Delivery contract (also documented in the README):
+// Delivery contract (also documented in openapi.json, WebhookEventPayload):
 //
 //   - POST with Content-Type application/json; body is an EventPayload.
 //   - X-BurnerByte-Event:        event name.

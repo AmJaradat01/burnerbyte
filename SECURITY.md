@@ -73,5 +73,5 @@ bucket, not the root credential. Before exposing BurnerByte to a network:
   `docker-compose.yml` publishes no host ports for them, and the development
   overlay binds them to 127.0.0.1.
 
-The [self-hosting documentation](https://burnerbyte.com/docs) covers this in
-more detail.
+The [security guide](https://burnerbyte.com/docs/self-hosting/security/)
+covers this in more detail.

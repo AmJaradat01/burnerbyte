@@ -25,7 +25,7 @@ Three words: **precise, capable, trustworthy.**
 ## Anti-references
 
 - **Marketing-led SaaS dashboards.** Competing accent colors, promotional chrome, and upsell prompts woven into the product surface. BurnerByte is infrastructure, not a funnel.
-- **Screenshot-driven dev tools.** Dark mode as a fashion statement, gradients and blur applied for their own sake. Aesthetics serve clarity, not screenshots.
+- **Screenshot-driven dev tools.** Gradients, glow and blur applied for their own sake. Aesthetics serve clarity, not screenshots.
 - **Undifferentiated enterprise consoles.** Information delivered at uniform weight, so nothing reads as more important than anything else. Density is fine; chaos is not.
 - **Ad-supported disposable inbox services.** Ad units around the mailbox, no access control, no audit trail. BurnerByte should be something a security team can defend in a procurement review.
 - **Cute illustrated empty states.** Hand-drawn characters, pastel scenes, friendly mascots saying "Nothing here yet!" Patronizing to expert users and inappropriate for governance surfaces. Empty states should be a single line of useful text and, where it helps, a primary action. No characters, no decoration.
@@ -47,4 +47,4 @@ Three words: **precise, capable, trustworthy.**
 - Color-blind safe status: every colored indicator paired with an icon or text label. Color never carries meaning alone.
 - Keyboard-navigable end to end. Command palette, shortcuts, and tab order treated as first-class navigation, not a bolt-on.
 - Screen reader support for all interactive elements, including custom controls (dialogs, popovers, command palette, data tables).
-- Language: the UI is English-only, with strings written directly in the components. There is no translation layer and no language switching.
+- Plain English copy: short sentences, consistent terms, no jargon a user has to decode.
