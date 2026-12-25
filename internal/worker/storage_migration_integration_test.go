@@ -289,11 +289,21 @@ func (f *moveFixture) runner(cfg StorageMigrationConfig) *StorageMigrationRunner
 }
 
 func (f *moveFixture) runnerOn(reg providerLookup, cfg StorageMigrationConfig) *StorageMigrationRunner {
+	return f.runnerWith(f.repo, reg, cfg)
+}
+
+// runnerWith builds a worker for the fixture's jobs on store.
+func (f *moveFixture) runnerWith(store migrationStore, reg providerLookup, cfg StorageMigrationConfig) *StorageMigrationRunner {
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 40 * time.Millisecond
 	}
 	if cfg.Lease == 0 {
-		cfg.Lease = 3 * time.Second
+		// Long enough that a healthy copy never loses its lease, even
+		// when a loaded machine or database stalls the heartbeats for
+		// seconds: a lapsed lease lets the item be claimed again, which
+		// changes the attempt counts and the concurrency these tests
+		// check. Tests about expiry expire a lease themselves.
+		cfg.Lease = time.Minute
 	}
 	if cfg.BaseBackoff == 0 {
 		cfg.BaseBackoff = 30 * time.Millisecond
@@ -309,7 +319,7 @@ func (f *moveFixture) runnerOn(reg providerLookup, cfg StorageMigrationConfig) *
 		defer f.mu.Unlock()
 		return f.jobs[id]
 	}
-	return NewStorageMigrationRunner(f.repo, reg, nil, cfg)
+	return NewStorageMigrationRunner(store, reg, nil, cfg)
 }
 
 // start runs r until the returned stop is called.
@@ -511,53 +521,79 @@ func TestIntegration_StorageMove_BetweenProviders(t *testing.T) {
 // and the job completes.
 func TestIntegration_StorageMove_ResumesAfterCrash(t *testing.T) {
 	f := newMoveFixture(t)
+	ctx := context.Background()
 	src, dst := buildMoveProvider(t, "local"), buildMoveProvider(t, "local")
 	a, b := f.addProvider("A", src), f.addProvider("B", dst)
 	files := []movedFile{f.addFile(a, 10_000), f.addFile(a, 20_000), f.addFile(a, 30_000)}
 	job := f.createJob(b, files, jobOpts{concurrency: 1})
 
-	var crashed atomic.Bool
-	first := f.runner(StorageMigrationConfig{Lease: 1500 * time.Millisecond,
-		afterCopy: func(context.Context, postgres.ClaimedItem) error {
-			if crashed.CompareAndSwap(false, true) {
-				// The process dies here: nothing after this line runs for
-				// the item, which stays leased with its copy written.
-				runtime.Goexit()
-			}
+	// The crashing worker claims one file only, however slow the machine:
+	// its lease is short so that it runs out in the test, and with a
+	// second claim a stalled heartbeat could hand it more files before it
+	// dies.
+	crashed := make(chan postgres.ClaimedItem, 1)
+	first := f.runnerWith(&oneClaim{migrationStore: f.repo}, f.reg, StorageMigrationConfig{Lease: 2 * time.Second,
+		afterCopy: func(_ context.Context, it postgres.ClaimedItem) error {
+			crashed <- it
+			// The process dies here: nothing after this line runs for
+			// the item, which stays leased with its copy written.
+			runtime.Goexit()
 			return nil
 		}})
 	stop := start(first)
-	deadline := time.Now().Add(10 * time.Second)
-	for !crashed.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	stop()
-	if !crashed.Load() {
+	var dead postgres.ClaimedItem
+	select {
+	case dead = <-crashed:
+	case <-time.After(60 * time.Second):
 		t.Fatal("the crash was not injected")
 	}
+	stop()
 	var copying int
-	_ = f.pool.QueryRow(context.Background(), `SELECT count(*) FROM storage_migration_items WHERE job_id = $1 AND state = 'copying'`, job.ID).Scan(&copying)
-	if copying != 1 {
-		t.Fatalf("%d items left leased by the crashed worker, want 1", copying)
+	var crashedOne bool
+	if err := f.pool.QueryRow(ctx, `SELECT count(*), COALESCE(bool_and(id = $2), FALSE)
+	  FROM storage_migration_items WHERE job_id = $1 AND state = 'copying'`, job.ID, dead.ID).Scan(&copying, &crashedOne); err != nil {
+		t.Fatal(err)
+	}
+	if copying != 1 || !crashedOne {
+		t.Fatalf("%d items left leased by the crashed worker (the crashed one among them: %v), want just it", copying, crashedOne)
 	}
 
+	// The restarted worker waits for the lease to run out on its own.
 	end := f.runToEnd(f.runner(StorageMigrationConfig{}), job.ID)
 	if end.State != postgres.JobCompleted || end.MovedItems != 3 {
 		t.Fatalf("after restart: %+v", end)
 	}
-	retried := 0
 	for _, mf := range files {
 		it := f.item(job.ID, mf.id)
-		if it.attempts == 2 {
-			retried++
+		want := 1
+		if it.id == dead.ID {
+			want = 2
+		}
+		if it.attempts != want {
+			t.Fatalf("item %d: %d attempts, want %d (only the crashed file is taken over); last error %q", it.id, it.attempts, want, it.lastError)
 		}
 		if !bytes.Equal(readAll(t, dst, mf.key), mf.content) || f.location(mf.id).ProviderID != b {
 			t.Fatal("file not moved after the restart")
 		}
 	}
-	if retried != 1 {
-		t.Fatalf("%d items were taken over, want 1", retried)
+}
+
+// oneClaim lets a worker claim files once: after its first claim it finds
+// nothing more to do.
+type oneClaim struct {
+	migrationStore
+	done atomic.Bool
+}
+
+func (o *oneClaim) ClaimItems(ctx context.Context, jobID uuid.UUID, max int, lease time.Duration) ([]postgres.ClaimedItem, error) {
+	if o.done.Load() {
+		return nil, nil
 	}
+	items, err := o.migrationStore.ClaimItems(ctx, jobID, max, lease)
+	if len(items) > 0 {
+		o.done.Store(true)
+	}
+	return items, err
 }
 
 // Two workers (two API replicas) share a job: every file is copied once.
@@ -595,8 +631,9 @@ func (c *countingPuts) Put(ctx context.Context, key string, r io.Reader, size in
 }
 
 // Pause stops new copies, resume goes on, cancel leaves moved files moved
-// and the others where they were. The bandwidth limit slows the job down
-// enough to act on it, and is checked on the way.
+// and the others where they were. The bandwidth limit is checked on the
+// first file; every later copy waits at a gate once written, so the test
+// acts on the job at known points however fast or slow the machine is.
 func TestIntegration_StorageMove_PauseResumeCancel(t *testing.T) {
 	f := newMoveFixture(t)
 	ctx := context.Background()
@@ -608,7 +645,32 @@ func TestIntegration_StorageMove_PauseResumeCancel(t *testing.T) {
 	}
 	// 128 KiB/s for the job: each 96 KiB file takes about 0.75 s.
 	job := f.createJob(b, files, jobOpts{concurrency: 1, bandwidth: 128 * 1024})
-	r := f.runner(StorageMigrationConfig{})
+	var copies atomic.Int64
+	arrived, permit := make(chan int64), make(chan struct{})
+	r := f.runner(StorageMigrationConfig{afterCopy: func(ctx context.Context, it postgres.ClaimedItem) error {
+		if copies.Add(1) == 1 {
+			return nil
+		}
+		select {
+		case arrived <- it.ID:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case <-permit:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}})
+	atGate := func(what string) {
+		t.Helper()
+		select {
+		case <-arrived:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("no copy reached the gate %s", what)
+		}
+	}
 	began := time.Now()
 	stop := start(r)
 	defer stop()
@@ -617,17 +679,36 @@ func TestIntegration_StorageMove_PauseResumeCancel(t *testing.T) {
 		t.Fatalf("the first 96 KiB file moved in %s under a 128 KiB/s limit", el)
 	}
 
+	// The second file is being copied when the job is paused: that copy
+	// finishes, then nothing moves.
+	atGate("after the first file")
 	if _, err := f.repo.Pause(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The copy in progress finishes; then nothing moves.
-	deadline := time.Now().Add(10 * time.Second)
-	for r.inflightFor(job.ID) > 0 && time.Now().Before(deadline) {
+	permit <- struct{}{}
+	deadline := time.Now().Add(30 * time.Second)
+	for r.inflightFor(job.ID) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the copy in progress did not finish after the pause")
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	paused, _ := f.repo.GetJob(ctx, job.ID)
-	time.Sleep(1200 * time.Millisecond)
-	still, _ := f.repo.GetJob(ctx, job.ID)
+	paused, err := f.repo.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.State != postgres.JobPaused || paused.MovedItems != 2 {
+		t.Fatalf("after the pause: %s, moved %d, want paused with 2 moved", paused.State, paused.MovedItems)
+	}
+	select {
+	case id := <-arrived:
+		t.Fatalf("item %d was copied while the job was paused", id)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	still, err := f.repo.GetJob(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if still.State != postgres.JobPaused || still.MovedItems != paused.MovedItems {
 		t.Fatalf("moved while paused: %d -> %d (%s)", paused.MovedItems, still.MovedItems, still.State)
 	}
@@ -638,13 +719,17 @@ func TestIntegration_StorageMove_PauseResumeCancel(t *testing.T) {
 	if _, err := f.repo.Resume(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
+	atGate("after the resume")
+	permit <- struct{}{}
 	f.waitJob(job.ID, 30*time.Second, func(j *postgres.MigrationJob) bool { return j.MovedItems >= still.MovedItems+1 })
 
+	// The fourth file is being copied when the job is cancelled.
+	atGate("before the cancel")
 	if _, err := f.repo.Cancel(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	end := f.waitJob(job.ID, 30*time.Second, finished)
-	if end.State != postgres.JobCancelled || end.MovedItems < 2 || end.MovedItems+end.CancelledItems != 8 || end.CancelledItems == 0 {
+	if end.State != postgres.JobCancelled || end.MovedItems != 3 || end.CancelledItems != 5 {
 		t.Fatalf("after cancel: %+v", end)
 	}
 	moved := 0
