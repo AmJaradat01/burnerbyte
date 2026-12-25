@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.32.1 (December 2026) — No licensing wording in the app's pages
 
 ### Changed
 - **The app's pages no longer mention licensing.** The license is stated in LICENSE, NOTICE and the README.
