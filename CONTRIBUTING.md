@@ -319,7 +319,10 @@ When the image scan reports a new advisory, or to move to a newer commit:
    previous image, switch, and check the objects, their ETags and downloads in
    the app. Note in UPGRADING.md whether going back is safe.
 
-## License
+## Licensing of contributions
 
-By contributing, you agree that your contributions are licensed under the
-Apache License 2.0. See [LICENSE](LICENSE).
+BurnerByte is source-available under the [Elastic License 2.0](LICENSE). By
+submitting a contribution, you agree that it is licensed under the Elastic
+License 2.0, and that the maintainer may also license it under other terms,
+including commercial licenses. You confirm that you have the right to submit
+it on those terms.

@@ -14,6 +14,18 @@ the API. The [CHANGELOG](CHANGELOG.md) lists every change.
 When you skip releases, follow the steps of every release in between, oldest
 first.
 
+## 1.32.0
+
+- **License changed to the Elastic License 2.0.** BurnerByte is now
+  source-available under the Elastic License 2.0 instead of Apache-2.0.
+  Nothing changes for self-hosters: running BurnerByte on your own
+  infrastructure, for yourself or inside your company, stays free, and so do
+  copying and modifying it. Offering BurnerByte to third parties as a hosted
+  or managed service now needs written permission from the maintainer
+  (see [AUTHORS](AUTHORS)). Releases up to and including 1.31.1 remain under
+  Apache-2.0. The images now carry the `LICENSE` and `NOTICE` files in
+  `/usr/share/licenses/burnerbyte`. No configuration or data steps.
+
 ## 1.31.1
 
 - **Team attachment settings now apply.** A team's `attachments_enabled`
