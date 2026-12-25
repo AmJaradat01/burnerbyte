@@ -407,7 +407,16 @@ func (s *TeamService) ListMyTeamRoles(ctx context.Context, orgID, userID uuid.UU
 	return s.teamRepo.ListUserTeamRoles(ctx, orgID, userID)
 }
 
-func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input domain.UpdateTeamInput) (*domain.Team, error) {
+// ErrTeamAttachmentsRequireOrgPermission is returned when a caller without
+// org.domains.manage tries to change a team's attachments_enabled.
+var ErrTeamAttachmentsRequireOrgPermission = errors.New("forbidden: a team's attachments_enabled is controlled by the organization (requires org.domains.manage)")
+
+// UpdateTeam updates a team's name, description and settings. A team's
+// attachments_enabled overrides the domain and org policy for every inbox of
+// the team, so it is org-controlled like the assignment-level setting: unless
+// orgLevel is true (the caller holds org.domains.manage) a change to it is
+// rejected. Sending the value the team already has is not a change.
+func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input domain.UpdateTeamInput, orgLevel bool) (*domain.Team, error) {
 	team, err := s.teamRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -429,6 +438,9 @@ func (s *TeamService) UpdateTeam(ctx context.Context, orgID, id uuid.UUID, input
 		in := input.Settings
 		if in == nil {
 			in = &domain.TeamSettings{}
+		}
+		if !orgLevel && changesTeamAttachments(in, &team.Settings) {
+			return nil, ErrTeamAttachmentsRequireOrgPermission
 		}
 		if err := s.applyTeamSettings(ctx, orgID, &team.Settings, in, input.ClearMaxInboxesPerDomain); err != nil {
 			return nil, err
@@ -507,6 +519,29 @@ func (s *TeamService) applyTeamSettings(ctx context.Context, orgID uuid.UUID, cu
 	}
 	*cur = merged
 	return nil
+}
+
+// attachmentsSetting normalises a stored attachments_enabled value: unset and
+// "inherit" are the same setting.
+func attachmentsSetting(v *string) string {
+	if v == nil || *v == "" {
+		return "inherit"
+	}
+	return *v
+}
+
+// changesTeamAttachments reports whether a settings patch changes the team's
+// attachments_enabled. An invalid value is left to applyTeamSettings, which
+// rejects it as a validation error.
+func changesTeamAttachments(in, cur *domain.TeamSettings) bool {
+	if in.AttachmentsEnabled == nil {
+		return false
+	}
+	switch v := attachmentsSetting(in.AttachmentsEnabled); v {
+	case "inherit", "enabled", "disabled":
+		return v != attachmentsSetting(cur.AttachmentsEnabled)
+	}
+	return false
 }
 
 func (s *TeamService) DeleteTeam(ctx context.Context, orgID, id uuid.UUID) error {

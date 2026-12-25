@@ -200,22 +200,32 @@ func (h *TeamHandler) UpdateTeam(w http.ResponseWriter, r *http.Request) {
 	if checkTeamPermission(w, r, orgID, id, "team.settings.manage") {
 		return
 	}
-	beforeTeam, _ := h.svc.GetTeam(r.Context(), orgID, id)
-
 	var input domain.UpdateTeamInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	team, err := h.svc.UpdateTeam(r.Context(), orgID, id, input)
+	// A team's attachments_enabled is org-controlled (org.domains.manage),
+	// like the assignment-level setting; the rest of the team's settings
+	// are the team lead's (team.settings.manage). A permission lookup that
+	// failed answers 500 rather than refusing an org admin's change.
+	orgLevel := false
+	if input.Settings != nil && input.Settings.AttachmentsEnabled != nil && !denyScopeSilently(r, "org.domains.manage") {
+		if orgLevel, err = RBAC.OrgPermission(r, orgID, "org.domains.manage"); err != nil {
+			writeInternalError(w, err)
+			return
+		}
+	}
+	beforeTeam, _ := h.svc.GetTeam(r.Context(), orgID, id)
+	team, err := h.svc.UpdateTeam(r.Context(), orgID, id, input, orgLevel)
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	meta := map[string]any{"name": input.Name}
 	if beforeTeam != nil {
-		meta["before"] = map[string]any{"name": beforeTeam.Name}
-		meta["after"] = map[string]any{"name": team.Name}
+		meta["before"] = map[string]any{"name": beforeTeam.Name, "settings": beforeTeam.Settings}
+		meta["after"] = map[string]any{"name": team.Name, "settings": team.Settings}
 	}
 	auditRecordEnhanced(r, orgID, "team.updated", "team", id, team.Name, meta)
 	writeJSON(w, http.StatusOK, team)

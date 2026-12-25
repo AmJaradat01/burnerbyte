@@ -68,7 +68,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
     <>
       {parts.map((p, i) =>
         p.match ? (
-          <mark key={i} className="rounded-sm bg-amber-200/80 px-0.5 text-foreground">{p.text}</mark>
+          <mark key={i} className="rounded-sm bg-warning/20 px-0.5 text-foreground">{p.text}</mark>
         ) : (
           <span key={i}>{p.text}</span>
         ),

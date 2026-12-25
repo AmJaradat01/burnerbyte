@@ -14,33 +14,23 @@ import { toast } from "sonner";
 import { Activity, TriangleExclamationPoint, CircleCheck, Clock, Key, LoaderCircle, Lock, Mail, Monitor, Play, Save, Settings, Users } from "lucide-react";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { SectionHeading } from "./section-heading";
+import { PLATFORM_SETTINGS_KEYS, platformSettingsPatch, type PlatformSettingsForm } from "@/lib/platform-settings";
 
 export function PlatformSettingsCard() {
   const { data, isLoading } = useQuery({
     queryKey: ["admin-platform"],
-    queryFn: () => api.get<{
-      allow_registration: boolean; email_verification: boolean;
-      password_min_length: number; password_require_upper: boolean; password_require_lower: boolean;
-      password_require_number: boolean; password_require_special: boolean;
-      lockout_max_attempts: number; lockout_duration_mins: number;
-      timezone: string; date_format: string; time_format: string;
-      default_inbox_ttl: string; max_inbox_ttl: string;
-      max_attachment_size_mb: number; max_domains: number; max_teams: number; max_inboxes_per_domain: number;
-      max_sessions_per_user: number;
-      demo_enabled: boolean;
-      demo_configured: boolean;
-    }>("/admin/platform"),
+    queryFn: () => api.get<PlatformSettingsForm & { demo_configured: boolean }>("/admin/platform"),
     staleTime: 300_000,
   });
   const qc = useQueryClient();
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<PlatformSettingsForm>({
     allow_registration: true, email_verification: true,
     password_min_length: 8, password_require_upper: true, password_require_lower: true,
     password_require_number: true, password_require_special: true,
     lockout_max_attempts: 5, lockout_duration_mins: 15,
     timezone: "UTC", date_format: "YYYY-MM-DD", time_format: "24h",
     default_inbox_ttl: "", max_inbox_ttl: "",
-    max_attachment_size_mb: 0, max_domains: 0, max_teams: 0, max_inboxes_per_domain: 0,
+    max_attachment_size_mb: 10, max_domains: 10, max_teams: 10, max_inboxes_per_domain: 100,
     max_sessions_per_user: 5,
     demo_enabled: false,
   });
@@ -51,17 +41,19 @@ export function PlatformSettingsCard() {
   const [syncedData, setSyncedData] = useState<typeof data | null>(null);
   if (data !== syncedData) {
     setSyncedData(data);
-    if (data) setForm(data);
+    if (data) setForm(Object.fromEntries(PLATFORM_SETTINGS_KEYS.map((k) => [k, data[k]])) as unknown as PlatformSettingsForm);
   }
 
   const set = <K extends keyof typeof form>(k: K, v: typeof form[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const dirty = !!data && (Object.keys(form) as (keyof typeof form)[]).some((k) => form[k] !== data[k]);
+  const patch = data ? platformSettingsPatch(data, form) : null;
+  const dirty = !!patch;
   useUnsavedChanges(dirty);
 
   const save = async () => {
     setSaving(true);
     try {
-      await api.put("/admin/platform", form);
+      if (!patch) return;
+      await api.put("/admin/platform", patch);
       qc.invalidateQueries({ queryKey: ["admin-platform"] });
       toast.success("Platform settings saved");
     } catch (err) {
@@ -147,7 +139,7 @@ export function PlatformSettingsCard() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label className="text-xs">Max failed attempts</Label>
-                <Input type="number" min={1} max={50} value={form.lockout_max_attempts} onChange={(e) => set("lockout_max_attempts", Number(e.target.value) || 5)} className="h-8" />
+                <Input type="number" min={1} max={100} value={form.lockout_max_attempts} onChange={(e) => set("lockout_max_attempts", Number(e.target.value) || 5)} className="h-8" />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Lockout duration (min)</Label>
@@ -219,23 +211,24 @@ export function PlatformSettingsCard() {
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Max inbox TTL</Label>
-                <Input value={form.max_inbox_ttl} onChange={(e) => set("max_inbox_ttl", e.target.value)} placeholder="24h" className="h-8 font-mono text-xs" />
+                <Input value={form.max_inbox_ttl} onChange={(e) => set("max_inbox_ttl", e.target.value)} placeholder="No limit" aria-describedby="max-inbox-ttl-help" className="h-8 font-mono text-xs" />
+                <p id="max-inbox-ttl-help" className="text-[11px] text-muted-foreground">Empty or 0 means no limit.</p>
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Max attachment (MB)</Label>
-                <Input type="number" min={0} value={form.max_attachment_size_mb} onChange={(e) => set("max_attachment_size_mb", Number(e.target.value) || 0)} className="h-8" />
+                <Input type="number" min={1} max={100} value={form.max_attachment_size_mb} onChange={(e) => set("max_attachment_size_mb", Number(e.target.value) || 0)} className="h-8" />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Max domains</Label>
-                <Input type="number" min={0} value={form.max_domains} onChange={(e) => set("max_domains", Number(e.target.value) || 0)} className="h-8" />
+                <Input type="number" min={1} value={form.max_domains} onChange={(e) => set("max_domains", Number(e.target.value) || 0)} className="h-8" />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Max teams</Label>
-                <Input type="number" min={0} value={form.max_teams} onChange={(e) => set("max_teams", Number(e.target.value) || 0)} className="h-8" />
+                <Input type="number" min={1} value={form.max_teams} onChange={(e) => set("max_teams", Number(e.target.value) || 0)} className="h-8" />
               </div>
               <div className="space-y-1">
                 <Label className="text-xs">Max inboxes/domain</Label>
-                <Input type="number" min={0} value={form.max_inboxes_per_domain} onChange={(e) => set("max_inboxes_per_domain", Number(e.target.value) || 0)} className="h-8" />
+                <Input type="number" min={1} value={form.max_inboxes_per_domain} onChange={(e) => set("max_inboxes_per_domain", Number(e.target.value) || 0)} className="h-8" />
               </div>
             </div>
           </div>
@@ -295,7 +288,7 @@ export function PlatformSettingsCard() {
 
         <div className="border-t pt-5 flex items-center justify-between">
           <p className="text-xs text-muted-foreground">Changes take effect immediately after save.</p>
-          <Button onClick={save} disabled={saving} size="sm" className="gap-2">
+          <Button onClick={save} disabled={saving || !dirty} size="sm" className="gap-2">
             {saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-4 w-4" />}
             {saving ? "Saving…" : "Save Platform Settings"}
           </Button>

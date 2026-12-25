@@ -1,5 +1,6 @@
 "use client";
 
+import { LoaderCircle } from "lucide-react";
 import { useOnline } from "@/hooks/use-online";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -24,9 +25,10 @@ export function OfflineBanner() {
   if (reconnecting) {
     return (
       <div
-        className="fixed top-0 inset-x-0 z-[100] bg-amber-100 text-amber-900 text-center text-sm py-2"
+        className="fixed top-0 inset-x-0 z-[100] flex items-center justify-center gap-2 border-b border-warning/30 bg-warning-tint text-warning-foreground text-sm py-2"
         role="status"
       >
+        <LoaderCircle className="h-4 w-4 text-warning motion-safe:animate-spin" aria-hidden="true" />
         Reconnecting to the server… You are still signed in.
       </div>
     );

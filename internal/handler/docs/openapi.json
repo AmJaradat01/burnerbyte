@@ -3,7 +3,7 @@
   "info": {
     "title": "BurnerByte API",
     "description": "Self-hosted temporary email platform API\n\nEvery database statement of a request has a time limit (`database.statement_timeout`, 30 seconds by default). A request whose statement runs out of time is cancelled and answers `503` with code `query_timeout` and a `Retry-After` header, on any endpoint. The heavy read endpoints (analytics ranges and their export, the audit logs and their export, system stats, Stored files and its totals, storage usage) are reports: they run on a small pool of their own and must finish their database work within `database.reports_statement_timeout` (60 seconds by default), waiting for a connection included; they document the `503` response explicitly.",
-    "version": "1.31.0",
+    "version": "1.31.1",
     "license": {
       "name": "Apache 2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -291,7 +291,7 @@
           },
           "secret_unavailable": {
             "type": "boolean",
-            "description": "The stored secret cannot be used to sign: it is encrypted and the server's encryption key is missing or changed, or it is ciphertext that lost its encryption flag (migration 000059 rolled back and applied again) and no configured key opens it. Deliveries are skipped, and the webhook cannot be turned on (409), until the key is configured or the secret is rotated. Rotating clears it."
+            "description": "The stored secret cannot be used to sign: it is encrypted and the server's encryption key is missing or changed, or it is stored as ciphertext without its encryption flag and no configured key opens it. Deliveries are skipped, and the webhook cannot be turned on (409), until the key is configured or the secret is rotated. Rotating clears it."
           },
           "created_at": {
             "type": "string",
@@ -381,7 +381,13 @@
             "type": "object",
             "properties": {
               "attachments_enabled": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "enabled",
+                  "disabled",
+                  "inherit"
+                ],
+                "description": "Overrides the team, domain and organization setting for this team on this domain. Changing it requires org.domains.manage."
               },
               "max_inbox_ttl": {
                 "type": "string"
@@ -827,12 +833,12 @@
             "type": "string",
             "nullable": true,
             "enum": [
-              "true",
-              "false",
+              "enabled",
+              "disabled",
               "inherit",
               null
             ],
-            "description": "\"inherit\" or null removes the override."
+            "description": "Whether mail to the team's inboxes keeps its attachments, on every domain of the team. Resolved most specific first: the domain assignment, the team, the domain, the organization, then the platform default. \"inherit\" or null removes the override. Changing it requires org.domains.manage (403 otherwise); sending the current value is not a change."
           },
           "max_inbox_ttl": {
             "type": "string",
@@ -2041,7 +2047,7 @@
       },
       "SetupStorageInput": {
         "type": "object",
-        "description": "The wizard's storage step. Leave it out, or send kind bundled, to keep the bundled storage (MinIO from the minio: configuration, or a local directory). Any other kind is checked against the SSRF guard and tested for real before setup is committed; it is saved and made active in the setup transaction. The flat fields (provider, endpoint, access_key, secret_key, bucket, region, use_ssl) are the 1.29 form, still accepted: provider minio or s3.",
+        "description": "The wizard's storage step. Leave it out, or send kind bundled, to keep the bundled storage (MinIO from the minio: configuration, or a local directory). Any other kind is checked against the SSRF guard and tested for real before setup is committed; it is saved and made active in the setup transaction. The flat fields (provider, endpoint, access_key, secret_key, bucket, region, use_ssl) are an alternative form for provider minio or s3.",
         "properties": {
           "kind": {
             "type": "string",
@@ -2807,7 +2813,7 @@
       },
       "WebhookEventPayload": {
         "type": "object",
-        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and the legacy X-BurnerByte-Signature.",
+        "description": "Body of every webhook delivery (POST, application/json). Delivery is at least once: an event can reach an endpoint more than once (smtpd re-sends an email.received event whose delivery a crash or restart cut short, and failed attempts are retried). Every copy of one event carries the same `id` and a byte-identical body, so receivers de-duplicate on `id` (also sent as the X-BurnerByte-Event-ID header). Headers: X-BurnerByte-Event (event name), X-BurnerByte-Event-ID (the event id), X-BurnerByte-Delivery-ID (`<event id>:<webhook id>`, the same for every attempt and redelivery to one webhook), X-BurnerByte-Timestamp (Unix seconds this attempt was signed), X-BurnerByte-Signature-V1 (`v1=` + hex HMAC-SHA256 of `timestamp.body`; a comma-separated list during a secret rotation's overlap) and X-BurnerByte-Signature (hex HMAC-SHA256 of the body alone, with the current secret; it does not cover the timestamp).",
         "properties": {
           "id": {
             "type": "string",
@@ -3091,6 +3097,105 @@
           "auto_disabled",
           "secret_unavailable"
         ]
+      },
+      "PlatformSettingsUpdate": {
+        "type": "object",
+        "description": "Every field is optional. A field that is absent keeps its current value; a field that is present is applied; an invalid value is refused with 400 and nothing changes. The settings are stored and loaded again at startup, where they take precedence over the config file and environment.",
+        "properties": {
+          "allow_registration": {
+            "type": "boolean"
+          },
+          "email_verification": {
+            "type": "boolean"
+          },
+          "password_min_length": {
+            "type": "integer",
+            "minimum": 6,
+            "maximum": 128
+          },
+          "password_require_upper": {
+            "type": "boolean"
+          },
+          "password_require_lower": {
+            "type": "boolean"
+          },
+          "password_require_number": {
+            "type": "boolean"
+          },
+          "password_require_special": {
+            "type": "boolean"
+          },
+          "lockout_max_attempts": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "lockout_duration_mins": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone name. \"\" means UTC."
+          },
+          "date_format": {
+            "type": "string",
+            "enum": [
+              "",
+              "YYYY-MM-DD",
+              "DD/MM/YYYY",
+              "MM/DD/YYYY"
+            ],
+            "description": "\"\" means YYYY-MM-DD."
+          },
+          "time_format": {
+            "type": "string",
+            "enum": [
+              "",
+              "24h",
+              "12h"
+            ],
+            "description": "\"\" means 24h."
+          },
+          "default_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration from 1m to 365 days (8760h)."
+          },
+          "max_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration from 1m to 365 days (8760h). \"\", \"0\" or \"0s\" (or the number 0) removes the limit."
+          },
+          "max_attachment_size_mb": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "max_domains": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "max_teams": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "max_inboxes_per_domain": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "max_sessions_per_user": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "demo_enabled": {
+            "type": "boolean",
+            "description": "Overrides demo.enabled (DEMO_ENABLED) once saved."
+          }
+        }
       }
     },
     "parameters": {
@@ -3307,7 +3412,7 @@
           "Admin"
         ],
         "deprecated": true,
-        "summary": "Retired: storage settings moved",
+        "summary": "Moved: storage is managed under /admin/storage/providers",
         "description": "Storage is managed by the platform owner under /admin/storage/providers. Always answers 410 with code moved.",
         "responses": {
           "410": {
@@ -3428,6 +3533,20 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "A field has an invalid value"
+          }
+        },
+        "description": "Changes the fields present in the body and stores the result. Absent fields keep their value; an explicit 0 for max_inbox_ttl removes the limit; an invalid value answers 400 and changes nothing. GET reports a removed limit as \"\".",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformSettingsUpdate"
+              }
+            }
           }
         }
       }
@@ -6545,7 +6664,7 @@
             "description": "The address is already a member, or already has a pending invite to this organization (a pending invite is never replaced: resend or revoke it), or the inviting account was deleted while the invite was being created."
           }
         },
-        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the legacy team_id/team_role) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
+        "description": "Requires org.members.invite and the right to grant org_role. Each team role the invite assigns (team_assignments, or the single team_id/team_role pair) must be one the inviter could grant directly: up to their own rank in that team, or any role when their org role holds org.teams.manage. The email domain must be able to receive mail; see defaults.invite_mx_check.",
         "requestBody": {
           "required": true,
           "content": {
@@ -7142,9 +7261,12 @@
         "responses": {
           "200": {
             "description": "Team updated"
+          },
+          "403": {
+            "description": "Missing team.settings.manage, or settings.attachments_enabled changed without org.domains.manage"
           }
         },
-        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain.",
+        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain. Requires team.settings.manage; changing settings.attachments_enabled also requires org.domains.manage.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8381,7 +8503,7 @@
           "Webhooks"
         ],
         "summary": "Rotate the signing secret",
-        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. Rotating is also how a webhook whose `secret_unavailable` is true recovers: the new secret is readable, so the webhook can be turned on again (rotate it without an overlap: the unreadable secret cannot sign one). The legacy `X-BurnerByte-Signature` header is signed with the current secret only.",
+        "description": "Replaces the webhook's signing secret and returns the webhook with the new secret, shown this once. Requires `team.webhooks.manage` (the permission that manages the webhook). With `overlap`, deliveries until `previous_secret_expires_at` carry `X-BurnerByte-Signature-V1: v1=<new>,v1=<old>`; receivers accept a request when any `v1=` entry matches the secret they hold, so they can switch secrets without rejecting events. Without an overlap the old secret stops signing at once. Rotating again ends an earlier overlap. Rotating is also how a webhook whose `secret_unavailable` is true recovers: the new secret is readable, so the webhook can be turned on again (rotate it without an overlap: the unreadable secret cannot sign one). The `X-BurnerByte-Signature` header (body only) is signed with the current secret only.",
         "parameters": [
           {
             "$ref": "#/components/parameters/orgId"
@@ -8808,7 +8930,7 @@
           "Auth"
         ],
         "summary": "Re-authenticate with a linked SSO provider",
-        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>` added to its query. `return_to` must be exactly one of the listed values (anything else, including other settings sections, extra query parameters or other hosts, is 400); it is kept with the server-side state and never read from the callback. Settings pages are named as the settings page addresses its sections, `/settings?section=<key>`. The 1.30.0 values `/settings` and `/settings/storage` were removed in 1.31.0 and are refused with 400. Not available to API keys.",
+        "description": "For accounts that confirm sensitive actions with a recent sign-in (no password). Starts a sign-in with a provider already linked to the caller, asking the provider to authenticate the user again (prompt=login, max_age=0). Sets the `sso_state`/`sso_origin` cookies (call with credentials) and returns the provider URL to navigate to. The callback accepts only an identity already linked to the caller, records the sign-in time on the caller's current session and redirects to the page named by `return_to` (default /profile/delete) with `?reauth=ok` or `?reauth_error=<message>` added to its query. `return_to` must be exactly one of the listed values (anything else, including other settings sections, extra query parameters or other hosts, is 400); it is kept with the server-side state and never read from the callback. Settings pages are named as the settings page addresses its sections, `/settings?section=<key>`. Not available to API keys.",
         "parameters": [
           {
             "name": "provider",
@@ -8871,7 +8993,7 @@
                       "/settings?section=files"
                     ],
                     "default": "/profile/delete",
-                    "description": "App page to return to after the provider, matched exactly. Settings sections are named `/settings?section=<key>`; `/settings` and `/settings/storage` are no longer accepted."
+                    "description": "App page to return to after the provider, matched exactly. Settings sections are named `/settings?section=<key>`."
                   }
                 }
               }
