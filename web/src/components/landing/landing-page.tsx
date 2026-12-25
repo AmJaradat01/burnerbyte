@@ -124,7 +124,6 @@ export function LandingPage() {
         <div className="border-b border-border">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-2.5 font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground sm:px-8">
             <span className="truncate">Self-hosted mail infrastructure</span>
-            <span className="shrink-0 text-foreground/70">Source-available</span>
           </div>
         </div>
 
@@ -298,7 +297,7 @@ export function LandingPage() {
                 Your servers. Your data. No exceptions.
               </h2>
               <p className={cn("mt-5 max-w-lg text-pretty leading-relaxed", dark.body)}>BurnerByte runs entirely on infrastructure you control. No inbox contents, no addresses, and no metadata ever reach a third party. Every administrative action is written to an audit trail your security team can defend.</p>
-              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>Source-available · Self-hosted · No telemetry · Your domains</p>
+              <p className={cn("mt-8 font-mono text-xs", dark.dim)}>Self-hosted · No telemetry · Your domains</p>
               <a
                 href={docsUrl("self-hosting/production")}
                 target="_blank"
@@ -393,7 +392,7 @@ export function LandingPage() {
           </div>
           <div className="mt-10 flex flex-col gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <p>
-              {"©"} {year} BurnerByte. Source-available, self-hosted temporary email platform.
+              {"©"} {year} BurnerByte. Self-hosted temporary email platform.
             </p>
           </div>
         </div>
