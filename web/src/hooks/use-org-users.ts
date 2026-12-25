@@ -1,9 +1,10 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { deactivateMember } from "@/lib/member-actions";
-import type { Invite, Membership, PaginatedResponse, User } from "@/types";
+import { adminUsersQuery, type UsersFilter } from "@/components/settings/users/user-model";
+import type { AdminUserList, Invite, Membership } from "@/types";
 
 /**
  * Requests and cache updates of the Users & Members settings section. The
@@ -22,9 +23,9 @@ export interface InvitePayload {
 }
 
 export const usersKeys = {
-  adminUsers: (page: number) => ["admin-users", page] as const,
+  adminUsers: (orgId: string, page: number, search: string, filter: UsersFilter) => ["admin-users", orgId, page, search, filter] as const,
   allAdminUsers: ["admin-users"] as const,
-  members: (orgId: string, page: number) => ["org-members", orgId, page] as const,
+  members: (orgId: string, page: number, search = "") => ["org-members", orgId, page, search] as const,
   allMembers: ["org-members"] as const,
   invites: (orgId: string) => ["org-invites", orgId] as const,
   ssoStatus: ["sso-status"] as const,
@@ -37,19 +38,31 @@ function refreshPeople(qc: QueryClient) {
   qc.invalidateQueries({ queryKey: usersKeys.allAdminUsers });
 }
 
-/** Every platform user, a page at a time (system admins only). */
-export function useAdminUsers(page: number, enabled: boolean) {
+/**
+ * A page of the platform users matching the search and the filter, each with
+ * their membership in orgId (system admins only). The search runs on the
+ * server, so a match on any page is found. While the next search or page
+ * loads, the previous rows stay (isPlaceholderData) rather than blanking.
+ */
+export function useAdminUsers(orgId: string, page: number, search: string, filter: UsersFilter, enabled: boolean) {
   return useQuery({
-    queryKey: usersKeys.adminUsers(page),
-    queryFn: () => api.get<PaginatedResponse<User>>("/admin/users", { page: String(page), per_page: "50" }),
+    queryKey: usersKeys.adminUsers(orgId, page, search, filter),
+    queryFn: () => api.get<AdminUserList>("/admin/users", adminUsersQuery(orgId, page, search, filter)),
+    placeholderData: keepPreviousData,
     enabled,
   });
 }
 
-export function useOrgMembers(orgId: string, page: number) {
+/** A page of the organization's members, narrowed on the server by search. */
+export function useOrgMembers(orgId: string, page: number, search = "", enabled = true) {
+  const text = search.trim();
   return useQuery({
-    queryKey: usersKeys.members(orgId, page),
-    queryFn: () => api.get<{ data: Membership[]; total: number; total_pages?: number }>(`/orgs/${orgId}/members`, { page: String(page), per_page: String(MEMBERS_PER_PAGE) }),
+    queryKey: usersKeys.members(orgId, page, text),
+    queryFn: () => api.get<{ data: Membership[]; total: number; total_pages?: number }>(`/orgs/${orgId}/members`, {
+      page: String(page), per_page: String(MEMBERS_PER_PAGE), ...(text ? { search: text } : {}),
+    }),
+    placeholderData: keepPreviousData,
+    enabled,
   });
 }
 
@@ -75,12 +88,13 @@ export function useEnabledSSOProviders(): SSOStatusProvider[] {
   return (data?.providers ?? []).filter((p) => p.enabled);
 }
 
-/** Changes a member's organization role (the role select in the table). */
+/** Changes a member's organization role (the role select in the table). The
+ *  platform list carries the role too, so both lists are refreshed. */
 export function useChangeMemberRole(orgId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: string }) => api.patch(`/orgs/${orgId}/members/${userId}`, { role }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: usersKeys.allMembers }); },
+    onSuccess: () => refreshPeople(qc),
   });
 }
 

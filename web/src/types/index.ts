@@ -272,6 +272,29 @@ export interface PaginatedResponse<T> {
   total_pages: number;
 }
 
+/** A row of GET /admin/users: the user, with their membership in the
+ *  organization asked for (org_id) when they are a member. */
+export interface AdminUser extends User {
+  org_role?: string;
+  membership_id?: string;
+  member_created_at?: string;
+}
+
+/** Size of each filter of the platform user list over the users the search
+ *  matches; members and non_members only when an org_id was given. */
+export interface UserListCounts {
+  members?: number;
+  non_members?: number;
+  unverified: number;
+  system_admins: number;
+}
+
+/** GET /admin/users: a page of the users matching search and filter; total
+ *  and total_pages count every match. */
+export interface AdminUserList extends PaginatedResponse<AdminUser> {
+  counts: UserListCounts;
+}
+
 /** What deactivating a member did to their sign-in sessions. */
 export type SessionsStatus = "revoked" | "retained" | "failed";
 
