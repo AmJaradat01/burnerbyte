@@ -66,16 +66,16 @@ describe("team settings", () => {
   const before = { name: "Eng", description: "", attachments: "inherit", maxTTL: "24h" };
 
   it("is valid when the TTL override is removed", () => {
-    const body = teamSettingsPatch(before, { name: "Platform", description: "Core", attachments: "false", maxTTL: "" });
+    const body = teamSettingsPatch(before, { name: "Platform", description: "Core", attachments: "disabled", maxTTL: "" });
     expect(body?.settings?.max_inbox_ttl).toBeNull();
     valid("UpdateTeamInput", body);
   });
 
   it("is valid for every attachments choice", () => {
-    for (const attachments of ["true", "false"]) {
+    for (const attachments of ["enabled", "disabled", "inherit"]) {
       valid("UpdateTeamInput", teamSettingsPatch(before, { ...before, attachments, maxTTL: "48h" }));
     }
-    valid("UpdateTeamInput", teamSettingsPatch({ ...before, attachments: "true" }, before));
+    valid("UpdateTeamInput", teamSettingsPatch({ ...before, attachments: "enabled" }, before));
   });
 });
 
