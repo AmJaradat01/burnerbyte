@@ -1002,3 +1002,43 @@ func TestIntegration_StorageMove_ProtectsCopiesInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A claim never takes more items than the job's concurrency leaves free,
+// however many are due and however many the worker could take.
+func TestIntegration_StorageMove_ClaimKeepsToConcurrency(t *testing.T) {
+	f := newMoveFixture(t)
+	ctx := context.Background()
+	src, dst := buildMoveProvider(t, "local"), buildMoveProvider(t, "local")
+	a, b := f.addProvider("A", src), f.addProvider("B", dst)
+	var files []movedFile
+	for i := 0; i < 8; i++ {
+		files = append(files, f.addFile(a, 100+i))
+	}
+	job := f.createJob(b, files, jobOpts{concurrency: 2})
+	if _, _, err := f.repo.StartJob(ctx, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	for round, want := range []int{2, 0, 2, 0} {
+		items, err := f.repo.ClaimItems(ctx, job.ID, 8, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != want {
+			t.Fatalf("round %d: claimed %d items, want %d", round, len(items), want)
+		}
+		for _, it := range items {
+			if seen[it.ID] || it.Attempts != 1 {
+				t.Fatalf("round %d: item %d claimed again (attempt %d)", round, it.ID, it.Attempts)
+			}
+			seen[it.ID] = true
+		}
+		if want == 0 {
+			// The two claimed are done with: the next two are free to go.
+			if _, err := f.pool.Exec(ctx, `UPDATE storage_migration_items SET state = 'moved', finished_at = NOW(), claimed_until = NULL, claim_token = NULL
+			  WHERE job_id = $1 AND state = 'copying'`, job.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
