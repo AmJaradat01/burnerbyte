@@ -3435,7 +3435,8 @@
           "200": {
             "description": "OK"
           }
-        }
+        },
+        "description": "Replaces the platform settings and stores them; they apply at once and are loaded again at startup, where they take precedence over the config file and environment (demo_enabled over DEMO_ENABLED, for example). A number left at 0, or a TTL left empty or zero, keeps the value the server runs with."
       }
     },
     "/admin/roles": {
