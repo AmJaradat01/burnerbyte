@@ -2,7 +2,7 @@ package worker
 
 import (
 	"context"
-	"log/slog"
+	"fmt"
 
 	"github.com/amjaradat01/burnerbyte/internal/realtime"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
@@ -18,8 +18,9 @@ func AdminStatsJob(analyticsRepo *postgres.AnalyticsRepo, hub *realtime.AdminHub
 
 		stats, err := analyticsRepo.GetSystemStats(ctx)
 		if err != nil {
-			slog.Error("admin stats broadcast: failed to get stats", "error", err)
-			return nil // Don't fail the worker
+			// The manager logs it (at warning level when the query ran out
+			// of time) and the next tick tries again.
+			return fmt.Errorf("admin stats broadcast: %w", err)
 		}
 
 		hub.Broadcast(map[string]any{
