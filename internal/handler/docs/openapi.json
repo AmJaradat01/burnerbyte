@@ -7081,11 +7081,24 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Narrows the list to teams whose name contains this text (case-insensitive; %, _ and \\ match themselves). Surrounding spaces are ignored. At most 200 characters; longer text is refused with 400.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Team list"
+          },
+          "400": {
+            "description": "search longer than 200 characters"
           },
           "403": {
             "description": "Not a member of the organization, or an API key"
@@ -7985,11 +7998,24 @@
           },
           {
             "$ref": "#/components/parameters/perPage"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Narrows the list to members whose email address or display name contains this text (case-insensitive; %, _ and \\ match themselves). Surrounding spaces are ignored. At most 200 characters; longer text is refused with 400.",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Members list"
+          },
+          "400": {
+            "description": "search longer than 200 characters"
           }
         }
       }

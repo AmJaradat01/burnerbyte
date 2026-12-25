@@ -88,7 +88,8 @@ install.
   `GET /orgs/{orgId}/members` takes `search`; the API key and webhook lists
   add a `summary` of the whole list. Without the new parameters the lists
   are what they were. A `search` longer than 200 characters is refused
-  with 400.
+  with 400, on these lists and on the team list and team member list,
+  whose `search` now also matches `%`, `_` and `\` literally.
 - **Deprecated SSO return paths.** `return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
   as `/settings?section=general`, `/settings?section=storage` and
   `/settings?section=files`, matched exactly. The 1.30.0 values `/settings`

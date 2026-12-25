@@ -125,7 +125,7 @@ func (r *TeamRepo) ListByOrg(ctx context.Context, orgID uuid.UUID, opts ListTeam
 
 	if opts.Search != "" {
 		where += fmt.Sprintf(" AND t.name ILIKE $%d", argIdx)
-		args = append(args, "%"+opts.Search+"%")
+		args = append(args, "%"+likeEscape(opts.Search)+"%")
 		argIdx++
 	}
 
@@ -186,7 +186,7 @@ func (r *TeamRepo) ListByUserMembership(ctx context.Context, orgID, userID uuid.
 
 	if opts.Search != "" {
 		where += fmt.Sprintf(" AND t.name ILIKE $%d", argIdx)
-		args = append(args, "%"+opts.Search+"%")
+		args = append(args, "%"+likeEscape(opts.Search)+"%")
 		argIdx++
 	}
 
@@ -306,7 +306,7 @@ func (r *TeamRepo) ListMembersFiltered(ctx context.Context, teamID uuid.UUID, op
 	}
 	if opts.Search != "" {
 		where += fmt.Sprintf(" AND (u.email ILIKE $%d OR u.display_name ILIKE $%d)", argIdx, argIdx)
-		args = append(args, "%"+opts.Search+"%")
+		args = append(args, "%"+likeEscape(opts.Search)+"%")
 		argIdx++
 	}
 
