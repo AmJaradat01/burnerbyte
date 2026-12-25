@@ -17,12 +17,33 @@
 // the 1440x900 viewport at device scale factor 2, i.e. 2880x1800 pixels.
 
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
+const { chromium } = loadPlaywright();
+
+// Playwright is not a dependency of the web app. It is found next to this
+// script (a local install) or among the global npm packages, which Node does
+// not search on its own unless NODE_PATH points there.
+function loadPlaywright() {
+  const from = [import.meta.url];
+  try {
+    from.push(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "noop.js"));
+  } catch {
+    // npm not on PATH: only the local install can be used.
+  }
+  for (const f of from) {
+    try {
+      return createRequire(f)("playwright");
+    } catch {
+      // not installed there
+    }
+  }
+  console.error("capture-screenshots: Playwright not found. Install it with `npm i -g playwright && npx playwright install chromium`.");
+  process.exit(1);
+}
 
 const BASE = (process.env.BASE_URL || "http://localhost:3000").replace(/\/$/, "");
 const EMAIL = process.env.DEMO_EMAIL || "morgan@acme.test";
@@ -169,20 +190,32 @@ async function main() {
     await shot(page, name);
   }
 
+  // Settings sections are pages of their own (/settings?section=…), listed
+  // in the settings navigation.
   if (wanted("settings")) {
-    await go(page, "/settings");
-    await page.getByRole("tab", { name: /System/ }).click();
+    await go(page, "/settings?section=system");
     await settle(page, 1200);
     await shot(page, "settings");
   }
 
   if (wanted("roles")) {
-    await go(page, "/settings");
-    await page.getByRole("tab", { name: /^Roles$/ }).click();
+    await go(page, "/settings?section=roles");
     // Org roles: the custom "Auditor" role next to the built-in ones, with
     // each role's share of the permissions it can hold.
     await settle(page, 1200);
     await shot(page, "roles");
+  }
+
+  if (wanted("storage")) {
+    // The seeded owner is the platform owner: the providers with their
+    // usage, after a connection test of the first one so its last test is
+    // fresh. Escape dismisses the test's notification.
+    await go(page, "/settings?section=storage");
+    await page.getByRole("button", { name: /^Test$/ }).first().click().catch(() => {});
+    await page.waitForTimeout(3000);
+    await page.keyboard.press("Escape");
+    await settle(page, 1200);
+    await shot(page, "storage");
   }
 
   // Sign out, so repeated runs do not pile up sessions for the demo user.
