@@ -209,7 +209,7 @@ func (s *InboxService) CreateInbox(ctx context.Context, teamID, domainID, userID
 
 	// Resolve TTL via settings cascade (including team-level override). The
 	// default can never exceed the effective max, whatever the settings say.
-	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, defaults)
+	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.teamRepo, defaults)
 	defaultTTL, maxTTL := resolver.ResolveInboxTTLs(ctx, assignment.ID, teamSettings)
 	ttl := defaultTTL
 	ttlStr := defaultTTL.String() // store the resolved duration for renewal
@@ -478,7 +478,7 @@ func (s *InboxService) ExtendTTL(ctx context.Context, id, userID uuid.UUID, exte
 		return nil, ErrInboxExpired
 	}
 
-	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.cfg.RuntimeDefaults())
+	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.teamRepo, s.cfg.RuntimeDefaults())
 
 	var ext time.Duration
 	if extension == "" {

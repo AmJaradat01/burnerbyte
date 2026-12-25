@@ -119,7 +119,7 @@ func main() {
 	}
 	attachmentSvc := service.NewAttachmentService(attachmentRepo, emailRepo, inboxRepoPG, storageRT.Manager, cfg.Defaults.MaxAttachmentSizeMB, cfg.Defaults.PresignedURLTTL)
 	attachmentSvc.SetMaxSizeMBSource(func() int { return cfg.RuntimeDefaults().MaxAttachmentSizeMB })
-	settingsResolver := service.NewSettingsResolver(assignmentRepo, domainRepo, orgRepo, cfg.Defaults)
+	settingsResolver := service.NewSettingsResolver(assignmentRepo, domainRepo, orgRepo, postgres.NewTeamRepo(pool), cfg.Defaults)
 
 	// SMTP components
 	publisher := realtime.NewPublisher(rdb)

@@ -632,223 +632,198 @@ func (h *AdminHandler) MigrateAuth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, user)
 }
 
+// PlatformSettings is the body of GET and PUT /admin/platform: the stored
+// platform settings and, read-only, whether the demo IDs are configured.
 type PlatformSettings struct {
-	AllowRegistration    bool   `json:"allow_registration"`
-	EmailVerification    bool   `json:"email_verification"`
-	PasswordMinLength    int    `json:"password_min_length"`
-	PasswordRequireUpper bool   `json:"password_require_upper"`
-	PasswordRequireLower bool   `json:"password_require_lower"`
-	PasswordRequireNum   bool   `json:"password_require_number"`
-	PasswordRequireSpec  bool   `json:"password_require_special"`
-	LockoutMaxAttempts   int    `json:"lockout_max_attempts"`
-	LockoutDurationMins  int    `json:"lockout_duration_mins"`
-	Timezone             string `json:"timezone"`
-	DateFormat           string `json:"date_format"`
-	TimeFormat           string `json:"time_format"`
-	DefaultInboxTTL      string `json:"default_inbox_ttl"`
-	MaxInboxTTL          string `json:"max_inbox_ttl"`
-	MaxAttachmentSizeMB  int    `json:"max_attachment_size_mb"`
-	MaxDomains           int    `json:"max_domains"`
-	MaxTeams             int    `json:"max_teams"`
-	MaxInboxesPerDomain  int    `json:"max_inboxes_per_domain"`
-	MaxSessionsPerUser   int    `json:"max_sessions_per_user"`
-	DemoEnabled          bool   `json:"demo_enabled"`
-	DemoConfigured       bool   `json:"demo_configured"`
+	config.PlatformSettings
+	DemoConfigured bool `json:"demo_configured"`
 }
 
 func (h *AdminHandler) GetPlatformSettings(w http.ResponseWriter, r *http.Request) {
-	d := h.cfg.RuntimeDefaults()
-	pw := h.cfg.PasswordPolicy()
-	lk := h.cfg.LockoutPolicy()
-	tz := d.Timezone
-	df := d.DateFormat
-	tf := d.TimeFormat
-	ps := PlatformSettings{
-		AllowRegistration:    d.AllowRegistration,
-		EmailVerification:    h.cfg.EmailVerificationEnabled(),
-		PasswordMinLength:    pw.MinLength,
-		PasswordRequireUpper: pw.RequireUppercase,
-		PasswordRequireLower: pw.RequireLowercase,
-		PasswordRequireNum:   pw.RequireNumber,
-		PasswordRequireSpec:  pw.RequireSpecial,
-		LockoutMaxAttempts:   lk.MaxAttempts,
-		LockoutDurationMins:  int(lk.Duration.Minutes()),
-		DefaultInboxTTL:      d.DefaultInboxTTL.String(),
-		MaxInboxTTL:          d.MaxInboxTTL.String(),
-		MaxAttachmentSizeMB:  d.MaxAttachmentSizeMB,
-		MaxDomains:           d.MaxDomains,
-		MaxTeams:             d.MaxTeams,
-		MaxInboxesPerDomain:  d.MaxInboxesPerDomain,
-		MaxSessionsPerUser:   d.MaxSessionsPerUser,
-		DemoEnabled:          h.cfg.DemoEnabled(),
-		DemoConfigured:       h.cfg.DemoConfigured(),
+	ps := PlatformSettings{PlatformSettings: h.cfg.PlatformSettings(), DemoConfigured: h.cfg.DemoConfigured()}
+	if ps.Timezone == "" {
+		ps.Timezone = "UTC"
 	}
-	if tz == "" {
-		tz = "UTC"
+	if ps.DateFormat == "" {
+		ps.DateFormat = "YYYY-MM-DD"
 	}
-	if df == "" {
-		df = "YYYY-MM-DD"
+	if ps.TimeFormat == "" {
+		ps.TimeFormat = "24h"
 	}
-	if tf == "" {
-		tf = "24h"
-	}
-	if ps.DefaultInboxTTL == "0s" {
-		ps.DefaultInboxTTL = ""
-	}
-	if ps.MaxInboxTTL == "0s" {
-		ps.MaxInboxTTL = ""
-	}
-	ps.Timezone = tz
-	ps.DateFormat = df
-	ps.TimeFormat = tf
 	writeJSON(w, http.StatusOK, ps)
 }
 
+// PlatformSettingsUpdate is the body of PUT /admin/platform. Every field is
+// optional: a field that is absent keeps its current value, one that is
+// present is applied, and an invalid value is refused with 400. 0 (or "",
+// "0s") for max_inbox_ttl removes the limit; no other number accepts 0.
+type PlatformSettingsUpdate struct {
+	AllowRegistration    *bool      `json:"allow_registration"`
+	EmailVerification    *bool      `json:"email_verification"`
+	PasswordMinLength    *int       `json:"password_min_length"`
+	PasswordRequireUpper *bool      `json:"password_require_upper"`
+	PasswordRequireLower *bool      `json:"password_require_lower"`
+	PasswordRequireNum   *bool      `json:"password_require_number"`
+	PasswordRequireSpec  *bool      `json:"password_require_special"`
+	LockoutMaxAttempts   *int       `json:"lockout_max_attempts"`
+	LockoutDurationMins  *int       `json:"lockout_duration_mins"`
+	Timezone             *string    `json:"timezone"`
+	DateFormat           *string    `json:"date_format"`
+	TimeFormat           *string    `json:"time_format"`
+	DefaultInboxTTL      *string    `json:"default_inbox_ttl"`
+	MaxInboxTTL          *ttlOrZero `json:"max_inbox_ttl"`
+	MaxAttachmentSizeMB  *int       `json:"max_attachment_size_mb"`
+	MaxDomains           *int       `json:"max_domains"`
+	MaxTeams             *int       `json:"max_teams"`
+	MaxInboxesPerDomain  *int       `json:"max_inboxes_per_domain"`
+	MaxSessionsPerUser   *int       `json:"max_sessions_per_user"`
+	DemoEnabled          *bool      `json:"demo_enabled"`
+}
+
+// ttlOrZero is a duration string, or the number 0 for "no limit".
+type ttlOrZero string
+
+func (t *ttlOrZero) UnmarshalJSON(b []byte) error {
+	if string(b) == "0" {
+		*t = "0s"
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return err
+	}
+	*t = ttlOrZero(s)
+	return nil
+}
+
+var (
+	platformDateFormats = map[string]bool{"": true, "YYYY-MM-DD": true, "DD/MM/YYYY": true, "MM/DD/YYYY": true}
+	platformTimeFormats = map[string]bool{"": true, "24h": true, "12h": true}
+)
+
+// apply validates in and writes it over cur. It returns the first problem
+// as a client error message.
+func (in PlatformSettingsUpdate) apply(cur *config.PlatformSettings) string {
+	setBool := func(dst *bool, v *bool) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	setInt := func(dst *int, v *int, name string, lo, hi int) string {
+		if v == nil {
+			return ""
+		}
+		if *v < lo || *v > hi {
+			return fmt.Sprintf("%s must be between %d and %d", name, lo, hi)
+		}
+		*dst = *v
+		return ""
+	}
+	setBool(&cur.AllowRegistration, in.AllowRegistration)
+	setBool(&cur.EmailVerification, in.EmailVerification)
+	setBool(&cur.PasswordRequireUpper, in.PasswordRequireUpper)
+	setBool(&cur.PasswordRequireLower, in.PasswordRequireLower)
+	setBool(&cur.PasswordRequireNum, in.PasswordRequireNum)
+	setBool(&cur.PasswordRequireSpec, in.PasswordRequireSpec)
+	setBool(&cur.DemoEnabled, in.DemoEnabled)
+	for _, f := range []struct {
+		dst      *int
+		v        *int
+		name     string
+		lo, high int
+	}{
+		{&cur.PasswordMinLength, in.PasswordMinLength, "password_min_length", 6, 128},
+		{&cur.LockoutMaxAttempts, in.LockoutMaxAttempts, "lockout_max_attempts", 1, 100},
+		{&cur.LockoutDurationMins, in.LockoutDurationMins, "lockout_duration_mins", 1, 1440},
+		{&cur.MaxSessionsPerUser, in.MaxSessionsPerUser, "max_sessions_per_user", 1, 100},
+		{&cur.MaxAttachmentSizeMB, in.MaxAttachmentSizeMB, "max_attachment_size_mb", 1, 100},
+		{&cur.MaxDomains, in.MaxDomains, "max_domains", 1, 10000},
+		{&cur.MaxTeams, in.MaxTeams, "max_teams", 1, 10000},
+		{&cur.MaxInboxesPerDomain, in.MaxInboxesPerDomain, "max_inboxes_per_domain", 1, 100000},
+	} {
+		if msg := setInt(f.dst, f.v, f.name, f.lo, f.high); msg != "" {
+			return msg
+		}
+	}
+	if in.Timezone != nil {
+		if _, err := time.LoadLocation(*in.Timezone); err != nil {
+			return "timezone must be an IANA time zone name, such as Europe/Berlin"
+		}
+		cur.Timezone = *in.Timezone
+	}
+	if in.DateFormat != nil {
+		if !platformDateFormats[*in.DateFormat] {
+			return "date_format must be YYYY-MM-DD, DD/MM/YYYY or MM/DD/YYYY"
+		}
+		cur.DateFormat = *in.DateFormat
+	}
+	if in.TimeFormat != nil {
+		if !platformTimeFormats[*in.TimeFormat] {
+			return "time_format must be 24h or 12h"
+		}
+		cur.TimeFormat = *in.TimeFormat
+	}
+	const maxTTL = 365 * 24 * time.Hour
+	if in.DefaultInboxTTL != nil {
+		d, err := time.ParseDuration(*in.DefaultInboxTTL)
+		if err != nil || d < time.Minute || d > maxTTL {
+			return "default_inbox_ttl must be a duration between 1m and 365 days"
+		}
+		cur.DefaultInboxTTL = d.String()
+	}
+	if in.MaxInboxTTL != nil {
+		v := string(*in.MaxInboxTTL)
+		if v == "" || v == "0" {
+			v = "0s"
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 || d > maxTTL {
+			return "max_inbox_ttl must be 0 (no limit) or a duration up to 365 days"
+		}
+		if d > 0 && d < time.Minute {
+			return "max_inbox_ttl must be at least 1m, or 0 for no limit"
+		}
+		cur.MaxInboxTTL = ""
+		if d > 0 {
+			cur.MaxInboxTTL = d.String()
+		}
+	}
+	return ""
+}
+
 func (h *AdminHandler) UpdatePlatformSettings(w http.ResponseWriter, r *http.Request) {
-	var input PlatformSettings
+	var input PlatformSettingsUpdate
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	// ── Validate and clamp numeric settings ──
-	if input.PasswordMinLength < 6 {
-		input.PasswordMinLength = 6
-	}
-	if input.PasswordMinLength > 128 {
-		writeError(w, http.StatusBadRequest, "password_min_length must not exceed 128")
+	// The request changes only the fields it carries. What is saved is the
+	// whole result, what the server runs with, so a restart restores
+	// exactly these settings.
+	before := h.cfg.PlatformSettings()
+	effective := before
+	if msg := input.apply(&effective); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if input.LockoutMaxAttempts < 1 {
-		input.LockoutMaxAttempts = 1
-	}
-	if input.LockoutMaxAttempts > 100 {
-		writeError(w, http.StatusBadRequest, "lockout_max_attempts must not exceed 100")
-		return
-	}
-	if input.LockoutDurationMins < 1 {
-		input.LockoutDurationMins = 1
-	}
-	if input.LockoutDurationMins > 1440 {
-		writeError(w, http.StatusBadRequest, "lockout_duration_mins must not exceed 1440 (24 hours)")
-		return
-	}
-	if input.MaxSessionsPerUser < 1 || input.MaxSessionsPerUser > 100 {
-		writeError(w, http.StatusBadRequest, "max_sessions_per_user must be between 1 and 100")
-		return
-	}
-	if input.MaxAttachmentSizeMB < 0 || input.MaxAttachmentSizeMB > 100 {
-		writeError(w, http.StatusBadRequest, "max_attachment_size_mb must be between 0 and 100")
-		return
-	}
-	if input.MaxDomains < 0 || input.MaxDomains > 10000 {
-		writeError(w, http.StatusBadRequest, "max_domains must be between 0 and 10000")
-		return
-	}
-	if input.MaxTeams < 0 || input.MaxTeams > 10000 {
-		writeError(w, http.StatusBadRequest, "max_teams must be between 0 and 10000")
-		return
-	}
-	if input.MaxInboxesPerDomain < 0 || input.MaxInboxesPerDomain > 100000 {
-		writeError(w, http.StatusBadRequest, "max_inboxes_per_domain must be between 0 and 100000")
-		return
-	}
-
-	// Capture before state via synchronized snapshots
-	pwBefore := h.cfg.PasswordPolicy()
-	lkBefore := h.cfg.LockoutPolicy()
-	dBefore := h.cfg.RuntimeDefaults()
-	before := map[string]any{
-		"allow_registration":       dBefore.AllowRegistration,
-		"email_verification":       h.cfg.EmailVerificationEnabled(),
-		"password_min_length":      pwBefore.MinLength,
-		"password_require_upper":   pwBefore.RequireUppercase,
-		"password_require_lower":   pwBefore.RequireLowercase,
-		"password_require_number":  pwBefore.RequireNumber,
-		"password_require_special": pwBefore.RequireSpecial,
-		"lockout_max_attempts":     lkBefore.MaxAttempts,
-		"lockout_duration_mins":    int(lkBefore.Duration.Minutes()),
-		"max_sessions_per_user":    dBefore.MaxSessionsPerUser,
-	}
-
-	// Validate duration fields before any mutation
-	var parsedDefaultTTL time.Duration
-	var hasDefaultTTL bool
-	if input.DefaultInboxTTL != "" {
-		d, err := time.ParseDuration(input.DefaultInboxTTL)
-		if err != nil || d < 0 || d > 365*24*time.Hour {
-			writeError(w, http.StatusBadRequest, "default_inbox_ttl must be between 0 and 365 days")
-			return
-		}
-		parsedDefaultTTL = d
-		hasDefaultTTL = true
-	}
-	var parsedMaxTTL time.Duration
-	var hasMaxTTL bool
-	if input.MaxInboxTTL != "" {
-		d, err := time.ParseDuration(input.MaxInboxTTL)
-		if err != nil || d < 0 || d > 365*24*time.Hour {
-			writeError(w, http.StatusBadRequest, "max_inbox_ttl must be between 0 and 365 days")
-			return
-		}
-		parsedMaxTTL = d
-		hasMaxTTL = true
-	}
-
-	if err := h.sysConfig.Set(r.Context(), "platform", input); err != nil {
+	if err := h.sysConfig.Set(r.Context(), "platform", effective.Stored()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save")
 		return
 	}
-	// Apply to running config under the shared config lock, so the services
-	// that read these fields never observe a torn update.
-	h.cfg.WriteLocked(func(c *config.Config) {
-		c.Defaults.AllowRegistration = input.AllowRegistration
-		c.EmailVerification.Enabled = input.EmailVerification
-		c.Password.MinLength = input.PasswordMinLength
-		c.Password.RequireUppercase = input.PasswordRequireUpper
-		c.Password.RequireLowercase = input.PasswordRequireLower
-		c.Password.RequireNumber = input.PasswordRequireNum
-		c.Password.RequireSpecial = input.PasswordRequireSpec
-		c.Lockout.MaxAttempts = input.LockoutMaxAttempts
-		c.Lockout.Duration = time.Duration(input.LockoutDurationMins) * time.Minute
-		c.Defaults.Timezone = input.Timezone
-		c.Defaults.DateFormat = input.DateFormat
-		c.Defaults.TimeFormat = input.TimeFormat
-		if hasDefaultTTL {
-			c.Defaults.DefaultInboxTTL = parsedDefaultTTL
-		}
-		if hasMaxTTL {
-			c.Defaults.MaxInboxTTL = parsedMaxTTL
-		}
-		c.Defaults.MaxAttachmentSizeMB = input.MaxAttachmentSizeMB
-		c.Defaults.MaxDomains = input.MaxDomains
-		c.Defaults.MaxTeams = input.MaxTeams
-		c.Defaults.MaxInboxesPerDomain = input.MaxInboxesPerDomain
-		c.Defaults.MaxSessionsPerUser = input.MaxSessionsPerUser
-		c.Demo.Enabled = input.DemoEnabled
-	})
-
-	after := map[string]any{
-		"allow_registration":       input.AllowRegistration,
-		"email_verification":       input.EmailVerification,
-		"password_min_length":      input.PasswordMinLength,
-		"password_require_upper":   input.PasswordRequireUpper,
-		"password_require_lower":   input.PasswordRequireLower,
-		"password_require_number":  input.PasswordRequireNum,
-		"password_require_special": input.PasswordRequireSpec,
-		"lockout_max_attempts":     input.LockoutMaxAttempts,
-		"lockout_duration_mins":    input.LockoutDurationMins,
-		"max_sessions_per_user":    input.MaxSessionsPerUser,
-	}
+	// Applied under the shared config lock, so the services that read these
+	// fields never observe a torn update.
+	h.cfg.ApplyPlatformSettings(effective.Stored())
 
 	auditRecordEnhanced(r, uuid.Nil, "admin.platform_settings_updated", "platform", uuid.Nil, "platform", map[string]any{
-		"allow_registration":    input.AllowRegistration,
-		"email_verification":    input.EmailVerification,
-		"password_min_length":   input.PasswordMinLength,
-		"lockout_max_attempts":  input.LockoutMaxAttempts,
-		"lockout_duration_mins": input.LockoutDurationMins,
+		"allow_registration":    effective.AllowRegistration,
+		"email_verification":    effective.EmailVerification,
+		"password_min_length":   effective.PasswordMinLength,
+		"lockout_max_attempts":  effective.LockoutMaxAttempts,
+		"lockout_duration_mins": effective.LockoutDurationMins,
+		"demo_enabled":          effective.DemoEnabled,
 		"before":                before,
-		"after":                 after,
+		"after":                 effective,
 	})
 	writeJSON(w, http.StatusOK, map[string]string{"message": "platform settings updated"})
 }

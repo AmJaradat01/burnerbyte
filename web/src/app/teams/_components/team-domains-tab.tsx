@@ -253,7 +253,7 @@ function EditAssignmentDialog({ orgId, teamId, assignment, orgLevel, onDone }: {
             <Select value={form.attachments} onValueChange={(v) => setForm({ ...form, attachments: v })} disabled={!orgLevel}>
               <SelectTrigger aria-label="Attachments"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="inherit">Inherit from domain</SelectItem>
+                <SelectItem value="inherit">Inherit from team</SelectItem>
                 <SelectItem value="enabled">Enabled</SelectItem>
                 <SelectItem value="disabled">Disabled</SelectItem>
               </SelectContent>

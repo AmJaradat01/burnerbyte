@@ -272,6 +272,7 @@ func TestProperty_SettingsCascade_MaxInboxesPerDomain(t *testing.T) {
 			postgres.NewDomainAssignmentRepo(db),
 			postgres.NewDomainRepo(db),
 			postgres.NewOrgRepo(db),
+			postgres.NewTeamRepo(db),
 			config.DefaultsConfig{MaxInboxesPerDomain: def},
 		)
 

@@ -37,7 +37,7 @@ func installFlakyAdminRBAC(t *testing.T, okLookups int32, orgID uuid.UUID) {
 	prev := RBAC
 	t.Cleanup(func() { RBAC = prev })
 	cache, err := rbac.NewPermissionCache(context.Background(), stubRoles{org: []rbac.Role{
-		{Value: "admin", Rank: 2, Permissions: []string{"org.view", "org.teams.manage", "org.domains.manage", "team.domains.manage"}},
+		{Value: "admin", Rank: 2, Permissions: []string{"org.view", "org.teams.manage", "org.domains.manage", "team.domains.manage", "team.settings.manage"}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +79,19 @@ func TestUpdateAssignment_PermissionLookupFailureIs500(t *testing.T) {
 	rec := httptest.NewRecorder()
 	(&DomainAssignmentHandler{}).UpdateAssignment(rec, orgRouteReq(http.MethodPatch, "/orgs/x/teams/y/domains/z",
 		`{"access_level":"full"}`, map[string]string{"orgId": orgID.String(), "teamId": teamID.String(), "domainId": uuid.NewString()}))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// A team's attachments_enabled needs org.domains.manage. When that lookup
+// fails the update answers 500 instead of refusing an org admin's change.
+func TestUpdateTeam_AttachmentsPermissionLookupFailureIs500(t *testing.T) {
+	orgID, teamID := uuid.New(), uuid.New()
+	installFlakyAdminRBAC(t, 1, orgID) // the team check passes, the org-level lookup fails
+	rec := httptest.NewRecorder()
+	(&TeamHandler{}).UpdateTeam(rec, orgRouteReq(http.MethodPatch, "/orgs/x/teams/y",
+		`{"settings":{"attachments_enabled":"disabled"}}`, map[string]string{"orgId": orgID.String(), "teamId": teamID.String()}))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d, want 500 (%s)", rec.Code, rec.Body.String())
 	}
