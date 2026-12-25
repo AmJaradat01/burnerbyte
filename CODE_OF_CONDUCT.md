@@ -55,8 +55,9 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainers by opening a confidential issue on the
-project. All complaints will be reviewed and investigated promptly and fairly.
+reported privately to the maintainer at the email address listed in
+[AUTHORS](AUTHORS). All complaints will be reviewed and investigated promptly
+and fairly.
 
 Maintainers are obligated to respect the privacy and security of the reporter of
 any incident.

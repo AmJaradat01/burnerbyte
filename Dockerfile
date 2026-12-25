@@ -43,8 +43,8 @@ ENTRYPOINT ["api"]
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS smtpd
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 appuser
 COPY --from=builder /bin/smtpd /usr/local/bin/smtpd
-# Same local-storage fallback as the api image: if MinIO is unreachable at boot
-# the binary falls back to ./data/attachments, which must be writable by appuser.
+# /data/attachments is the default directory of local-disk attachment storage
+# (./data/attachments from the working directory /), writable by appuser.
 # /data/spool holds accepted mail until it is stored (smtp.spool_dir); compose
 # mounts a named volume there so it survives restarts and image upgrades.
 RUN mkdir -p /data/attachments /data/spool && chown appuser:appuser /data/attachments /data/spool

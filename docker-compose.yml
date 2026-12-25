@@ -381,7 +381,9 @@ services:
       BB_MINIO_BUCKET: ${MINIO_BUCKET:-burnerbyte}
       BB_MINIO_USE_SSL: "false"
     volumes:
-      # Fallback storage: api/smtpd write here if MinIO is unreachable at boot.
+      # Shared with smtpd: the directory for a local-disk storage provider
+      # (path /data/attachments). Unused while attachments are on MinIO or
+      # another remote provider.
       - attachments:/data/attachments
       - *secrets-ro
     depends_on:

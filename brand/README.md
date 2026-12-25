@@ -21,9 +21,6 @@ approximations:
 | `--background` | `oklch(0.984 0.004 265)` | `#F8FAFD` |
 | "Byte" tint on indigo | — | `#A9C2FF` |
 
-The favicon previously used `#4F46E5` (Tailwind's indigo) and the web manifest a
-warm `#fafaf8`; both were off-brand and are now corrected.
-
 ## Regenerating the PNGs
 
 The SVGs reference Geist, so exporting needs the font. Render them in a browser

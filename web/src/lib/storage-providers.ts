@@ -1,4 +1,5 @@
 import { ApiError } from "@/lib/api";
+import { docsUrl } from "@/lib/docs-url";
 import { errorMessage } from "@/lib/errors";
 
 /**
@@ -148,12 +149,10 @@ export function kindLabel(kind: string): string {
 }
 
 /** Where the permissions each provider needs are written up. */
-export const PROVIDER_DOCS_URL =
-  "https://github.com/AmJaradat01/burnerbyte/blob/main/UPGRADING.md#setting-up-each-kind-of-provider";
-export const STORAGE_OVERVIEW_DOCS_URL =
-  "https://github.com/AmJaradat01/burnerbyte/blob/main/UPGRADING.md#storage-providers-and-the-platform-owner";
+export const PROVIDER_DOCS_URL = `${docsUrl("concepts/storage")}#setting-up-each-provider`;
+export const STORAGE_OVERVIEW_DOCS_URL = `${docsUrl("concepts/storage")}#the-platform-owner`;
 
-/** What each kind's credential must be allowed to do (UPGRADING.md). */
+/** What each kind's credential must be allowed to do (see the storage docs). */
 export const KIND_PERMISSIONS: Record<StorageKind, string> = {
   minio: "A user whose policy allows listing the bucket and putting, getting and deleting its objects. The bundled stack's minio-init job creates one for its own bucket.",
   local: "A directory both the API and smtpd processes can write (a shared volume when they run in separate containers). System directories are refused.",
