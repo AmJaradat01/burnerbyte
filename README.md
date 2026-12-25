@@ -287,7 +287,7 @@ which are served at the root. 204 operations across 160 paths, in these groups:
 | Members | `/orgs/{orgId}/members` (`?search=`), `.../members/add`, `.../members/me`, `.../members/me/teams`, `.../members/search`, `.../members/{userId}`, `.../members/{userId}/deactivate` |
 | Invites | `/orgs/{orgId}/invites`, `.../invites/bulk`, `.../invites/{inviteId}`, `.../invites/{inviteId}/resend`, `/invites/{token}/preview`, `/invites/{token}/accept` |
 | Domains | `/orgs/{orgId}/domains`, `.../{domainId}/verify`, `.../{domainId}/impact`, `.../{domainId}/transfer`, `.../{domainId}/verification-history`, `.../bulk-verify`, `.../bulk-delete`, `.../bulk-assign`, `.../bulk-unassign` |
-| Teams | `/orgs/{orgId}/teams`, `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members`, `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
+| Teams | `/orgs/{orgId}/teams` (`?search=`), `.../{teamId}/archive`, `.../{teamId}/restore`, `.../{teamId}/leave`, `.../{teamId}/impact`, `.../{teamId}/transfer`, `.../{teamId}/inboxes`, `.../{teamId}/members` (`?search=`), `.../{teamId}/members/bulk-add`, `.../{teamId}/members/bulk-remove` |
 | Domain assignments | `/my/domains`, `/orgs/{orgId}/teams/{teamId}/domains`, `.../domains/{domainId}` |
 | Inboxes | `/inboxes` (`?search=`, `status=`, `domain_id=`, `team_id=`, `has_unread=`, `sort=`), `/inboxes/{id}`, `/inboxes/{id}/extend`, `/inboxes/bulk` |
 | Emails | `/inboxes/{id}/emails` (`?q=`, `read=`, `has_attachments=`, `received_from=`, `received_before=`, `sort=`), `/inboxes/{id}/emails/mark-all-read`, `/emails/{id}`, `/emails/{id}/attachments/{aid}`, `/emails/bulk` |
@@ -470,7 +470,7 @@ What each effect guarantees:
 
 ## Database
 
-72 migrations produce 45 tables, 118 indexes and 13 triggers. Migrations are
+73 migrations produce 45 tables, 119 indexes and 13 triggers. Migrations are
 applied by the `migrate` service in Docker, or by `make migrate-up` locally.
 
 <details>
