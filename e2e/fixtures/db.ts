@@ -1,9 +1,12 @@
 // The one place the suite writes to the database directly: standing in for
-// what a test cannot wait for. A domain is verified by MX and TXT records the
-// API looks up in public DNS, and the test domains (*.e2e.test) cannot have
-// any; an event is dead-lettered only after its effects have failed for a
-// day (workers.outbox_max_age). Everything else the suite does goes through
-// the API, SMTP or the browser.
+// what a test cannot wait for or cannot make through the API. A domain is
+// verified by MX and TXT records the API looks up in public DNS, and the test
+// domains (*.e2e.test) cannot have any; an event is dead-lettered only after
+// its effects have failed for a day (workers.outbox_max_age); and the API
+// creates one organization per install (POST /orgs refuses a second), while
+// an install that already holds several (from before that rule) shows the
+// organization switcher. Everything else the suite does goes through the
+// API, SMTP or the browser.
 
 import { expect } from "@playwright/test";
 import pg from "pg";
@@ -87,4 +90,15 @@ export async function deadLetterEmailEvent(emailId: string): Promise<string> {
   );
   if (r.rowCount !== 1) throw new Error(`outbox event ${eventId} not found`);
   return eventId;
+}
+
+/**
+ * Adds an organization row as an install with several organizations holds
+ * one: the bare organization, with no members, teams or settings. Its
+ * members, teams and everything in it are then made through the API (see
+ * World.secondOrg). Returns its id.
+ */
+export async function insertOrganization(name: string, slug: string): Promise<string> {
+  const r = await db().query("INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id", [name, slug]);
+  return r.rows[0].id as string;
 }
