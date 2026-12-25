@@ -6,13 +6,28 @@ operator has to do.
 
 ## 1.30.1
 
-Nothing to do for the upgrade itself. One change for API clients:
-`return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
-as `/settings?section=general`, `/settings?section=storage` and
-`/settings?section=files`, matched exactly. The 1.30.0 values `/settings` and
-`/settings/storage` are still accepted (and come back to the general and
-storage sections) so re-verifications started before the upgrade finish
-where they began; they will be refused from 1.31.0, so send the new values.
+- **Migration `000073`** adds a trigram index on `users` (address and display
+  name) for searching the user and member lists on the server. It is built
+  with `CREATE INDEX CONCURRENTLY`, so sign-ups and profile changes go on
+  while it builds; on 200,000 users it took about 6 seconds, and it brought a
+  search's count from a full scan (114 ms) to an index scan (under 10 ms). If
+  the build is interrupted it leaves an INVALID index: drop it
+  (`DROP INDEX CONCURRENTLY idx_users_search_trgm`) and run the migrations
+  again.
+- **For API clients, all additive:** `GET /admin/users` takes optional
+  `search`, `filter` and `org_id` parameters and adds `counts` (and, with
+  `org_id`, each row's `org_role`, `membership_id` and `member_created_at`);
+  `GET /orgs/{orgId}/members` takes `search`; the API key and webhook lists
+  add a `summary` of the whole list. Without the new parameters the lists
+  are what they were. A `search` longer than 200 characters is refused
+  with 400.
+- `return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
+  as `/settings?section=general`, `/settings?section=storage` and
+  `/settings?section=files`, matched exactly. The 1.30.0 values `/settings`
+  and `/settings/storage` are still accepted (and come back to the general
+  and storage sections) so re-verifications started before the upgrade
+  finish where they began; they will be refused from 1.31.0, so send the
+  new values.
 
 ## 1.30
 
