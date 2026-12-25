@@ -14,6 +14,30 @@ the API. The [CHANGELOG](CHANGELOG.md) lists every change.
 When you skip releases, follow the steps of every release in between, oldest
 first.
 
+## 1.31.1
+
+- **Team attachment settings now apply.** A team's `attachments_enabled`
+  takes effect, after the domain assignment's and before the domain's and
+  organization's. Migration 000074 removes every stored team value of
+  `enabled` (a team lead could have set it while it did nothing); stored
+  `disabled` values are kept and now stop attachments for that team's
+  inboxes. Review your teams' attachment settings after upgrading.
+- **Only org admins change a team's attachment setting.** Changing a team's
+  `attachments_enabled` requires `org.domains.manage`; a team lead gets `403`
+  for it. Team leads keep the other team settings.
+- **A saved `demo_enabled` overrides `DEMO_ENABLED`.** Platform settings saved
+  in Settings → System are now all restored at startup, the demo switch
+  included, and win over the config file and environment. Check the demo
+  switch in Settings → System after upgrading.
+- **`PUT /admin/platform` changes only the fields it is sent.** Absent fields
+  keep their value, `max_inbox_ttl` of `0` or `""` removes the limit, and an
+  out-of-range value (a quota of `0`, `password_min_length` below 6) is
+  refused with `400` instead of being adjusted. Upgrade the web app with the
+  API.
+- **Check `BB_PASSWORD_POLICY_BCRYPT_COST`.** Older copies of `.env.example`
+  set it to `10`; the default is `12`. If your `.env` came from one, remove
+  the line or set `12`. Existing password hashes keep working.
+
 ## 1.31.0
 
 - **SSO re-verification `return_to`.** `POST /auth/sso/{provider}/reauth`
