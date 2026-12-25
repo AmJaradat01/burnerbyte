@@ -31,16 +31,25 @@ func NewStorageDeletionRepo(db database.DBTX) *StorageDeletionRepo {
 // lease so a concurrent drainer (another API replica) skips them, and SKIP
 // LOCKED keeps two claims from blocking each other. If the claimant dies the
 // items simply become due again when the lease expires.
+//
+// The items are picked in a MATERIALIZED CTE, evaluated exactly once, and
+// then updated by key. As a sub-select of the UPDATE (`WHERE ... IN (SELECT
+// ... LIMIT n FOR UPDATE SKIP LOCKED)`) the limit is not guaranteed:
+// PostgreSQL may run the sub-select again, and each rescan skips the items
+// already leased and picks new ones, so one claim could take the whole
+// queue.
 func (r *StorageDeletionRepo) Claim(ctx context.Context, limit int, lease time.Duration) ([]StorageDeletionItem, error) {
 	rows, err := r.db.Query(ctx,
-		`UPDATE storage_deletion_queue q
-		    SET next_attempt_at = NOW() + make_interval(secs => $2)
-		  WHERE (q.provider_id, q.storage_key) IN (
+		`WITH picked AS MATERIALIZED (
 		        SELECT provider_id, storage_key FROM storage_deletion_queue
 		         WHERE next_attempt_at <= NOW()
 		         ORDER BY next_attempt_at
 		         LIMIT $1
 		         FOR UPDATE SKIP LOCKED)
+		 UPDATE storage_deletion_queue q
+		    SET next_attempt_at = NOW() + make_interval(secs => $2)
+		   FROM picked
+		  WHERE q.provider_id = picked.provider_id AND q.storage_key = picked.storage_key
 		RETURNING q.provider_id, q.storage_key, q.attempts`, limit, lease.Seconds())
 	if err != nil {
 		return nil, err

@@ -31,6 +31,16 @@ type StorageMigrationHandler struct {
 	base *StorageAdminHandler
 }
 
+// SetReports installs the reports middleware (see
+// StorageAdminHandler.SetReports).
+func (h *StorageMigrationHandler) SetReports(mw func(http.Handler) http.Handler) {
+	h.base.SetReports(mw)
+}
+
+func (h *StorageMigrationHandler) reportsMw() func(http.Handler) http.Handler {
+	return h.base.reportsMw()
+}
+
 // NewStorageMigrationHandler builds the handler; base supplies the
 // permission check and the re-verification of the storage admin API.
 func NewStorageMigrationHandler(svc *service.StorageMigrationService, base *StorageAdminHandler) *StorageMigrationHandler {
@@ -41,8 +51,8 @@ func NewStorageMigrationHandler(svc *service.StorageMigrationService, base *Stor
 // required a signed-in system admin. Starting a move tests the target's
 // connection first, so it shares the storage test limiter.
 func (h *StorageMigrationHandler) Routes(r chi.Router, rl *middleware.RateLimiter) {
-	r.Get("/admin/storage/files", h.Files)
-	r.Get("/admin/storage/files/totals", h.Totals)
+	r.With(h.reportsMw()).Get("/admin/storage/files", h.Files)
+	r.With(h.reportsMw()).Get("/admin/storage/files/totals", h.Totals)
 	r.Get("/admin/storage/files/orgs", h.Orgs)
 	r.Get("/admin/storage/files/inboxes", h.Inboxes)
 	r.Get("/admin/storage/migrations", h.List)

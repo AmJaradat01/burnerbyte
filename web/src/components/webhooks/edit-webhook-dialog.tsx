@@ -6,7 +6,7 @@ import { failureStreakLabel, webhookHealth } from "@/lib/webhook-health";
 import { useUpdateWebhook } from "@/hooks/use-webhooks";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { AlertTriangle, CheckCircle2, KeyRound, Link2, Pencil, XCircle } from "lucide-react";
+import { TriangleExclamationPoint, CircleCheck, KeyRound, LinkHorizontal, Pencil, CircleX } from "lucide-react";
 import type { Webhook } from "@/types";
 import { isValidWebhookUrl, toggleEvent } from "./event-info";
 import { EventSelector, UrlInput } from "./webhook-form-fields";
@@ -62,10 +62,10 @@ function EditStatusBanner({ webhook }: { webhook: Webhook }) {
     h.state === "idle" ? "bg-muted text-muted-foreground" :
     "bg-destructive/10 text-destructive";
   const Icon =
-    h.state === "disabled" || h.state === "auto-disabled" ? XCircle :
-    h.state === "healthy" ? CheckCircle2 :
-    h.state === "idle" ? Link2 :
-    h.state === "secret-unavailable" ? KeyRound : AlertTriangle;
+    h.state === "disabled" || h.state === "auto-disabled" ? CircleX :
+    h.state === "healthy" ? CircleCheck :
+    h.state === "idle" ? LinkHorizontal :
+    h.state === "secret-unavailable" ? KeyRound : TriangleExclamationPoint;
   const label =
     h.state === "auto-disabled" ? `Auto-disabled: ${webhook.disabled_reason}` :
     h.state === "disabled" ? "Disabled" :

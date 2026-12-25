@@ -25,7 +25,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { timeAgo } from "@/lib/time";
 import {
-  ArrowDownRight, ArrowUpRight, BarChart3, Clock, Globe, HardDrive,
+  ArrowDownRight, ArrowUpRight, ChartColumn, Clock, Globe, HardDrive,
   Inbox as InboxIcon, Key, Mail, Monitor, Plus, RefreshCw, Shield,
   TrendingUp, Users, Webhook,
 } from "lucide-react";
@@ -506,7 +506,7 @@ function AdminDashboard({ org, user, greeting }: { org: { id: string; name: stri
           { href: "/teams", icon: Users, label: "Teams" },
           { href: "/webhooks", icon: Webhook, label: "Webhooks" },
           { href: "/api-keys", icon: Key, label: "API Keys" },
-          { href: "/analytics", icon: BarChart3, label: "Analytics" },
+          { href: "/analytics", icon: ChartColumn, label: "Analytics" },
         ].map((item) => (
           <Link
             key={item.href}

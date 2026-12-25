@@ -2,8 +2,10 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -115,33 +117,163 @@ func (r *UserRepo) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-func (r *UserRepo) ListAll(ctx context.Context, page, perPage int) ([]domain.User, int, error) {
-	var total int
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&total)
+// Filters of the platform user list (GET /admin/users?filter=). Members and
+// non-members are relative to UserListOpts.OrgID.
+const (
+	UserFilterMembers      = "members"
+	UserFilterNonMembers   = "non_members"
+	UserFilterUnverified   = "unverified"
+	UserFilterSystemAdmins = "system_admins"
+)
+
+// UserListOpts selects a page of the platform user list. Search matches part
+// of the email address or display name (case-insensitive), or the whole user
+// id. OrgID, when set, joins each user's membership in that organization and
+// is required by the members and non-members filters.
+type UserListOpts struct {
+	Search  string
+	Filter  string
+	OrgID   *uuid.UUID
+	Page    int
+	PerPage int
+}
+
+// UserListCounts are the sizes of the user list's filters over the users the
+// search matches (the filter itself is not applied to them). Members and
+// NonMembers are only counted for an organization.
+type UserListCounts struct {
+	Members      *int `json:"members,omitempty"`
+	NonMembers   *int `json:"non_members,omitempty"`
+	Unverified   int  `json:"unverified"`
+	SystemAdmins int  `json:"system_admins"`
+}
+
+// AdminUser is a row of the platform user list: the user, and their
+// membership in the organization the list was asked for, if any.
+type AdminUser struct {
+	domain.User
+	OrgRole         *string    `json:"org_role,omitempty"`
+	MembershipID    *uuid.UUID `json:"membership_id,omitempty"`
+	MemberCreatedAt *time.Time `json:"member_created_at,omitempty"`
+}
+
+// MarshalJSON writes the user as domain.User does (whose own MarshalJSON
+// would otherwise be promoted and drop the membership) and adds the
+// membership fields.
+func (u AdminUser) MarshalJSON() ([]byte, error) {
+	user, err := json.Marshal(u.User)
 	if err != nil {
-		return nil, 0, fmt.Errorf("count users: %w", err)
+		return nil, err
 	}
-	offset := (page - 1) * perPage
+	membership, err := json.Marshal(struct {
+		OrgRole         *string    `json:"org_role,omitempty"`
+		MembershipID    *uuid.UUID `json:"membership_id,omitempty"`
+		MemberCreatedAt *time.Time `json:"member_created_at,omitempty"`
+	}{u.OrgRole, u.MembershipID, u.MemberCreatedAt})
+	if err != nil {
+		return nil, err
+	}
+	if len(membership) <= 2 || len(user) < 2 {
+		return user, nil
+	}
+	// {"id":…} + {"org_role":…} → {"id":…,"org_role":…}
+	out := append(user[:len(user)-1:len(user)-1], ',')
+	return append(out, membership[1:]...), nil
+}
+
+// userSearch adds the search of the user lists: part of the address or the
+// name (served by idx_users_search_trgm), or the whole user id.
+func userSearch(b *sqlBuilder, search string) {
+	if search == "" {
+		return
+	}
+	pattern := b.arg("%" + likeEscape(search) + "%")
+	match := "u.email ILIKE " + pattern + " OR u.display_name ILIKE " + pattern
+	if id, err := uuid.Parse(search); err == nil {
+		match += " OR u.id = " + b.arg(id)
+	}
+	b.add("(" + match + ")")
+}
+
+// List returns a page of the platform users matching opts, newest first, the
+// number of users matching the search and the filter (for the pagination),
+// and the size of each filter over the search's matches.
+func (r *UserRepo) List(ctx context.Context, opts UserListOpts) ([]AdminUser, int, UserListCounts, error) {
+	var counts UserListCounts
+	if opts.Page < 1 {
+		opts.Page = 1
+	}
+	opts.PerPage = domain.ClampPerPage(opts.PerPage)
+
+	b := &sqlBuilder{}
+	join := " LEFT JOIN org_memberships om ON FALSE"
+	if opts.OrgID != nil {
+		join = " LEFT JOIN org_memberships om ON om.user_id = u.id AND om.org_id = " + b.arg(*opts.OrgID)
+	}
+	userSearch(b, opts.Search)
+
+	filter := "TRUE"
+	switch opts.Filter {
+	case "":
+	case UserFilterMembers:
+		filter = "om.id IS NOT NULL"
+	case UserFilterNonMembers:
+		filter = "om.id IS NULL"
+	case UserFilterUnverified:
+		filter = "NOT u.email_verified"
+	case UserFilterSystemAdmins:
+		filter = "u.is_system_admin"
+	default:
+		return nil, 0, counts, fmt.Errorf("list users: unknown filter %q", opts.Filter)
+	}
+
+	var total, members, nonMembers int
+	err := r.db.QueryRow(ctx,
+		`SELECT COUNT(*) FILTER (WHERE `+filter+`),
+		        COUNT(*) FILTER (WHERE om.id IS NOT NULL),
+		        COUNT(*) FILTER (WHERE om.id IS NULL),
+		        COUNT(*) FILTER (WHERE NOT u.email_verified),
+		        COUNT(*) FILTER (WHERE u.is_system_admin)
+		 FROM users u`+join+b.clause(), b.args...).
+		Scan(&total, &members, &nonMembers, &counts.Unverified, &counts.SystemAdmins)
+	if err != nil {
+		return nil, 0, counts, fmt.Errorf("count users: %w", err)
+	}
+	if opts.OrgID != nil {
+		counts.Members, counts.NonMembers = &members, &nonMembers
+	}
+
+	if filter != "TRUE" {
+		b.add(filter)
+	}
+	limit := b.arg(opts.PerPage)
+	offset := b.arg((opts.Page - 1) * opts.PerPage)
 	rows, err := r.db.Query(ctx,
 		`SELECT u.id, u.email, u.display_name, u.sso_provider, u.sso_subject,
 		        u.is_system_admin, u.email_verified, u.password_changed_at, u.auth_method_lock, u.max_sessions, u.created_at, u.updated_at,
-		        (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at
-		 FROM users u ORDER BY u.created_at DESC LIMIT $1 OFFSET $2`, perPage, offset)
+		        (SELECT MAX(s.created_at) FROM sessions s WHERE s.user_id = u.id) AS last_login_at,
+		        om.role, om.id, om.created_at
+		 FROM users u`+join+b.clause()+`
+		 ORDER BY u.created_at DESC, u.id DESC LIMIT `+limit+` OFFSET `+offset, b.args...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("list users: %w", err)
+		return nil, 0, counts, fmt.Errorf("list users: %w", err)
 	}
 	defer rows.Close()
-	var users []domain.User
+	users := []AdminUser{}
 	for rows.Next() {
-		var u domain.User
+		var u AdminUser
 		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName,
 			&u.SSOProvider, &u.SSOSubject, &u.IsSystemAdmin, &u.EmailVerified,
-			&u.PasswordChangedAt, &u.AuthMethodLock, &u.MaxSessions, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt); err != nil {
-			return nil, 0, err
+			&u.PasswordChangedAt, &u.AuthMethodLock, &u.MaxSessions, &u.CreatedAt, &u.UpdatedAt, &u.LastLoginAt,
+			&u.OrgRole, &u.MembershipID, &u.MemberCreatedAt); err != nil {
+			return nil, 0, counts, err
 		}
 		users = append(users, u)
 	}
-	return users, total, nil
+	if err := rows.Err(); err != nil {
+		return nil, 0, counts, fmt.Errorf("list users: %w", err)
+	}
+	return users, total, counts, nil
 }
 
 func (r *UserRepo) scanOne(ctx context.Context, query string, args ...any) (*domain.User, error) {

@@ -21,7 +21,7 @@ import { ErrorState } from "@/components/error-state";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
 import { PullToRefreshIndicator } from "@/components/pull-to-refresh-indicator";
 import { Pagination } from "@/components/pagination";
-import { Check, ChevronDown, Clock, Copy, ExternalLink, Mail, RefreshCw, Search, Timer, Trash2, Zap } from "lucide-react";
+import { Check, ChevronDown, Clock, Copy, ExternalLink, Mail, RefreshCw, Search, Timer, Trash, Zap } from "lucide-react";
 import { copyToClipboard } from "@/lib/clipboard";
 import { myDomainLabel } from "@/lib/assignments";
 import { pickAssignment, readLastAssignment, rememberLastAssignment } from "@/lib/last-assignment";
@@ -260,7 +260,7 @@ function HomePage() {
                   <ConfirmDialog
                     trigger={
                       <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive hover:text-destructive">
-                        <Trash2 className="h-3 w-3" /> Delete all
+                        <Trash className="h-3 w-3" /> Delete all
                       </Button>
                     }
                     title={`Delete ${selectedIds.size} ${selectedIds.size === 1 ? "inbox" : "inboxes"}?`}
@@ -799,7 +799,7 @@ function InboxCard({ inbox, onExtend, onDelete, selected, onToggleSelect }: { in
           <ConfirmDialog
             trigger={
               <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label="Delete inbox">
-                <Trash2 className="h-3 w-3" />
+                <Trash className="h-3 w-3" />
               </Button>
             }
             title="Delete inbox?"
@@ -912,7 +912,7 @@ function InboxRow({ inbox, onExtend, onDelete, selected, onToggleSelect }: { inb
         <ConfirmDialog
           trigger={
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0 text-destructive hover:text-destructive" aria-label={`Delete ${addr}`}>
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash className="h-3.5 w-3.5" />
             </Button>
           }
           title="Delete inbox?"

@@ -12,7 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { AlertTriangle } from "lucide-react";
+import { TriangleExclamationPoint } from "lucide-react";
 import { HistorySentinel } from "@/lib/history-sentinel";
 import { setNavigationGuard } from "@/lib/navigation-guard";
 
@@ -213,7 +213,7 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-warning" aria-hidden="true" />
+              <TriangleExclamationPoint className="h-5 w-5 text-warning" aria-hidden="true" />
               Discard unsaved changes?
             </AlertDialogTitle>
             <AlertDialogDescription>

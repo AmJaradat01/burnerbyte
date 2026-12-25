@@ -1,7 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { apiKeyStatus } from "@/lib/api-key-form";
-import { AlertTriangle, Ban, CheckCircle2 } from "lucide-react";
+import { TriangleExclamationPoint, Ban, CircleCheck } from "lucide-react";
 import type { APIKey } from "@/types";
 
 /** Revoked, Expired, Inactive or Active, for a list card or the detail dialog. */
@@ -16,7 +16,7 @@ export function ApiKeyStatusBadge({ apiKey, className }: { apiKey: APIKey; class
     case "expired":
       return (
         <Badge variant="destructive" className={cn("gap-1", className)}>
-          <AlertTriangle className="h-3 w-3" /> Expired
+          <TriangleExclamationPoint className="h-3 w-3" /> Expired
         </Badge>
       );
     case "inactive":
@@ -24,7 +24,7 @@ export function ApiKeyStatusBadge({ apiKey, className }: { apiKey: APIKey; class
     case "active":
       return (
         <Badge variant="success" className={cn("gap-1", className)}>
-          <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Active
+          <CircleCheck className="h-3 w-3" aria-hidden="true" /> Active
         </Badge>
       );
   }

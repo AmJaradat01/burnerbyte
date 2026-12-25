@@ -87,11 +87,15 @@ func (h *TeamHandler) ListTeams(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	search, ok := parseListSearch(w, r)
+	if !ok {
+		return
+	}
 	page, perPage := parsePagination(r)
 	opts := postgres.ListTeamsOpts{
 		Page:    page,
 		PerPage: perPage,
-		Search:  r.URL.Query().Get("search"),
+		Search:  search,
 	}
 	if isArchivedStr := r.URL.Query().Get("is_archived"); isArchivedStr != "" {
 		val, err := strconv.ParseBool(isArchivedStr)
@@ -287,11 +291,15 @@ func (h *TeamHandler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	if checkTeamPermission(w, r, orgID, teamID, "team.members.view") {
 		return
 	}
+	search, ok := parseListSearch(w, r)
+	if !ok {
+		return
+	}
 	page, perPage := parsePagination(r)
 	opts := postgres.ListMembersOpts{
 		Page:    page,
 		PerPage: perPage,
-		Search:  r.URL.Query().Get("search"),
+		Search:  search,
 		Role:    r.URL.Query().Get("role"),
 	}
 	members, total, err := h.svc.ListMembers(r.Context(), teamID, opts)

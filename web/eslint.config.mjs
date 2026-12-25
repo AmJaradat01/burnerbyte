@@ -37,6 +37,21 @@ const eslintConfig = defineConfig([
       "react-hooks/error-boundaries": "warn",
     },
   },
+  {
+    // Since fast-check 5, fc.assert returns a promise for every property,
+    // synchronous ones included, and a failure only rejects that promise:
+    // left unawaited, a failing property passes its test.
+    files: ["**/*.test.ts", "**/*.test.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ExpressionStatement > CallExpression[callee.object.name='fc'][callee.property.name='assert']",
+          message: "Await fc.assert: it returns a promise, and an unawaited failure passes the test.",
+        },
+      ],
+    },
+  },
 ]);
 
 export default eslintConfig;

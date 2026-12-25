@@ -377,18 +377,31 @@ func (r *StorageMigrationRepo) ClaimItems(ctx context.Context, jobID uuid.UUID, 
 		if n <= 0 {
 			return nil
 		}
+		// Pick the items first, then update exactly those. As a sub-select
+		// of the UPDATE (`WHERE id IN (SELECT ... LIMIT n FOR UPDATE SKIP
+		// LOCKED)`) the limit is not guaranteed, since PostgreSQL may
+		// evaluate the sub-select more than once: it was seen claiming every
+		// due item of a job at once, past the job's concurrency and so its
+		// bandwidth limit.
+		idRows, err := tx.Query(ctx, `SELECT id FROM storage_migration_items
+		   WHERE job_id = $1
+		     AND ((state = 'pending' AND next_attempt_at <= NOW()) OR (state = 'copying' AND claimed_until <= NOW()))
+		   ORDER BY next_attempt_at, id
+		   LIMIT $2
+		   FOR UPDATE SKIP LOCKED`, jobID, n)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(idRows, pgx.RowTo[int64])
+		if err != nil || len(ids) == 0 {
+			return err
+		}
 		rows, err := tx.Query(ctx, `UPDATE storage_migration_items it
-		    SET state = 'copying', claim_token = gen_random_uuid(), claimed_until = NOW() + make_interval(secs => $3),
+		    SET state = 'copying', claim_token = gen_random_uuid(), claimed_until = NOW() + make_interval(secs => $2),
 		        attempts = attempts + 1
-		  WHERE it.id IN (
-		        SELECT id FROM storage_migration_items
-		         WHERE job_id = $1
-		           AND ((state = 'pending' AND next_attempt_at <= NOW()) OR (state = 'copying' AND claimed_until <= NOW()))
-		         ORDER BY next_attempt_at, id
-		         LIMIT $2
-		         FOR UPDATE SKIP LOCKED)
+		  WHERE it.id = ANY($1)
 		  RETURNING it.id, it.attachment_id, it.source_provider_id, it.source_key, COALESCE(it.target_key, ''), it.size_bytes,
-		            it.attempts, it.claim_token`, jobID, n, lease.Seconds())
+		            it.attempts, it.claim_token`, ids, lease.Seconds())
 		if err != nil {
 			return err
 		}

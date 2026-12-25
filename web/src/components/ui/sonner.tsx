@@ -1,11 +1,11 @@
 "use client"
 
 import {
-  CheckCircle,
-  AlertCircle,
-  AlertTriangle,
+  CircleCheckBig,
+  CircleExclamationPoint,
+  TriangleExclamationPoint,
   Info,
-  Loader2Icon,
+  LoaderCircleIcon,
 } from "lucide-react"
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 
@@ -14,11 +14,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       className="toaster group"
       icons={{
-        success: <CheckCircle className="h-4 w-4 text-success" />,
+        success: <CircleCheckBig className="h-4 w-4 text-success" />,
         info: <Info className="h-4 w-4 text-info" />,
-        warning: <AlertTriangle className="h-4 w-4 text-warning" />,
-        error: <AlertCircle className="h-4 w-4 text-destructive" />,
-        loading: <Loader2Icon className="size-4 animate-spin" />,
+        warning: <TriangleExclamationPoint className="h-4 w-4 text-warning" />,
+        error: <CircleExclamationPoint className="h-4 w-4 text-destructive" />,
+        loading: <LoaderCircleIcon className="size-4 animate-spin" />,
       }}
       style={
         {

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
+import { TriangleExclamationPoint, Trash, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { useRoles } from "@/hooks/use-roles";
@@ -239,7 +239,7 @@ export function TeamMembersTab({
                       <TableCell className="text-right">
                         {!isYou && (
                           <ConfirmDialog
-                            trigger={<Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" aria-label={`Remove ${m.display_name || m.email}`}><Trash2 className="h-3.5 w-3.5" /></Button>}
+                            trigger={<Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" aria-label={`Remove ${m.display_name || m.email}`}><Trash className="h-3.5 w-3.5" /></Button>}
                             title="Remove member?"
                             description={`${m.display_name || m.email} will lose access to this team, and their inboxes in it expire.`}
                             onConfirm={() => removeMember.mutate(m.user_id)}
@@ -402,7 +402,7 @@ function BulkAddMembersDialog({ orgId, teamId, onDone }: { orgId: string; teamId
               />
               <p className="text-xs text-muted-foreground tabular-nums">{emails.length} {emails.length === 1 ? "address" : "addresses"}</p>
               {invalid.length > 0 && (
-                <p className="text-xs text-destructive flex items-center gap-1"><AlertTriangle className="h-3 w-3" /> Not an email address: {invalid.slice(0, 3).join(", ")}{invalid.length > 3 ? "…" : ""}</p>
+                <p className="text-xs text-destructive flex items-center gap-1"><TriangleExclamationPoint className="h-3 w-3" /> Not an email address: {invalid.slice(0, 3).join(", ")}{invalid.length > 3 ? "…" : ""}</p>
               )}
               {tooMany && <p className="text-xs text-destructive">At most {BULK_MEMBER_LIMIT} members per request.</p>}
             </div>

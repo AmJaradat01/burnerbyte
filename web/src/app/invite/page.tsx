@@ -16,7 +16,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Loader2, Users, XCircle } from "lucide-react";
+import { TriangleExclamationPoint, CircleCheck, LoaderCircle, Users, CircleX } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { ProviderIcon } from "@/components/provider-icon";
 import { ssoStartUrl } from "@/lib/sso";
@@ -215,7 +215,7 @@ export default function InvitePage() {
 
   // Loading
   if (status === "loading" || authLoading) {
-    return <CenteredCard><Loader2 className="h-6 w-6 animate-spin text-muted-foreground mx-auto" /></CenteredCard>;
+    return <CenteredCard><LoaderCircle className="h-6 w-6 animate-spin text-muted-foreground mx-auto" /></CenteredCard>;
   }
 
   // Error
@@ -224,7 +224,7 @@ export default function InvitePage() {
       <CenteredCard>
         <CardHeader className="items-center text-center">
           <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10" aria-hidden="true">
-            <XCircle className="h-6 w-6 text-destructive" />
+            <CircleX className="h-6 w-6 text-destructive" />
           </div>
           <CardTitle>Invite failed</CardTitle>
           <CardDescription>{errorMsg || "This invite link is invalid or has expired."}</CardDescription>
@@ -252,7 +252,7 @@ export default function InvitePage() {
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex items-start gap-2 rounded-lg border border-warning/20 bg-warning/10 px-3 py-2.5 text-sm text-warning">
-            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+            <TriangleExclamationPoint className="h-4 w-4 mt-0.5 shrink-0" />
             <span>You must be signed in with the invited email address to accept this invite.</span>
           </div>
           <Button className="w-full" onClick={handleLogoutAndRetry}>
@@ -272,7 +272,7 @@ export default function InvitePage() {
       <CenteredCard>
         <CardHeader className="items-center text-center">
           <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full bg-muted" aria-hidden="true">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            <LoaderCircle className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
           <CardTitle>Joining organization…</CardTitle>
           <CardDescription>Adding you to {preview?.org_name ?? "the organization"}.</CardDescription>
@@ -287,7 +287,7 @@ export default function InvitePage() {
       <CenteredCard>
         <CardHeader className="items-center text-center">
           <div className="mb-1 flex h-12 w-12 items-center justify-center rounded-full bg-success/10" aria-hidden="true">
-            <CheckCircle2 className="h-6 w-6 text-success" />
+            <CircleCheck className="h-6 w-6 text-success" />
           </div>
           <CardTitle>Welcome to {preview?.org_name}!</CardTitle>
           <CardDescription>You&apos;ve joined as {preview?.org_role}. Redirecting to dashboard…</CardDescription>
@@ -375,7 +375,7 @@ export default function InvitePage() {
               </div>
 
               <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                {submitting ? <LoaderCircle className="h-4 w-4 animate-spin mr-2" /> : null}
                 {mode === "register" ? "Create account & join" : "Sign in & join"}
               </Button>
 

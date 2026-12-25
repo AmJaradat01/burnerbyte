@@ -1,6 +1,6 @@
 "use client";
 
-import { History } from "lucide-react";
+import { RotateCcwClock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -18,7 +18,7 @@ export function MoveHistory({ moves, selectedId, onSelect }: {
   const { formatDateTime } = useDateFormat();
   return (
     <Card>
-      <SectionHeading icon={History} title="Move history" description="Every move and provider switch, newest first." />
+      <SectionHeading icon={RotateCcwClock} title="Move history" description="Every move and provider switch, newest first." />
       <CardContent>
         {moves.length === 0 ? (
           <p className="text-sm text-muted-foreground">No files have been moved yet.</p>

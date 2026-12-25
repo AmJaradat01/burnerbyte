@@ -485,12 +485,14 @@ func (s *OrgService) GetSettings(ctx context.Context, orgID uuid.UUID) (*domain.
 
 // ── Members ──
 
-func (s *OrgService) ListMembers(ctx context.Context, orgID uuid.UUID, page, perPage int) ([]domain.OrgMembership, int, error) {
+// ListMembers is a page of the organization's members; search narrows it on
+// the server (part of the address or name, or the whole user id).
+func (s *OrgService) ListMembers(ctx context.Context, orgID uuid.UUID, search string, page, perPage int) ([]domain.OrgMembership, int, error) {
 	if page < 1 {
 		page = 1
 	}
 	perPage = domain.ClampPerPage(perPage)
-	return s.orgRepo.ListMembers(ctx, orgID, page, perPage)
+	return s.orgRepo.ListMembers(ctx, orgID, search, page, perPage)
 }
 
 // errDirectAddUnavailable is the single answer for a user who does not exist

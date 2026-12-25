@@ -99,6 +99,20 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	// The heavy read endpoints (mw.Reports) run on a small pool of their own
+	// with a longer statement timeout, so that reports cannot take the
+	// connections sign-ins and mail need. Their repositories reach it
+	// through a router that sends every other statement to the main pool.
+	var reportsPool *pgxpool.Pool
+	if cfg.Database.ReportsMaxConns > 0 {
+		reportsPool, err = database.NewReportsPool(ctx, cfg.Database)
+		if err != nil {
+			slog.Error("failed to connect the reports pool to postgres", "error", err)
+			os.Exit(1)
+		}
+		defer reportsPool.Close()
+	}
+	reportsDB := database.NewRouter(pool, reportsPool)
 
 	rdb, err := database.NewRedis(ctx, cfg.Redis)
 	if err != nil {
@@ -135,8 +149,8 @@ func main() {
 	attachmentRepo := postgres.NewAttachmentRepo(pool)
 	webhookRepo := postgres.NewWebhookRepo(pool)
 	apikeyRepo := postgres.NewAPIKeyRepo(pool)
-	auditRepo := postgres.NewAuditRepo(pool)
-	analyticsRepo := postgres.NewAnalyticsRepo(pool)
+	auditRepo := postgres.NewAuditRepo(reportsDB)
+	analyticsRepo := postgres.NewAnalyticsRepo(reportsDB)
 	counterRepo := postgres.NewCounterRepo(pool)
 	verHistoryRepo := postgres.NewVerificationHistoryRepo(pool)
 	sysConfigRepo := postgres.NewSystemConfigRepo(pool)
@@ -175,7 +189,7 @@ func main() {
 	// Object storage: every provider in storage_providers, with the active
 	// one receiving new files. Reloaded live in every process when the
 	// platform owner changes a provider.
-	storageProviderRepo := postgres.NewStorageProviderRepo(pool, enc)
+	storageProviderRepo := postgres.NewStorageProviderRepo(reportsDB, enc)
 	platformOwnerRepo := postgres.NewPlatformOwnerRepo(pool)
 	storageRT, err := service.StartStorage(ctx, cfg, storageProviderRepo, rdb)
 	if err != nil {
@@ -328,7 +342,7 @@ func main() {
 	// Moving stored files between providers: the inventory, the moves and
 	// the worker that copies them (every API process runs one).
 	storageMigrationRepo := postgres.NewStorageMigrationRepo(pool)
-	storageMigrationSvc := service.NewStorageMigrationService(storageMigrationRepo, postgres.NewStorageInventoryRepo(pool),
+	storageMigrationSvc := service.NewStorageMigrationService(storageMigrationRepo, postgres.NewStorageInventoryRepo(reportsDB),
 		storageAdminSvc, storageMgr, cfg.Storage.MoveConcurrency)
 	storageMigrationSvc.SetAuditor(auditRecorder)
 	storageMigrationHandler := handler.NewStorageMigrationHandler(storageMigrationSvc, storageAdminHandler)
@@ -430,8 +444,17 @@ func main() {
 		}))
 	}
 
+	// The heavy read endpoints run as reports (see reportsPool above): on the
+	// reports pool, within database.reports_statement_timeout as a whole.
+	reports := mw.Reports(cfg.Database.ReportsStatementTimeout, cfg.Server.WriteTimeout)
+	storageAdminHandler.SetReports(reports)
+	storageMigrationHandler.SetReports(reports)
+
 	// API v1
 	r.Route("/api/v1", func(r chi.Router) {
+		// A request whose statement ran out of time answers 503
+		// query_timeout rather than a server error.
+		r.Use(mw.QueryTimeouts)
 		// Public routes (no auth)
 		setupHandler.Routes(r, rateLimiter)
 		authHandler.PublicRoutes(r, rateLimiter)
@@ -560,19 +583,19 @@ func main() {
 			r.Get("/orgs/{orgId}/analytics/emails-per-day", analyticsHandler.OrgEmailsPerDay)
 			r.Get("/orgs/{orgId}/analytics/insights", analyticsHandler.OrgInsights)
 			r.Get("/orgs/{orgId}/analytics/domain-series", analyticsHandler.OrgDomainTimeSeries)
-			r.Get("/orgs/{orgId}/analytics/range", analyticsHandler.OrgRange)
-			r.Get("/orgs/{orgId}/analytics/range/export", analyticsHandler.OrgRangeExport)
+			r.With(reports).Get("/orgs/{orgId}/analytics/range", analyticsHandler.OrgRange)
+			r.With(reports).Get("/orgs/{orgId}/analytics/range/export", analyticsHandler.OrgRangeExport)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics", analyticsHandler.TeamAnalytics)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/emails-per-day", analyticsHandler.TeamEmailsPerDay)
 			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/insights", analyticsHandler.TeamInsights)
-			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range", analyticsHandler.TeamRange)
-			r.Get("/orgs/{orgId}/teams/{teamId}/analytics/range/export", analyticsHandler.TeamRangeExport)
+			r.With(reports).Get("/orgs/{orgId}/teams/{teamId}/analytics/range", analyticsHandler.TeamRange)
+			r.With(reports).Get("/orgs/{orgId}/teams/{teamId}/analytics/range/export", analyticsHandler.TeamRangeExport)
 
 			// Audit
-			r.Get("/orgs/{orgId}/audit", auditHandler.List)
-			r.Get("/orgs/{orgId}/audit/export", auditHandler.Export)
+			r.With(reports).Get("/orgs/{orgId}/audit", auditHandler.List)
+			r.With(reports).Get("/orgs/{orgId}/audit/export", auditHandler.Export)
 			// Platform-level audit events (no owning org): system-admin only
-			r.With(auth.RequireSystemAdmin).Get("/admin/audit", auditHandler.ListPlatform)
+			r.With(auth.RequireSystemAdmin, reports).Get("/admin/audit", auditHandler.ListPlatform)
 
 			// User-scoped inboxes
 			r.Get("/inboxes", inboxHandler.ListMyInboxes)
@@ -593,7 +616,7 @@ func main() {
 			r.Get("/emails/{emailId}/attachments/{attachmentId}/content", emailHandler.AttachmentContent)
 
 			// Admin
-			r.With(auth.RequireSystemAdmin).Get("/admin/stats", adminHandler.Stats)
+			r.With(auth.RequireSystemAdmin, reports).Get("/admin/stats", adminHandler.Stats)
 			r.With(auth.RequireSystemAdmin).Get("/admin/orgs", adminHandler.ListOrgs)
 			r.With(auth.RequireSystemAdmin).Get("/admin/users", adminHandler.ListUsers)
 			r.With(auth.RequireSystemAdmin).Delete("/admin/users/{userId}", adminHandler.DeleteUser)
@@ -991,6 +1014,10 @@ func main() {
 
 	// Background workers
 	workerCtx, workerCancel := context.WithCancel(context.Background())
+	// Workers' sweeps can legitimately run longer than a request: their
+	// statements take database.worker_statement_timeout (0: no limit), not
+	// the request limit.
+	workerCtx = database.WithStatementTimeout(workerCtx, cfg.Database.WorkerStatementTimeout)
 	wm := worker.NewManager()
 	wm.Add("cleanup", cfg.Workers.CleanupInterval, worker.CleanupJob(inboxRepo, emailRepo, attachmentSvc, sessionRepo, resetRepo, apikeyRepo, webhookDispatcher, auditRecorder, inboxEventPublisher))
 	wm.Add("reconciler", cfg.Workers.ReconcilerInterval, worker.ReconcilerJob(inboxRepo, redisInboxRepo))

@@ -225,6 +225,55 @@ func (r *WebhookRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, page, pe
 	return webhooks, total, nil
 }
 
+// WebhookSummary counts a team's webhooks by state, for the header of the
+// webhook list: the list shows one page, the summary covers them all. The
+// states follow the list's health badges: Failing is an active webhook with
+// a failure streak, AutoDisabled one the dispatcher turned off whose secret
+// is still readable, and SecretUnavailable one whose signing secret cannot
+// be decrypted (on or off).
+type WebhookSummary struct {
+	Active            int `json:"active"`
+	Failing           int `json:"failing"`
+	AutoDisabled      int `json:"auto_disabled"`
+	SecretUnavailable int `json:"secret_unavailable"`
+}
+
+// SummaryByTeam counts the team's webhooks by state. Whether a secret is
+// readable is only known by opening it, so every webhook of the team is read
+// (their secrets only, never returned).
+func (r *WebhookRepo) SummaryByTeam(ctx context.Context, teamID uuid.UUID) (WebhookSummary, error) {
+	var sum WebhookSummary
+	rows, err := r.db.Query(ctx,
+		`SELECT secret, secret_encrypted, active, disabled_reason IS NOT NULL, consecutive_failures
+		   FROM webhooks WHERE team_id = $1`, teamID)
+	if err != nil {
+		return sum, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var secret string
+		var encrypted, active, autoDisabled bool
+		var streak int
+		if err := rows.Scan(&secret, &encrypted, &active, &autoDisabled, &streak); err != nil {
+			return sum, err
+		}
+		_, openErr := r.openSecret(secret, encrypted)
+		unavailable := openErr != nil
+		if active {
+			sum.Active++
+			if streak > 0 {
+				sum.Failing++
+			}
+		} else if autoDisabled && !unavailable {
+			sum.AutoDisabled++
+		}
+		if unavailable {
+			sum.SecretUnavailable++
+		}
+	}
+	return sum, rows.Err()
+}
+
 func (r *WebhookRepo) ListActiveByTeamAndEvent(ctx context.Context, teamID uuid.UUID, event string) ([]domain.Webhook, error) {
 	return r.queryWebhooks(ctx,
 		`SELECT `+webhookColumns+` FROM webhooks WHERE team_id = $1 AND active = TRUE AND events @> $2::jsonb`,

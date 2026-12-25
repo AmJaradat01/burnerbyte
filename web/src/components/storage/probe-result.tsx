@@ -1,4 +1,4 @@
-import { CheckCircle2, Circle, XCircle } from "lucide-react";
+import { CircleCheck, Circle, CircleX } from "lucide-react";
 import { STEP_LABELS, type ProbeResult } from "@/lib/storage-providers";
 
 const ORDER = ["bucket", "put", "get", "list", "delete"];
@@ -17,7 +17,7 @@ export function ProbeResultView({ result, title }: { result: ProbeResult; title?
   return (
     <div role={result.ok ? "status" : "alert"} className={`rounded-lg border p-3 text-sm ${tone}`} data-testid="probe-result">
       <p className={`flex items-start gap-2 font-medium ${result.ok ? "text-success" : "text-destructive"}`}>
-        {result.ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
+        {result.ok ? <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <CircleX className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
         <span>{title ?? (result.ok ? "Connection test passed" : "Connection test failed")}</span>
       </p>
       <ol className="mt-2 space-y-1" aria-label="Test steps">
@@ -27,7 +27,7 @@ export function ProbeResultView({ result, title }: { result: ProbeResult; title?
           return (
             <li key={name} className="flex items-start gap-2 text-xs">
               {s ? (
-                s.ok ? <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" /> : <XCircle className="mt-px h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
+                s.ok ? <CircleCheck className="mt-px h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" /> : <CircleX className="mt-px h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden="true" />
               ) : (
                 <Circle className="mt-px h-3.5 w-3.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
               )}

@@ -1,6 +1,6 @@
 import {
-  BarChart3,
-  Building2,
+  ChartColumn,
+  BuildingComplex,
   ClipboardList,
   Globe,
   KeyRound,
@@ -20,7 +20,7 @@ export const MANAGE_NAV: Record<NavHref, { label: string; icon: LucideIcon }> = 
   "/webhooks": { label: "Webhooks", icon: Webhook },
   "/api-keys": { label: "API Keys", icon: KeyRound },
   "/audit": { label: "Audit Log", icon: ClipboardList },
-  "/analytics": { label: "Analytics", icon: BarChart3 },
+  "/analytics": { label: "Analytics", icon: ChartColumn },
   "/settings": { label: "Settings", icon: Settings },
-  "/admin/orgs": { label: "Organizations", icon: Building2 },
+  "/admin/orgs": { label: "Organizations", icon: BuildingComplex },
 };

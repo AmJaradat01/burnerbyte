@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { toast } from "sonner";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash } from "lucide-react";
 import { useUnsavedChanges } from "@/components/settings/unsaved-changes";
 import { DomainMappingPreviewInput, DomainMappingPreviewResultView, useDomainMappingPreview } from "./domain-mapping-preview";
 import type { SSODomainMapping } from "./types";
@@ -172,7 +172,7 @@ export function DomainMappingsSection({ providerId, providerName }: { providerId
                 <ConfirmDialog
                   trigger={
                     <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted-foreground hover:text-destructive" disabled={deletingId === m.id} title="Delete" aria-label="Delete mapping">
-                      <Trash2 className="h-3 w-3" />
+                      <Trash className="h-3 w-3" />
                     </Button>
                   }
                   title="Delete domain mapping?"

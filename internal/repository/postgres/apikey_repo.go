@@ -93,17 +93,32 @@ func (r *APIKeyRepo) GetByHash(ctx context.Context, hash string) (*domain.APIKey
 	return &k, nil
 }
 
-func (r *APIKeyRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, includeRevoked bool, page, perPage int) ([]domain.APIKey, int, error) {
+// APIKeySummary counts the keys of a team's key list by state, for the
+// list's header (the list shows one page, the summary covers it all). An
+// active key is enabled, not revoked and not past its expiry; every other
+// key in the list is inactive.
+type APIKeySummary struct {
+	Active   int `json:"active"`
+	Inactive int `json:"inactive"`
+}
+
+// ListByTeam returns a page of the team's keys, newest first, how many there
+// are and how many of them are active.
+func (r *APIKeyRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, includeRevoked bool, page, perPage int) ([]domain.APIKey, int, APIKeySummary, error) {
+	var sum APIKeySummary
 	revokedFilter := ""
 	if !includeRevoked {
 		revokedFilter = " AND a.revoked_at IS NULL"
 	}
 
 	var total int
-	countQuery := `SELECT COUNT(*) FROM api_keys a WHERE a.team_id = $1` + revokedFilter
-	if err := r.db.QueryRow(ctx, countQuery, teamID).Scan(&total); err != nil {
-		return nil, 0, err
+	countQuery := `SELECT COUNT(*),
+	                      COUNT(*) FILTER (WHERE a.is_active AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at >= NOW()))
+	               FROM api_keys a WHERE a.team_id = $1` + revokedFilter
+	if err := r.db.QueryRow(ctx, countQuery, teamID).Scan(&total, &sum.Active); err != nil {
+		return nil, 0, sum, err
 	}
+	sum.Inactive = total - sum.Active
 
 	offset := (page - 1) * perPage
 	selectQuery := `SELECT a.id, a.team_id, a.created_by, a.key_hash, a.key_prefix, a.name, a.description,
@@ -116,7 +131,7 @@ func (r *APIKeyRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, includeRe
 	                ORDER BY a.created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, selectQuery, teamID, perPage, offset)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, sum, err
 	}
 	defer rows.Close()
 
@@ -129,7 +144,7 @@ func (r *APIKeyRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, includeRe
 			&scopes, &k.IsActive, &allowedIPs, &k.RequestCount, &k.LastUsedAt, &k.LastUsedIP,
 			&k.ExpiresAt, &k.RevokedAt, &k.RevokedBy, &k.CreatedAt,
 			&k.CreatedByEmail, &k.CreatedByName); err != nil {
-			return nil, 0, err
+			return nil, 0, sum, err
 		}
 		_ = json.Unmarshal(scopes, &k.Scopes)
 		if allowedIPs != nil {
@@ -137,7 +152,7 @@ func (r *APIKeyRepo) ListByTeam(ctx context.Context, teamID uuid.UUID, includeRe
 		}
 		keys = append(keys, k)
 	}
-	return keys, total, nil
+	return keys, total, sum, rows.Err()
 }
 
 func (r *APIKeyRepo) Update(ctx context.Context, id uuid.UUID, input domain.UpdateAPIKeyInput) error {

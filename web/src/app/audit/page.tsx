@@ -13,7 +13,9 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AuditEntriesSkeleton, AuditPageSkeleton } from "@/components/skeletons/page-skeletons";
+import {
+  AuditEntriesSkeleton, AuditPageSkeleton, PlaceholderRoom, TWO_LINE_PHONE_DESCRIPTION,
+} from "@/components/skeletons/page-skeletons";
 import { Pagination } from "@/components/pagination";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
@@ -235,7 +237,7 @@ export default function AuditPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Audit Log</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
+            <p className={`text-sm text-muted-foreground tabular-nums ${TWO_LINE_PHONE_DESCRIPTION}`}>
               {(data?.total ?? 0) > 0
                 ? `${data?.total} ${data?.total === 1 ? "entry" : "entries"}${hasFilters ? " (filtered)" : ""} · ${uniqueActions} ${uniqueActions === 1 ? "action" : "actions"}, ${uniqueActors} ${uniqueActors === 1 ? "actor" : "actors"} on this page`
                 : scope === "platform"
@@ -385,7 +387,9 @@ export default function AuditPage() {
       isLoading ? <AuditEntriesSkeleton /> : (
       <>
         {(!data?.data || data.data.length === 0) ? (
-          <EmptyState icon={Shield} title="No audit entries" description={hasFilters ? "Try adjusting your filters." : "Actions will appear here as they happen."} />
+          <PlaceholderRoom placeholder={<AuditEntriesSkeleton />}>
+            <EmptyState icon={Shield} title="No audit entries" description={hasFilters ? "Try adjusting your filters." : "Actions will appear here as they happen."} />
+          </PlaceholderRoom>
         ) : (
           <div>
             {/* Timeline container */}

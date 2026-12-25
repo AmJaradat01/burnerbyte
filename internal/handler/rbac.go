@@ -13,6 +13,8 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/auth"
 	"github.com/amjaradat01/burnerbyte/internal/auth/rbac"
+	"github.com/amjaradat01/burnerbyte/internal/database"
+	"github.com/amjaradat01/burnerbyte/internal/middleware"
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 	"github.com/amjaradat01/burnerbyte/internal/service"
 )
@@ -226,6 +228,13 @@ func writeConcurrentChanges(w http.ResponseWriter, err error) bool {
 
 // writeInternalError logs err and writes a generic 500.
 func writeInternalError(w http.ResponseWriter, err error) {
+	if database.IsStatementTimeout(err) {
+		// Logged with its statement where it was cancelled. A context
+		// deadline is answered 503 only when it is the request's own report
+		// deadline, which QueryTimeouts knows from the request's flag.
+		middleware.WriteQueryTimeout(w)
+		return
+	}
 	slog.Error("internal error", "error", err)
 	writeError(w, http.StatusInternalServerError, "internal server error")
 }

@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ExternalLink, Info, Loader2, Play, Save } from "lucide-react";
+import { ExternalLink, Info, LoaderCircle, Play, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useUnsavedChanges, useOptionalUnsavedChangesGuard } from "@/components/settings/unsaved-changes";
@@ -180,7 +180,7 @@ export function ProviderFormDialog({ mode, onClose }: { mode: ProviderFormMode; 
             <div className="space-y-2" aria-live="polite">
               {testMut.isPending && (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Testing: writing, reading, listing and deleting a test object…
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> Testing: writing, reading, listing and deleting a test object…
                 </p>
               )}
               {testError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">{testError}</p>}
@@ -203,7 +203,7 @@ export function ProviderFormDialog({ mode, onClose }: { mode: ProviderFormMode; 
               <Button type="button" variant="outline" onClick={requestClose}>Cancel</Button>
               {needsTest && (
                 <Button type="button" variant="outline" onClick={runTest} disabled={testMut.isPending} className="gap-1.5">
-                  {testMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
+                  {testMut.isPending ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
                   Test connection
                 </Button>
               )}

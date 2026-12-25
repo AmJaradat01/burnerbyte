@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { AlertTriangle, CheckCircle2, KeyRound, Power } from "lucide-react";
+import { TriangleExclamationPoint, CircleCheck, KeyRound, Power } from "lucide-react";
 import type { Webhook } from "@/types";
 
 /** Icon tint for a webhook row: red while failing, muted when off. */
@@ -40,13 +40,13 @@ export function WebhookStatusBadge({ webhook: w }: { webhook: Webhook }) {
     case "failing":
       return (
         <Badge variant="destructive" className="gap-1 text-[10px] tabular-nums" title={disableWarning(h) ?? undefined}>
-          <AlertTriangle className="h-2.5 w-2.5" /> Failing · {h.threshold > 0 ? `${h.streak}/${h.threshold}` : h.streak}
+          <TriangleExclamationPoint className="h-2.5 w-2.5" /> Failing · {h.threshold > 0 ? `${h.streak}/${h.threshold}` : h.streak}
         </Badge>
       );
     case "healthy":
       return (
         <Badge variant="success" className="gap-1 text-[10px]">
-          <CheckCircle2 className="h-2.5 w-2.5" /> Healthy
+          <CircleCheck className="h-2.5 w-2.5" /> Healthy
         </Badge>
       );
     default:
@@ -67,7 +67,7 @@ export function FailureStreakNotice({ webhook: w }: { webhook: Webhook }) {
       )}
       role="status"
     >
-      <AlertTriangle className={cn("h-4 w-4 mt-0.5 shrink-0", warning ? "text-destructive" : "text-warning")} aria-hidden="true" />
+      <TriangleExclamationPoint className={cn("h-4 w-4 mt-0.5 shrink-0", warning ? "text-destructive" : "text-warning")} aria-hidden="true" />
       <div className="space-y-0.5">
         <p className="font-medium tabular-nums">{failureStreakLabel(h)}</p>
         <p className="text-xs text-muted-foreground">

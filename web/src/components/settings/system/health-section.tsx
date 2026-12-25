@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/error-state";
-import { AlertTriangle, CheckCircle2, Database, HardDrive, Monitor, XCircle } from "lucide-react";
+import { TriangleExclamationPoint, CircleCheck, Database, HardDrive, Monitor, CircleX } from "lucide-react";
 import { SectionHeading } from "./section-heading";
 
 const SERVICE_ICONS: Record<string, typeof Database> = {
@@ -55,13 +55,13 @@ export function HealthSection() {
           <div className="flex items-center justify-between gap-3 border-b border-border pb-3">
             <div className="flex items-center gap-2 text-sm">
               {allHealthy
-                ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-                : <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />}
+                ? <CircleCheck className="h-4 w-4 shrink-0 text-success" />
+                : <TriangleExclamationPoint className="h-4 w-4 shrink-0 text-destructive" />}
               <span className="font-medium">{allHealthy ? "All systems operational" : "Service degradation detected"}</span>
               {uptime && <span className="text-xs text-muted-foreground">· up {uptime}</span>}
             </div>
             <Badge variant={allHealthy ? "success" : "destructive"} className="gap-1">
-              {allHealthy ? <CheckCircle2 className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+              {allHealthy ? <CircleCheck className="h-3 w-3" /> : <TriangleExclamationPoint className="h-3 w-3" />}
               {services.filter(([, s]) => s.status === "ok").length}/{services.length} healthy
             </Badge>
           </div>
@@ -97,8 +97,8 @@ export function HealthSection() {
                   <div className="flex shrink-0 items-center gap-3">
                     <span className="font-mono text-xs tabular-nums text-muted-foreground">{svc.latency}</span>
                     {ok
-                      ? <CheckCircle2 className="h-4 w-4 text-success" />
-                      : <XCircle className="h-4 w-4 text-destructive" />}
+                      ? <CircleCheck className="h-4 w-4 text-success" />
+                      : <CircleX className="h-4 w-4 text-destructive" />}
                   </div>
                 </div>
               );

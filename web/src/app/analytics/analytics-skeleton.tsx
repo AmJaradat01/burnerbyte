@@ -1,4 +1,4 @@
-import { BarChart3 } from "lucide-react";
+import { ChartColumn } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RouteLoading } from "@/components/skeletons/page-skeletons";
 import { RangeSectionSkeleton } from "./range-view";
@@ -7,7 +7,7 @@ export function AnalyticsHeader() {
   return (
     <header className="flex items-center gap-3">
       <div className="h-9 w-9 rounded-lg bg-muted flex items-center justify-center shrink-0" aria-hidden="true">
-        <BarChart3 className="h-4 w-4 text-muted-foreground" />
+        <ChartColumn className="h-4 w-4 text-muted-foreground" />
       </div>
       <div className="min-w-0">
         <h1 className="text-headline">Analytics</h1>

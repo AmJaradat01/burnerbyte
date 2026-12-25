@@ -12,7 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Monitor, Smartphone, Tablet, AlertTriangle, ArrowLeft } from "lucide-react";
+import { Monitor, Smartphone, Tablet, TriangleExclamationPoint, ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { ErrorState } from "@/components/error-state";
@@ -106,7 +106,7 @@ export default function SessionsPage() {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <TriangleExclamationPoint className="h-5 w-5 text-destructive" />
               Revoke all sessions?
             </DialogTitle>
             <DialogDescription>

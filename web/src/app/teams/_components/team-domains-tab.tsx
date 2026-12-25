@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Globe, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { TriangleExclamationPoint, Globe, LoaderCircle, Pencil, Plus, Search, Trash } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { listAll } from "@/lib/pagination";
@@ -302,23 +302,23 @@ function UnassignDomainDialog({ orgId, assignment, onConfirm }: { orgId: string;
   return (
     <>
       <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" aria-label={`Unassign ${domainName}`} onClick={() => setOpen(true)}>
-        <Trash2 className="h-3.5 w-3.5" />
+        <Trash className="h-3.5 w-3.5" />
       </Button>
       <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setConfirmText(""); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5 text-destructive" /> Unassign {domainName}</DialogTitle>
+            <DialogTitle className="flex items-center gap-2"><TriangleExclamationPoint className="h-5 w-5 text-destructive" /> Unassign {domainName}</DialogTitle>
             <DialogDescription>This will remove the domain from this team.</DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
             {loading ? (
-              <div className="flex items-center justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+              <div className="flex items-center justify-center py-6"><LoaderCircle className="h-5 w-5 animate-spin text-muted-foreground" /></div>
             ) : isError ? (
               <p className="text-sm text-muted-foreground">Could not load the impact preview. Active inboxes on this assignment will expire.</p>
             ) : activeInboxes > 0 ? (
               <>
                 <div className="rounded-lg border border-warning/20 bg-warning/5 p-3 text-sm text-warning flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <TriangleExclamationPoint className="h-4 w-4 mt-0.5 shrink-0" />
                   <span><strong>{activeInboxes}</strong> active inbox{activeInboxes !== 1 ? "es" : ""} will be expired.</span>
                 </div>
                 {inboxList.length > 0 && (
@@ -346,7 +346,7 @@ function UnassignDomainDialog({ orgId, assignment, onConfirm }: { orgId: string;
                 <div className="flex justify-end gap-2 pt-2 border-t">
                   <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
                   <Button variant="destructive" disabled={confirmText !== domainName} onClick={() => { onConfirm(); setOpen(false); setConfirmText(""); }} className="gap-1.5">
-                    <Trash2 className="h-3.5 w-3.5" /> Unassign Domain
+                    <Trash className="h-3.5 w-3.5" /> Unassign Domain
                   </Button>
                 </div>
               </>

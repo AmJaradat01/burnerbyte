@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
-import { CheckCircle2, ChevronDown, ChevronRight, Search, X } from "lucide-react";
+import { CircleCheck, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 
 /**
  * Grouped, searchable scope switches (create and edit dialogs): one group per
@@ -162,7 +162,7 @@ export function ScopePicker({
                       <div className="min-w-0 flex-1 pr-4">
                         <div className="flex items-center gap-2">
                           {checked && (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
+                            <CircleCheck className="h-3.5 w-3.5 text-success shrink-0" />
                           )}
                           <span className="text-sm font-medium">{perm.label}</span>
                           <code className="text-[10px] text-muted-foreground font-mono ml-auto hidden sm:inline">

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Clock, RotateCcw, Send, Trash2 } from "lucide-react";
+import { TriangleExclamationPoint, CircleCheck, Clock, RotateCcw, Send, Trash } from "lucide-react";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/errors";
 import { timeAgo } from "@/lib/time";
@@ -115,7 +115,7 @@ export function EventDeliverySection() {
           ) : dead.data.data.length === 0 ? (
             <EmptyState
               variant="compact"
-              icon={CheckCircle2}
+              icon={CircleCheck}
               title="No undelivered events"
               description="Events whose delivery keeps failing for longer than the outbox's max age appear here."
             />
@@ -153,11 +153,11 @@ function OutboxStatus({ counts }: { counts: OutboxCounts }) {
     <div className="space-y-3">
       <p className="flex items-center gap-2 text-sm" role="status" aria-live="polite">
         {state === "healthy" ? (
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <CircleCheck className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
         ) : state === "behind" ? (
           <Clock className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
         ) : (
-          <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+          <TriangleExclamationPoint className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
         )}
         <span className="font-medium">{outboxSummary(counts)}</span>
       </p>
@@ -228,7 +228,7 @@ function DeadEventRow({ ev, busy, disabled, onRetry, onDiscard }: {
               disabled={disabled}
               aria-label={`Discard ${label} event ${ev.id}`}
             >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Trash className="h-3.5 w-3.5" aria-hidden="true" />
               Discard
             </Button>
           }

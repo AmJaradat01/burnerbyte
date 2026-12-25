@@ -118,6 +118,11 @@ func (s *WebhookService) List(ctx context.Context, teamID uuid.UUID, page, perPa
 	return webhooks, total, nil
 }
 
+// Summary counts the team's webhooks by state (the list's header).
+func (s *WebhookService) Summary(ctx context.Context, teamID uuid.UUID) (postgres.WebhookSummary, error) {
+	return s.webhookRepo.SummaryByTeam(ctx, teamID)
+}
+
 func (s *WebhookService) GetByID(ctx context.Context, teamID, id uuid.UUID) (*domain.Webhook, error) {
 	w, err := s.webhookRepo.GetByID(ctx, id)
 	if err != nil {

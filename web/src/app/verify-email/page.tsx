@@ -6,7 +6,7 @@ import Link from "next/link";
 import { api } from "@/lib/api";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { ResendVerification } from "@/components/resend-verification";
-import { Loader2, CheckCircle2, XCircle } from "lucide-react";
+import { LoaderCircle, CircleCheck, CircleX } from "lucide-react";
 import { AuthShell } from "@/components/layout/auth-shell";
 import { useAuthStore } from "@/stores/auth-store";
 
@@ -41,9 +41,9 @@ export default function VerifyEmailPage() {
               }`}
               aria-hidden="true"
             >
-              {status === "loading" && <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />}
-              {status === "success" && <CheckCircle2 className="h-6 w-6 text-success" />}
-              {status === "error" && <XCircle className="h-6 w-6 text-destructive" />}
+              {status === "loading" && <LoaderCircle className="h-6 w-6 text-muted-foreground animate-spin" />}
+              {status === "success" && <CircleCheck className="h-6 w-6 text-success" />}
+              {status === "error" && <CircleX className="h-6 w-6 text-destructive" />}
             </div>
             <CardTitle>{status === "loading" ? "Verifying…" : status === "success" ? "Email verified" : "Verification failed"}</CardTitle>
             <CardDescription>

@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -856,22 +857,43 @@ func (h *AuthHandler) SSOReauthStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // reauthReturnPaths are the app pages an SSO re-authentication may send the
-// browser back to. The first is the default. /settings/storage is the
-// storage settings, where the platform owner confirms storage changes; the
-// stored-files section has its own entry so the browser lands on it rather
-// than on the settings page's first section.
-var reauthReturnPaths = []string{"/profile/delete", "/settings", "/settings/storage", "/settings?section=files"}
+// browser back to, each matched exactly as written: no prefix, no other
+// query and no fragment, so the redirect can only ever land on one of these
+// pages of the app. The first is the default. Settings pages are named the
+// way the settings page itself addresses them, /settings?section=<key>: the
+// General section (the organization's danger zone), Storage (where the
+// platform owner confirms storage changes) and Stored files.
+var reauthReturnPaths = []string{
+	"/profile/delete",
+	"/settings?section=general",
+	"/settings?section=storage",
+	"/settings?section=files",
+}
 
-// reauthReturnPath resolves a requested return_to: empty means the default,
-// anything outside reauthReturnPaths is refused (ok == false).
+// reauthLegacyReturnPaths are the settings return paths 1.30.0 pages sent,
+// still accepted and rewritten to the section style above: a
+// re-authentication started from a 1.30.0 page (a tab opened before the
+// upgrade, or a state recorded by a 1.30.0 server and completed by this one)
+// still comes back to the right section. They are never sent back as given;
+// /settings/storage stays a page of the web app only to forward old links.
+// Remove these in 1.31.0.
+var reauthLegacyReturnPaths = map[string]string{
+	"/settings":         "/settings?section=general",
+	"/settings/storage": "/settings?section=storage",
+}
+
+// reauthReturnPath resolves a requested return_to to the page to come back
+// to: empty means the default, a listed path itself, a 1.30.0 path its
+// current form; anything else is refused (ok == false).
 func reauthReturnPath(requested string) (string, bool) {
 	if requested == "" {
 		return reauthReturnPaths[0], true
 	}
-	for _, p := range reauthReturnPaths {
-		if requested == p {
-			return p, true
-		}
+	if slices.Contains(reauthReturnPaths, requested) {
+		return requested, true
+	}
+	if current, ok := reauthLegacyReturnPaths[requested]; ok {
+		return current, true
 	}
 	return "", false
 }

@@ -28,7 +28,15 @@ func svcTestPool(t *testing.T) *pgxpool.Pool {
 	if dsn == "" {
 		dsn = "postgres://postgres:password@localhost:5432/burnerbyte_test?sslmode=disable"
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Skipf("integration test DB unavailable (%v); set TEST_DATABASE_URL to run", err)
+	}
+	// Each test's connections carry their own name, so a test can tell its
+	// own backends from the other packages' on the shared database (see
+	// waitForLockWaiter).
+	cfg.ConnConfig.RuntimeParams["application_name"] = "svctest-" + uuid.NewString()[:8]
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Skipf("integration test DB unavailable (%v); set TEST_DATABASE_URL to run", err)
 	}
