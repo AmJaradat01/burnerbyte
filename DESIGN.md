@@ -346,6 +346,7 @@ A consistent shape across all variants; differentiation through fill and border,
 
 - **Shape the page, not a spinner.** A route's `loading.tsx` renders the page's own skeleton: the real header (icon, title, description where they are static), then blocks sized like the cards, rows and toolbars that will replace them, at every breakpoint. A skeleton that jumps when data arrives is a bug.
 - **One loader at a time.** The page keeps showing the same skeleton until its first query settles, so the route skeleton hands over without a flash. The top progress bar hides while a skeleton is on screen. Later refetches keep the old data on screen and do not bring the skeleton back.
+- **The loaded page keeps the skeleton's layout, whatever the data.** Toolbars and filter rows the skeleton shows stay on the loaded page, empty or not (an API key list always has its bar; Domains keeps its search with no domains). An empty state starts where the list skeleton started and keeps at least its room (`PlaceholderRoom`), so nothing below it moves. A description that counts things or names a team keeps the skeleton's line count on phones (`TWO_LINE_PHONE_DESCRIPTION`), and one that depends on data shows a placeholder line until the data is there. `e2e/tests/layout-shift.spec.ts` checks every page with a skeleton.
 - **Accessible:** the wrapper is `aria-busy`, a polite `role="status"` names what is loading ("Loading domains"), and the blocks themselves are `aria-hidden`.
 
 ### Not-Found States

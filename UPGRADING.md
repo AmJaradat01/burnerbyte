@@ -4,6 +4,16 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.30.1
+
+Nothing to do for the upgrade itself. One change for API clients:
+`return_to` on `POST /auth/sso/{provider}/reauth` now names settings pages
+as `/settings?section=general`, `/settings?section=storage` and
+`/settings?section=files`, matched exactly. The 1.30.0 values `/settings` and
+`/settings/storage` are still accepted (and come back to the general and
+storage sections) so re-verifications started before the upgrade finish
+where they began; they will be refused from 1.31.0, so send the new values.
+
 ## 1.30
 
 1.30 adds storage providers besides MinIO, a platform owner who alone
