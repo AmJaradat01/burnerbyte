@@ -148,12 +148,23 @@ func TestRunJob_OtherFailures(t *testing.T) {
 
 // timeoutPool is a pool built the way the API builds its main pool, so a
 // context's worker statement timeout applies to its statements and a
-// statement cancelled by it is logged.
+// statement cancelled by it is logged. Its connections carry an
+// application_name of their own, so assertNothingHeld can tell them from
+// the connections of tests running in other packages on the same database.
 func timeoutPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to run")
+	}
+	app := "bb-worker-timeout-test-" + randHex(4)
+	switch {
+	case strings.Contains(dsn, "://") && strings.Contains(dsn, "?"):
+		dsn += "&application_name=" + app
+	case strings.Contains(dsn, "://"):
+		dsn += "?application_name=" + app
+	default:
+		dsn += " application_name=" + app
 	}
 	pool, err := database.NewPool(context.Background(), dsn, database.PoolOptions{Name: "main", MaxConns: 4, StatementTimeout: 30 * time.Second})
 	if err != nil {
@@ -186,15 +197,24 @@ func block(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) *blocker {
 
 func (b *blocker) release() { _ = b.tx.Rollback(context.Background()) }
 
-// assertNothingHeld checks that no connection of the database is left in a
-// transaction, and that no lock is held on the named tables, once the
-// blocker is gone.
+// assertNothingHeld checks, once the blocker is gone, that no connection of
+// pool (a timeoutPool, the one the job ran on) is left in a transaction and
+// that none holds a lock on the named tables. Connections of other tests,
+// which go test runs in parallel on the same database, are not counted.
 func assertNothingHeld(t *testing.T, pool *pgxpool.Pool, tables ...string) {
 	t.Helper()
 	ctx := context.Background()
+	var app string
+	if err := pool.QueryRow(ctx, `SELECT current_setting('application_name')`).Scan(&app); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(app, "bb-worker-timeout-test-") {
+		t.Fatalf("assertNothingHeld needs a timeoutPool, got application_name %q", app)
+	}
 	var idleInTx int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-	  WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'`).Scan(&idleInTx); err != nil {
+	  WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()
+	    AND state LIKE 'idle in transaction%'`, app).Scan(&idleInTx); err != nil {
 		t.Fatal(err)
 	}
 	if idleInTx != 0 {
@@ -202,8 +222,9 @@ func assertNothingHeld(t *testing.T, pool *pgxpool.Pool, tables ...string) {
 	}
 	var locks int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+	  JOIN pg_stat_activity a ON a.pid = l.pid
 	  WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-	    AND l.pid <> pg_backend_pid() AND c.relname = ANY($1)`, tables).Scan(&locks); err != nil {
+	    AND a.application_name = $1 AND l.pid <> pg_backend_pid() AND c.relname = ANY($2)`, app, tables).Scan(&locks); err != nil {
 		t.Fatal(err)
 	}
 	if locks != 0 {
@@ -425,7 +446,7 @@ func TestIntegration_StorageMoveStatementTimeoutLeavesNoLease(t *testing.T) {
 		t.Fatalf("%d items recorded by a start that was cancelled", total)
 	}
 	bl.release()
-	assertNothingHeld(t, f.pool, "storage_migration_jobs", "storage_migration_items")
+	assertNothingHeld(t, tpool, "storage_migration_jobs", "storage_migration_items")
 
 	// Claiming its files.
 	if _, started, err := repo.StartJob(ctx, job.ID); err != nil || !started {
@@ -440,7 +461,7 @@ func TestIntegration_StorageMoveStatementTimeoutLeavesNoLease(t *testing.T) {
 		t.Fatalf("after the cancelled claim: %d items, %d leased, %d attempts; want 2, 0, 0", total, leased, attempts)
 	}
 	bl.release()
-	assertNothingHeld(t, f.pool, "storage_migration_jobs", "storage_migration_items")
+	assertNothingHeld(t, tpool, "storage_migration_jobs", "storage_migration_items")
 
 	end := f.runToEnd(r, job.ID)
 	if end.State != postgres.JobCompleted || end.MovedItems != 2 {
