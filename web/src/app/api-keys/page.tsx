@@ -13,8 +13,10 @@ import { EmptyState } from "@/components/empty-state";
 import { NoTeamState } from "@/components/no-team-state";
 import { TeamAccessDenied } from "@/components/team-access-denied";
 import { ApiKeyCard } from "@/components/api-keys/api-key-card";
-import { ApiKeyBulkBar } from "@/components/api-keys/api-key-bulk-bar";
-import { ApiKeyListSkeleton, ApiKeysPageSkeleton } from "@/components/skeletons/page-skeletons";
+import { ApiKeyBulkBar, ApiKeyViewOnlyBar } from "@/components/api-keys/api-key-bulk-bar";
+import {
+  ApiKeyListSkeleton, ApiKeysPageSkeleton, PlaceholderRoom, TWO_LINE_PHONE_DESCRIPTION,
+} from "@/components/skeletons/page-skeletons";
 import { ApiKeyDetailDialog } from "@/components/api-keys/api-key-detail-dialog";
 import { CreateApiKeyDialog } from "@/components/api-keys/create-api-key-dialog";
 import { Key } from "lucide-react";
@@ -72,7 +74,7 @@ export default function ApiKeysPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">API Keys</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
+            <p className={`text-sm text-muted-foreground tabular-nums ${TWO_LINE_PHONE_DESCRIPTION}`}>
               {total > 0
                 ? `${total} ${total === 1 ? "key" : "keys"} · ${activeCount} active${inactiveCount > 0 ? `, ${inactiveCount} inactive` : ""} · Programmatic access for ${team.name}.`
                 : `Manage programmatic access for ${team.name}.`}
@@ -91,46 +93,49 @@ export default function ApiKeysPage() {
         </div>
       </header>
 
-      {canManage && selectable.length > 0 && (
-        <ApiKeyBulkBar
-          selectable={selectable}
-          selected={selected}
-          onSelectedChange={setSelected}
-          onRevoke={(ids) => bulkRevoke.mutate(ids)}
-          pending={bulkRevoke.isPending}
-        />
-      )}
-
-      {/* Key list */}
+      {/* Key list. Loading, it is the bar and three placeholder keys (as in
+          loading.tsx); loaded, the same bar over the keys, or an empty state
+          in the room the placeholder took, so nothing moves either way. */}
       {isError ? (
         <ErrorState message="Failed to load API keys" onRetry={() => refetch()} />
       ) : isLoading ? (
         <ApiKeyListSkeleton />
+      ) : pageKeys.length === 0 ? (
+        <PlaceholderRoom placeholder={<ApiKeyListSkeleton />}>
+          <EmptyState
+            icon={Key}
+            title="No API keys"
+            description={canManage ? "Create an API key for programmatic access to inboxes and emails." : "This team has no API keys yet. A team lead or org admin can create one."}
+          />
+        </PlaceholderRoom>
       ) : (
         <>
-          {!data?.data || data.data.length === 0 ? (
-            <EmptyState
-              icon={Key}
-              title="No API keys"
-              description={canManage ? "Create an API key for programmatic access to inboxes and emails." : "This team has no API keys yet. A team lead or org admin can create one."}
+          {canManage ? (
+            <ApiKeyBulkBar
+              selectable={selectable}
+              selected={selected}
+              onSelectedChange={setSelected}
+              onRevoke={(ids) => bulkRevoke.mutate(ids)}
+              pending={bulkRevoke.isPending}
             />
           ) : (
-            <div className="space-y-4">
-              {data.data.map((k) => (
-                <ApiKeyCard
-                  key={k.id}
-                  apiKey={k}
-                  scopeLabelMap={scopeLabelMap}
-                  canManage={canManage}
-                  selected={selected.has(k.id)}
-                  onSelectChange={(on) => toggleOne(k.id, on)}
-                  onRevoke={() => revoke.mutate(k.id)}
-                  onClick={() => setDetailKey(k)}
-                />
-              ))}
-              <Pagination page={page} totalPages={data.total_pages} onPageChange={setPage} />
-            </div>
+            <ApiKeyViewOnlyBar />
           )}
+          <div className="space-y-4">
+            {pageKeys.map((k) => (
+              <ApiKeyCard
+                key={k.id}
+                apiKey={k}
+                scopeLabelMap={scopeLabelMap}
+                canManage={canManage}
+                selected={selected.has(k.id)}
+                onSelectChange={(on) => toggleOne(k.id, on)}
+                onRevoke={() => revoke.mutate(k.id)}
+                onClick={() => setDetailKey(k)}
+              />
+            ))}
+            <Pagination page={page} totalPages={data?.total_pages ?? 1} onPageChange={setPage} />
+          </div>
         </>
       )}
 
