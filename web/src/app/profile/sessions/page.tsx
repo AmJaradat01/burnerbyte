@@ -17,22 +17,8 @@ import { toast } from "sonner";
 import Link from "next/link";
 import { ErrorState } from "@/components/error-state";
 import { EmptyState } from "@/components/empty-state";
-import { UAParser } from "ua-parser-js";
+import { parseUserAgent } from "@/lib/user-agent";
 import type { Session } from "@/types";
-
-function parseUserAgent(ua?: string): { browser: string; os: string; device: string } {
-  if (!ua) return { browser: "Unknown browser", os: "Unknown OS", device: "desktop" };
-  const parser = new UAParser(ua);
-  const browser = parser.getBrowser();
-  const os = parser.getOS();
-  const device = parser.getDevice();
-
-  return {
-    browser: browser.name || "Unknown browser",
-    os: os.name ? `${os.name}${os.version ? " " + os.version : ""}` : "Unknown OS",
-    device: device.type || "desktop",
-  };
-}
 
 function getDeviceIcon(deviceType: string) {
   switch (deviceType) {

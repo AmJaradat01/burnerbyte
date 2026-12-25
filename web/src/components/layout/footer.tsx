@@ -32,7 +32,6 @@ export function Footer() {
               GitHub
               <ExternalLink className="h-2.5 w-2.5" />
             </a>
-            <span className="text-muted-foreground">Apache 2.0</span>
           </div>
         </div>
       </div>

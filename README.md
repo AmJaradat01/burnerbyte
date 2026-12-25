@@ -5,12 +5,13 @@
 # BurnerByte
 
 [![CI](https://github.com/AmJaradat01/burnerbyte/actions/workflows/ci.yml/badge.svg)](https://github.com/AmJaradat01/burnerbyte/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![License: Elastic License 2.0](https://img.shields.io/badge/license-Elastic%202.0-blue.svg)](LICENSE)
+[![Source-available](https://img.shields.io/badge/source--available-self--hosted-555.svg)](#license)
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=next.js&logoColor=white)](https://nextjs.org/)
 [![Docker](https://img.shields.io/badge/self--hosted-docker-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 
-Self-hosted temporary email for teams. Point a domain's MX record at
+Source-available, self-hosted temporary email for teams. Point a domain's MX record at
 BurnerByte, and any address on that domain becomes a disposable inbox that
 your organization creates, reads and expires under team permissions, with
 audit logs, webhooks and an API around it.
@@ -291,4 +292,14 @@ contributors.
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+BurnerByte is source-available under the
+[Elastic License 2.0](LICENSE) (ELv2). You may use, copy, modify and self-host
+it, including inside a business. Without written permission you may not
+provide it to third parties as a hosted or managed service, or remove its
+license notices. See [NOTICE](NOTICE).
+
+**Commercial hosting:** to offer BurnerByte as a service, contact the
+maintainer at the address in [AUTHORS](AUTHORS).
+
+Releases up to and including 1.31.1 remain available under the Apache License
+2.0 ([text](LICENSES/Apache-2.0.txt)).
