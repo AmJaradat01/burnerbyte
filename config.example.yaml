@@ -21,10 +21,13 @@ database:
   # longer than this; the API answers 503 query_timeout. 0 leaves the
   # server's default (no limit unless the role or database sets one).
   statement_timeout: 30s
-  # The API's background workers (cleanup, retention, the storage mover,
-  # deletion queue and orphan sweep) run long sweeps: their statements get
-  # this limit instead. 0 means no limit.
-  worker_statement_timeout: 0s
+  # The API's background workers (cleanup, retention, analytics, the storage
+  # mover, deletion queue and orphan sweep, ...) get this limit for each
+  # statement instead. They work in small batches, so a statement takes well
+  # under a second; this only stops one that is stuck. A worker whose
+  # statement is cancelled logs a warning and carries on at its next run.
+  # 0 means no limit.
+  worker_statement_timeout: 5m
   # The heavy read endpoints (analytics ranges and their CSV export, the
   # audit log and its export, admin system stats, Stored files and its
   # totals, storage usage) run on a pool of their own, so they cannot take

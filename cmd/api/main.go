@@ -1014,9 +1014,11 @@ func main() {
 
 	// Background workers
 	workerCtx, workerCancel := context.WithCancel(context.Background())
-	// Workers' sweeps can legitimately run longer than a request: their
-	// statements take database.worker_statement_timeout (0: no limit), not
-	// the request limit.
+	// Workers' statements take database.worker_statement_timeout (5m by
+	// default, 0: no limit), not the request limit: they work in batches,
+	// and a batch may wait on rows a request holds. A worker whose statement
+	// is cancelled logs a warning and resumes on its next run (see
+	// worker.Manager).
 	workerCtx = database.WithStatementTimeout(workerCtx, cfg.Database.WorkerStatementTimeout)
 	wm := worker.NewManager()
 	wm.Add("cleanup", cfg.Workers.CleanupInterval, worker.CleanupJob(inboxRepo, emailRepo, attachmentSvc, sessionRepo, resetRepo, apikeyRepo, webhookDispatcher, auditRecorder, inboxEventPublisher))
