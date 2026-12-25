@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.31.0 (December 2026) — Worker query time limits, batched cleanup and move starts, pgx 5.14 and the old SSO return paths removed
 
 ### Security
 - **pgx 5.14.0**, the PostgreSQL driver of the API and smtpd, with fixes for three advisories: `sslmode=verify-ca` without a root certificate accepted a publicly trusted certificate for any host name (GHSA-w722-7wvf-5whx), the simple-protocol argument sanitizer could be led to read a string literal as SQL (GHSA-xj8m-whmx-jxhc), and an oversized `CopyFrom` field could inject rows (GHSA-6h54-xp68-7vc5). BurnerByte uses the extended protocol and no `CopyFrom`, so only a database URL with `sslmode=verify-ca` and no `sslrootcert` was exposed; such a connection now also checks the server's host name (see UPGRADING.md). puddle goes to 2.2.4 with it.
