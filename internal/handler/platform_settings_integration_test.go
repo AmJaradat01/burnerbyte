@@ -149,33 +149,71 @@ func TestIntegration_PlatformSettings_SurviveRestart(t *testing.T) {
 	}
 }
 
-// A field left unset in the PUT (0, "" or a zero TTL) keeps the current
-// value, and the stored record says so: after a restart the server runs with
-// the same value, not the config file's.
-func TestIntegration_PlatformSettings_UnsetFieldsKeepTheRunningValue(t *testing.T) {
+func putRaw(t *testing.T, h *AdminHandler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.UpdatePlatformSettings(rec, httptest.NewRequest(http.MethodPut, "/admin/platform", strings.NewReader(body)))
+	return rec
+}
+
+// A field absent from the PUT keeps its value; an explicit 0 for the max
+// inbox TTL removes the limit, and that survives a restart; an invalid value
+// is refused and changes nothing.
+func TestIntegration_PlatformSettings_AbsentZeroAndInvalid(t *testing.T) {
 	pool := handlerTestPool(t)
 	isolatePlatformRecord(t, pool)
 	repo := postgres.NewSystemConfigRepo(pool)
-	h := &AdminHandler{sysConfig: repo, cfg: fileConfig()}
+	cfg := fileConfig()
+	h := &AdminHandler{sysConfig: repo, cfg: cfg}
 
-	ps := getPlatform(t, h)
-	ps.MaxDomains = 7
-	ps.DefaultInboxTTL = "2h"
-	ps.MaxInboxTTL = "72h"
-	putPlatform(t, h, ps)
+	if rec := putRaw(t, h, `{"max_domains":7,"default_inbox_ttl":"2h","max_inbox_ttl":"72h"}`); rec.Code != http.StatusOK {
+		t.Fatalf("first PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	// Only demo_enabled: everything else is kept.
+	if rec := putRaw(t, h, `{"demo_enabled":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("partial PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	got := getPlatform(t, h)
+	if got.MaxDomains != 7 || got.DefaultInboxTTL != "2h0m0s" || got.MaxInboxTTL != "72h0m0s" || !got.DemoEnabled ||
+		got.PasswordMinLength != 8 || got.MaxSessionsPerUser != 5 {
+		t.Fatalf("absent fields changed: %+v", got)
+	}
 
-	ps = getPlatform(t, h)
-	ps.MaxDomains = 0
-	ps.DefaultInboxTTL = ""
-	ps.MaxInboxTTL = "0s"
-	putPlatform(t, h, ps)
-
-	for name, hh := range map[string]*AdminHandler{"running": h, "restarted": func() *AdminHandler { _, x := restart(t, repo); return x }()} {
-		got := getPlatform(t, hh)
-		if got.MaxDomains != 7 || got.DefaultInboxTTL != "2h0m0s" || got.MaxInboxTTL != "72h0m0s" {
-			t.Fatalf("%s: max_domains=%d default_inbox_ttl=%q max_inbox_ttl=%q, want 7, 2h0m0s, 72h0m0s",
-				name, got.MaxDomains, got.DefaultInboxTTL, got.MaxInboxTTL)
+	for _, zero := range []string{`0`, `"0"`, `"0s"`, `""`} {
+		if rec := putRaw(t, h, `{"max_inbox_ttl":`+zero+`}`); rec.Code != http.StatusOK {
+			t.Fatalf("max_inbox_ttl %s: %d %s", zero, rec.Code, rec.Body.String())
 		}
+		if v := getPlatform(t, h).MaxInboxTTL; v != "" {
+			t.Fatalf("max_inbox_ttl %s: reads %q, want \"\" (no limit)", zero, v)
+		}
+		if _, h2 := restart(t, repo); getPlatform(t, h2).MaxInboxTTL != "" {
+			t.Fatalf("max_inbox_ttl %s: the limit came back after a restart (%q)", zero, getPlatform(t, h2).MaxInboxTTL)
+		}
+		if rec := putRaw(t, h, `{"max_inbox_ttl":"72h"}`); rec.Code != http.StatusOK {
+			t.Fatalf("restore limit: %d", rec.Code)
+		}
+	}
+	cfg2, h2 := restart(t, repo)
+	if cfg2.RuntimeDefaults().MaxInboxTTL != 72*time.Hour || getPlatform(t, h2).MaxDomains != 7 {
+		t.Fatalf("after restart: %+v", getPlatform(t, h2))
+	}
+
+	before := getPlatform(t, h)
+	for _, body := range []string{
+		`{"max_domains":0}`, `{"max_teams":-1}`, `{"max_inboxes_per_domain":0}`, `{"max_attachment_size_mb":0}`,
+		`{"max_attachment_size_mb":101}`, `{"password_min_length":5}`, `{"lockout_max_attempts":0}`,
+		`{"lockout_duration_mins":1441}`, `{"max_sessions_per_user":0}`,
+		`{"default_inbox_ttl":"0s"}`, `{"default_inbox_ttl":""}`, `{"default_inbox_ttl":"soon"}`,
+		`{"max_inbox_ttl":"-1h"}`, `{"max_inbox_ttl":"30s"}`, `{"max_inbox_ttl":"9000h"}`,
+		`{"max_inbox_ttl":5}`, `{"timezone":"Mars/Olympus"}`, `{"date_format":"YY"}`, `{"time_format":"25h"}`,
+		`{"demo_enabled":false,"max_domains":0}`,
+	} {
+		if rec := putRaw(t, h, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d, want 400", body, rec.Code)
+		}
+	}
+	if after := getPlatform(t, h); after != before {
+		t.Fatalf("a refused PUT changed the settings:\n got %+v\nwant %+v", after, before)
 	}
 }
 
@@ -196,5 +234,16 @@ func TestIntegration_PlatformSettings_OldRecordKeepsConfiguredDemo(t *testing.T)
 	}
 	if got := cfg.PlatformSettings(); !got.AllowRegistration || got.MaxDomains != 4 {
 		t.Fatalf("the stored fields were not applied: %+v", got)
+	}
+	// Before 1.31.1 an empty max_inbox_ttl was stored for "unchanged": it
+	// keeps the configured limit rather than removing it.
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE system_configs SET value = '{"max_inbox_ttl":"","default_inbox_ttl":"","max_domains":0}'::jsonb WHERE key = 'platform'`); err != nil {
+		t.Fatal(err)
+	}
+	cfg = fileConfig()
+	cfg.LoadFromDB(context.Background(), postgres.NewSystemConfigRepo(pool))
+	if d := cfg.RuntimeDefaults(); d.MaxInboxTTL != 24*time.Hour || d.DefaultInboxTTL != 10*time.Minute || d.MaxDomains != 10 {
+		t.Fatalf("empty stored values replaced the configured ones: %+v", d)
 	}
 }

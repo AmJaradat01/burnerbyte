@@ -10,9 +10,10 @@ import (
 // LoadFromDB both apply it with ApplyPlatformSettings, so a value saved
 // there is the value the platform runs with after a restart.
 //
-// A number that is zero or negative, and a TTL that is empty, zero or not a
-// duration, means "not set": it leaves the current value, which comes from
-// the config file or the environment until a value is saved.
+// In a stored record a number that is zero or negative, a default TTL that
+// is empty, zero or not a duration, and a max TTL that is empty or not a
+// duration mean "not set": the configured value (config file or
+// environment) is kept. A max TTL of "0s" means no limit.
 type PlatformSettings struct {
 	AllowRegistration    bool   `json:"allow_registration"`
 	EmailVerification    bool   `json:"email_verification"`
@@ -71,32 +72,13 @@ func (c *Config) PlatformSettings() PlatformSettings {
 	}
 }
 
-// Over returns p with every field that is not set (see PlatformSettings)
-// taken from cur. Saving the result records what the server will run with,
-// so a restart restores exactly that.
-func (p PlatformSettings) Over(cur PlatformSettings) PlatformSettings {
-	num := func(v, c int) int {
-		if v > 0 {
-			return v
-		}
-		return c
+// Stored returns p as the platform record is saved: a maximum inbox TTL of
+// "no limit" is written as "0s", since "" in a stored record means "not set,
+// keep the configured value" (records saved before 1.31.1 used it so).
+func (p PlatformSettings) Stored() PlatformSettings {
+	if p.MaxInboxTTL == "" {
+		p.MaxInboxTTL = "0s"
 	}
-	ttl := func(v, c string) string {
-		if positiveDuration(v) > 0 {
-			return v
-		}
-		return c
-	}
-	p.PasswordMinLength = num(p.PasswordMinLength, cur.PasswordMinLength)
-	p.LockoutMaxAttempts = num(p.LockoutMaxAttempts, cur.LockoutMaxAttempts)
-	p.LockoutDurationMins = num(p.LockoutDurationMins, cur.LockoutDurationMins)
-	p.DefaultInboxTTL = ttl(p.DefaultInboxTTL, cur.DefaultInboxTTL)
-	p.MaxInboxTTL = ttl(p.MaxInboxTTL, cur.MaxInboxTTL)
-	p.MaxAttachmentSizeMB = num(p.MaxAttachmentSizeMB, cur.MaxAttachmentSizeMB)
-	p.MaxDomains = num(p.MaxDomains, cur.MaxDomains)
-	p.MaxTeams = num(p.MaxTeams, cur.MaxTeams)
-	p.MaxInboxesPerDomain = num(p.MaxInboxesPerDomain, cur.MaxInboxesPerDomain)
-	p.MaxSessionsPerUser = num(p.MaxSessionsPerUser, cur.MaxSessionsPerUser)
 	return p
 }
 
@@ -130,8 +112,8 @@ func (c *Config) applyPlatformLocked(p PlatformSettings) {
 	if d := positiveDuration(p.DefaultInboxTTL); d > 0 {
 		c.Defaults.DefaultInboxTTL = d
 	}
-	if d := positiveDuration(p.MaxInboxTTL); d > 0 {
-		c.Defaults.MaxInboxTTL = d
+	if d, err := time.ParseDuration(p.MaxInboxTTL); err == nil && d >= 0 {
+		c.Defaults.MaxInboxTTL = d // 0: no limit
 	}
 	setInt(&c.Defaults.MaxAttachmentSizeMB, p.MaxAttachmentSizeMB)
 	setInt(&c.Defaults.MaxDomains, p.MaxDomains)

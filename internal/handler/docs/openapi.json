@@ -3097,6 +3097,105 @@
           "auto_disabled",
           "secret_unavailable"
         ]
+      },
+      "PlatformSettingsUpdate": {
+        "type": "object",
+        "description": "Every field is optional. A field that is absent keeps its current value; a field that is present is applied; an invalid value is refused with 400 and nothing changes. The settings are stored and loaded again at startup, where they take precedence over the config file and environment.",
+        "properties": {
+          "allow_registration": {
+            "type": "boolean"
+          },
+          "email_verification": {
+            "type": "boolean"
+          },
+          "password_min_length": {
+            "type": "integer",
+            "minimum": 6,
+            "maximum": 128
+          },
+          "password_require_upper": {
+            "type": "boolean"
+          },
+          "password_require_lower": {
+            "type": "boolean"
+          },
+          "password_require_number": {
+            "type": "boolean"
+          },
+          "password_require_special": {
+            "type": "boolean"
+          },
+          "lockout_max_attempts": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "lockout_duration_mins": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone name. \"\" means UTC."
+          },
+          "date_format": {
+            "type": "string",
+            "enum": [
+              "",
+              "YYYY-MM-DD",
+              "DD/MM/YYYY",
+              "MM/DD/YYYY"
+            ],
+            "description": "\"\" means YYYY-MM-DD."
+          },
+          "time_format": {
+            "type": "string",
+            "enum": [
+              "",
+              "24h",
+              "12h"
+            ],
+            "description": "\"\" means 24h."
+          },
+          "default_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration from 1m to 365 days (8760h)."
+          },
+          "max_inbox_ttl": {
+            "type": "string",
+            "description": "Go duration from 1m to 365 days (8760h). \"\", \"0\" or \"0s\" (or the number 0) removes the limit."
+          },
+          "max_attachment_size_mb": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "max_domains": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "max_teams": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "max_inboxes_per_domain": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "max_sessions_per_user": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "demo_enabled": {
+            "type": "boolean",
+            "description": "Overrides demo.enabled (DEMO_ENABLED) once saved."
+          }
+        }
       }
     },
     "parameters": {
@@ -3434,9 +3533,22 @@
         "responses": {
           "200": {
             "description": "OK"
+          },
+          "400": {
+            "description": "A field has an invalid value"
           }
         },
-        "description": "Replaces the platform settings and stores them; they apply at once and are loaded again at startup, where they take precedence over the config file and environment (demo_enabled over DEMO_ENABLED, for example). A number left at 0, or a TTL left empty or zero, keeps the value the server runs with."
+        "description": "Changes the fields present in the body and stores the result. Absent fields keep their value; an explicit 0 for max_inbox_ttl removes the limit; an invalid value answers 400 and changes nothing. GET reports a removed limit as \"\".",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlatformSettingsUpdate"
+              }
+            }
+          }
+        }
       }
     },
     "/admin/roles": {
