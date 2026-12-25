@@ -12,7 +12,6 @@ import { LiveInboxDemo } from "./live-inbox-demo";
 
 /** Canonical repository, from the go.mod module path (github.com/amjaradat01/burnerbyte). */
 const REPO_URL = "https://github.com/AmJaradat01/burnerbyte";
-const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 
 interface SSOStatus {
   enabled: boolean;
@@ -390,16 +389,12 @@ export function LandingPage() {
               <FooterLink href={REPO_URL} external>
                 GitHub
               </FooterLink>
-              <FooterLink href={LICENSE_URL} external>
-                License
-              </FooterLink>
             </FooterCol>
           </div>
           <div className="mt-10 flex flex-col gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <p>
               {"©"} {year} BurnerByte. Source-available, self-hosted temporary email platform.
             </p>
-            <p className="font-mono">Elastic License 2.0.</p>
           </div>
         </div>
       </footer>
