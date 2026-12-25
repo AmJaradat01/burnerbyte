@@ -129,10 +129,6 @@ async function main() {
     const ctx = await browser.newContext(CONTEXT);
     const page = await ctx.newPage();
     watch(page);
-    if (wanted("landing")) {
-      await go(page, "/");
-      await shot(page, "landing");
-    }
     if (wanted("login")) {
       await go(page, "/login");
       await page.getByLabel(/^Email/i).fill(EMAIL);

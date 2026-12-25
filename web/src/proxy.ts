@@ -5,9 +5,8 @@ import { buildCsp, generateNonce } from "@/lib/csp";
  * Per-request Content-Security-Policy with a fresh script nonce.
  *
  * Next.js reads the nonce from the request's Content-Security-Policy header
- * while rendering and stamps it on every script it emits; the root layout
- * reads x-nonce for the scripts it renders itself. The same policy is sent
- * on the response. The other security headers stay in next.config.mjs.
+ * while rendering and stamps it on every script it emits. The same policy is
+ * sent on the response. The other security headers stay in next.config.mjs.
  */
 export function proxy(request: NextRequest) {
   const nonce = generateNonce();
@@ -19,7 +18,6 @@ export function proxy(request: NextRequest) {
   });
 
   const requestHeaders = new Headers(request.headers);
-  requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });

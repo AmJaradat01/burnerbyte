@@ -43,7 +43,7 @@ const publicPaths = [
 
 /**
  * Public pages that render their own complete layout (header, footer) and
- * must not get any app chrome for anonymous visitors, like the landing page.
+ * must not get any app chrome for anonymous visitors.
  */
 const barePublicPaths = ["/try"];
 
@@ -75,7 +75,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const isPublic = publicPaths.some((p) => matchesPath(pathname, p));
   const isBarePublic = barePublicPaths.some((p) => matchesPath(pathname, p));
-  const isLanding = pathname === "/";
   // A path outside every page of the app renders the not-found page; a
   // signed-out visitor sees it right away instead of the sign-in page.
   const isUnknownPath = !isKnownAppPath(pathname);
@@ -138,13 +137,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     if (loading) return;
 
-    // Unauthenticated user on protected route → login
-    // Bring them back to the page they asked for once they have signed in;
+    // Unauthenticated user on protected route (including "/", the signed-in
+    // home) → login. Bring them back to the page they asked for once they have signed in;
     // the login page validates the value with safeRedirect.
     // While the server cannot be reached to confirm a session that exists,
     // stay put: the store retries, and a definitive refusal clears
     // `reconnecting` and lands here again.
-    if (!user && !isPublic && !isLanding && !isUnknownPath && !reconnecting) {
+    if (!user && !isPublic && !isUnknownPath && !reconnecting) {
       const here = `${window.location.pathname}${window.location.search}`;
       router.replace(here && here !== "/" ? `/login?redirect=${encodeURIComponent(here)}` : "/login");
       return;
@@ -156,7 +155,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       router.replace("/");
       return;
     }
-  }, [user, loading, reconnecting, isPublic, isLanding, isUnknownPath, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
+  }, [user, loading, reconnecting, isPublic, isUnknownPath, shouldBounceAuth, router, setupChecked, setupCompleted, pathname]);
 
   // Close mobile nav on route change
   useEffect(() => { setMobileOpen(false); }, [pathname]); // eslint-disable-line react-hooks/set-state-in-effect
@@ -175,7 +174,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   // A protected page whose session could not be confirmed yet (server
   // unreachable or rate limited): wait here rather than redirect to /login.
-  if (!user && reconnecting && !isPublic && !isLanding && !isUnknownPath) {
+  if (!user && reconnecting && !isPublic && !isUnknownPath) {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-4 text-center px-4">
         <Logo size="lg" />
@@ -190,8 +189,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   // Setup not completed — minimal layout
   if (!setupCompleted) return <main className="min-h-screen">{children}</main>;
 
-  // Landing page and the public /try demo — they bring their own header/footer.
-  if ((isLanding || isBarePublic) && !user) return <main className="min-h-screen">{children}</main>;
+  // The public /try demo brings its own header/footer.
+  if (isBarePublic && !user) return <main className="min-h-screen">{children}</main>;
 
   // Auth funnel (login/register/forgot/reset/verify) for unauthenticated users —
   // the split-screen AuthShell owns its own chrome.

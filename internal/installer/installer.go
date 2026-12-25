@@ -31,6 +31,7 @@ import (
 
 	"github.com/amjaradat01/burnerbyte/internal/config"
 	"github.com/amjaradat01/burnerbyte/internal/database"
+	"github.com/amjaradat01/burnerbyte/internal/middleware"
 )
 
 // Needed reports whether the first-run installer should run: no database URL has
@@ -82,7 +83,7 @@ func Run(cfg *config.Config) error {
 		http.Error(w, "BurnerByte is not configured yet. Open /install?token=... (see server logs for the token).", http.StatusServiceUnavailable)
 	})
 
-	s.srv = &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	s.srv = &http.Server{Addr: addr, Handler: middleware.NoIndex(mux), ReadHeaderTimeout: 10 * time.Second}
 
 	slog.Warn("no database configured — starting first-run web installer",
 		"url", fmt.Sprintf("http://<host>:%d/install?token=%s", port, s.token),

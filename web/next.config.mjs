@@ -2,9 +2,6 @@
 const config = {
   output: 'standalone',
   async headers() {
-    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://burnerbyte.com';
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080/api/v1';
-
     // Content-Security-Policy is not set here: it carries a per-request
     // script nonce, so src/proxy.ts builds it (see src/lib/csp.ts).
 
@@ -14,22 +11,17 @@ const config = {
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
       { key: 'X-XSS-Protection', value: '0' },
       { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+      // BurnerByte is self-hosted software: no instance is ever meant to be in
+      // search results. Sent on every response, static assets, the /try demo
+      // and error pages included; robots.txt still allows crawling so that
+      // crawlers can fetch a page and see this.
+      { key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive, nosnippet, noimageindex' },
     ];
 
     return [
       {
         source: '/(.*)',
         headers: securityHeaders,
-      },
-      {
-        source: '/',
-        headers: [
-          ...securityHeaders,
-          {
-            key: 'Link',
-            value: `</.well-known/api-catalog>; rel="api-catalog", <${siteUrl}/docs/api>; rel="service-doc", <${apiUrl}/docs/openapi.json>; rel="service-desc"`,
-          },
-        ],
       },
     ];
   },

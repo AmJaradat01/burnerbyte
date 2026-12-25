@@ -394,6 +394,8 @@ func main() {
 	r.Use(requestLogger(logger))
 	r.Use(chimw.Recoverer)
 	r.Use(mw.SecurityHeaders)
+	// No instance is ever meant to be in search results.
+	r.Use(mw.NoIndex)
 	maxBody := cfg.Server.MaxBodySize
 	if maxBody <= 0 {
 		maxBody = 1 << 20 // 1 MB default

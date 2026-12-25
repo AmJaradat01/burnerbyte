@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Changed
+- **Instances are never indexed by search engines.** The web app sends `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex` on every response (static assets, `/try` and error pages included) and every page carries the matching robots meta tag; the API and the first-run installer send `X-Robots-Tag: noindex, nofollow, noarchive` on every response, including `/api/v1/docs`, `/healthz`, `/readyz`, `/metrics` and signed download links.
+- **`/` sends signed-out visitors to the sign-in page**, and a fresh install to `/setup`; signed in, it is the home page as before.
+- **`robots.txt` allows crawling and lists no sitemap**, so crawlers can see the noindex; the per-crawler rules are gone.
+- **Each page has a plain title**, such as "Sign in — BurnerByte" or "Dashboard — BurnerByte".
+- **The sign-in page links to the `/try` demo inbox** while demo mode is on.
+
+### Removed
+- **The public landing page at `/`.**
+- **Search-engine metadata:** the sitemap, description, keywords, JSON-LD structured data, Open Graph and Twitter card metadata and images, the canonical link, the `/.well-known/api-catalog` document and the `Link` header on `/`.
+- **The `NEXT_PUBLIC_SITE_URL` build setting**, which only that metadata used.
+
 ## v1.32.1 (December 2026) — No licensing wording in the app's pages
 
 ### Changed

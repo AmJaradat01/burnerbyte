@@ -7,75 +7,48 @@ import { AppShell } from "@/components/layout/app-shell";
 import { ServiceWorkerRegister } from "@/components/sw-register";
 import { headers } from "next/headers";
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://burnerbyte.com";
-const SITE_DESCRIPTION =
-  "Self-hosted temporary email platform. Create disposable inboxes, protect your privacy, and keep full control of your data.";
-
+/**
+ * BurnerByte is self-hosted software, so no page of an instance is ever meant
+ * for search engines: every page says noindex here, and next.config.mjs sends
+ * the same in an X-Robots-Tag header on every response. There is deliberately
+ * no description, keywords, structured data or social-card metadata.
+ */
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_URL),
   title: {
     default: "BurnerByte",
     template: "%s — BurnerByte",
   },
-  description: SITE_DESCRIPTION,
   applicationName: "BurnerByte",
-  keywords: [
-    "temporary email",
-    "disposable email",
-    "self-hosted email",
-    "burner inbox",
-    "privacy",
-    "email testing",
-  ],
   icons: {
     icon: "/favicon.svg",
   },
   manifest: "/manifest.json",
-  alternates: {
-    canonical: "/",
+  robots: {
+    index: false,
+    follow: false,
+    noarchive: true,
+    nosnippet: true,
+    noimageindex: true,
+    googleBot: {
+      index: false,
+      follow: false,
+      noarchive: true,
+      nosnippet: true,
+      noimageindex: true,
+    },
   },
-  openGraph: {
-    title: "BurnerByte — disposable email on infrastructure you own",
-    description: SITE_DESCRIPTION,
-    url: SITE_URL,
-    siteName: "BurnerByte",
-    type: "website",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "BurnerByte — disposable email on infrastructure you own",
-    description: SITE_DESCRIPTION,
-  },
-};
-
-// Structured data for rich results: a free, self-hosted app.
-const jsonLd = {
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  name: "BurnerByte",
-  applicationCategory: "SecurityApplication",
-  operatingSystem: "Linux, Docker",
-  description: SITE_DESCRIPTION,
-  url: SITE_URL,
-  license: "https://github.com/AmJaradat01/burnerbyte/blob/main/LICENSE",
-  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  // Per-request CSP nonce from src/proxy.ts. Reading request headers makes
-  // every page dynamically rendered, which nonces require: a prerendered
-  // page could not carry a nonce that changes per request.
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // Next.js stamps the per-request CSP nonce from src/proxy.ts on every
+  // script it emits. Reading request headers makes every page dynamically
+  // rendered, which nonces require: a prerendered page could not carry a
+  // nonce that changes per request.
+  await headers();
 
   return (
     <html lang="en" dir="ltr">
       <body className={`${GeistSans.variable} ${GeistMono.variable} antialiased`} suppressHydrationWarning>
-        <script
-          type="application/ld+json"
-          nonce={nonce}
-          // "<" is escaped so the JSON can never close the script element.
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c") }}
-        />
         <Providers>
           <AppShell>{children}</AppShell>
           <ServiceWorkerRegister />
