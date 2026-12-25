@@ -523,6 +523,21 @@ distinctly because `.env` is shared with the from-source workflow, where
 `DATABASE_URL` points at `localhost` — which inside a container is the container
 itself.
 
+Every database statement has a time limit. An API request's or smtpd's
+statement that runs longer than `database.statement_timeout` (30 seconds by
+default) is cancelled by PostgreSQL and the API answers `503` with code
+`query_timeout` and a `Retry-After` header, instead of a server error. The
+API's background workers use `database.worker_statement_timeout` (no limit by
+default), because their sweeps legitimately run longer. The heavy read
+endpoints (analytics ranges and their CSV export, the audit logs and their
+export, admin system stats, Stored files and its totals, storage usage) run
+as reports on a small pool of their own, `database.reports_max_conns` (5)
+connections, each report within `database.reports_statement_timeout` (60
+seconds) as a whole, so a burst of reports cannot take the connections that
+sign-ins and mail need. Migrations run with the `migrate` tool on their own
+connection and are not limited; keep `statement_timeout` out of
+`DATABASE_URL`, which the migration job shares.
+
 Database and Redis are the only settings that cannot be changed from inside the
 app: the setup wizard's own state lives in that database, so the connection has
 to be resolved before the process can serve anything. The wizard shows which

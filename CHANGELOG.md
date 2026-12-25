@@ -8,7 +8,14 @@ takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 ## Unreleased
 
 ### Fixed
+- **smtpd is back to 1.29's ingest throughput.** 1.30.0 stored each received email in a transaction (BEGIN, the insert, COMMIT) and then wrote its `email.received` audit entry as an outbox effect in a transaction of its own, which cost about a fifth of the throughput on small messages. The email, its attachments, its outbox row and its audit entry are now one autocommit statement, still committed durably before the `250` reply, and the existence check, the inbox and its domain assignment are read in one query instead of three. The audit entry is written exactly once, by the statement that stores the email; outbox rows written by 1.30.0 that still name the audit effect are completed without writing it twice. On the ingest benchmark (4 workers, recipients a second) a one-line message went from 968 on 1.30.0 to 1,270 (1.29.0: 1,267) and a typical message from 419 to 478 (1.29.0: 447); see UPGRADING.md.
+- **No query can hold a connection indefinitely.** Statements of API requests and smtpd are cancelled after `database.statement_timeout` (30s), and the request answers `503` with code `query_timeout` and a `Retry-After` header instead of a `500`; the cancelled statement is logged at warning level. The API's background workers use `database.worker_statement_timeout` (no limit by default).
+- **Reports cannot starve sign-ins and mail of connections.** Analytics ranges and their CSV export, the audit logs and their export, admin system stats, Stored files and its totals, and storage usage run on a pool of their own (`database.reports_max_conns`, 5), each within `database.reports_statement_timeout` (60s) for all of its database work, waiting for a connection included.
+- **Admin system stats are read in one statement** from one snapshot instead of twelve queries, without the fallbacks that counted every stored email or summed every email's size when a counter query failed; such an error is now reported.
 - **`rate_limit.storage_test` is documented as it works**: per minute per client IP, covering storage connection tests and starting a move. `config.example.yaml`, `.env.example` and UPGRADING.md said per user.
+
+### Added
+- `database.statement_timeout`, `database.worker_statement_timeout`, `database.reports_max_conns` and `database.reports_statement_timeout` (`BB_DATABASE_*`), and the `503` `query_timeout` response (`QueryTimeoutError`) in the OpenAPI document.
 
 ## v1.30.0 (December 2026) — Storage providers (S3, R2, Azure, GCS), a platform owner, moving stored files and an event outbox
 
