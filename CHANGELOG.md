@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Fixed
+- **A team's attachment setting takes effect.** `settings.attachments_enabled` on a team (`PATCH /orgs/{orgId}/teams/{teamId}`, Teams → Settings) was validated and stored but never consulted, so mail kept its attachments whatever the team said. smtpd now resolves attachments most specific first: the domain assignment (this team on this domain), the team, the domain, the organization, then the platform default; `inherit` defers to the next level. Like the assignment-level setting, a team's `attachments_enabled` is controlled by the organization: changing it needs `org.domains.manage` and a team lead gets `403` (sending the current value is not a change). The team settings form shows it read-only to team leads, and the assignment's "inherit" now reads "Inherit from team". Migration 000074 removes a stored team `enabled`, which a team lead could have set while it had no effect and which would otherwise override a domain or organization that turned attachments off; a stored `disabled` is kept and now applies. The OpenAPI document lists the values the API accepts (`enabled`, `disabled`, `inherit`), not `true`/`false`.
+
 ## v1.31.0 (December 2026) — Worker query time limits, batched cleanup and move starts, pgx 5.14 and the old SSO return paths removed
 
 ### Security

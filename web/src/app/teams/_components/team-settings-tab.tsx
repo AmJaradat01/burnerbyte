@@ -48,6 +48,7 @@ export function TeamSettingsTab({
   orgId,
   team,
   canEdit,
+  canEditAttachments,
   canArchive,
   canDelete,
   canTransfer,
@@ -58,6 +59,8 @@ export function TeamSettingsTab({
   team: Team;
   /** team.settings.manage */
   canEdit: boolean;
+  /** org.domains.manage: the team's attachment policy is set by the organization. */
+  canEditAttachments: boolean;
   /** org.teams.manage */
   canArchive: boolean;
   /** org.teams.delete */
@@ -87,7 +90,7 @@ export function TeamSettingsTab({
 
   return (
     <div className="grid gap-6 md:grid-cols-2">
-      {canEdit && !archived && <GeneralCard key={team.id + team.name} orgId={orgId} team={team} onSaved={(t) => { refresh(); onChanged({ ...team, ...t }); }} />}
+      {canEdit && !archived && <GeneralCard key={team.id + team.name} orgId={orgId} team={team} canEditAttachments={canEditAttachments} onSaved={(t) => { refresh(); onChanged({ ...team, ...t }); }} />}
       {archived && (
         <Card>
           <CardHeader>
@@ -153,7 +156,7 @@ export function TeamSettingsTab({
   );
 }
 
-function GeneralCard({ orgId, team, onSaved }: { orgId: string; team: Team; onSaved: (t: Team) => void }) {
+function GeneralCard({ orgId, team, canEditAttachments, onSaved }: { orgId: string; team: Team; canEditAttachments: boolean; onSaved: (t: Team) => void }) {
   const before = formFor(team);
   const [form, setForm] = useState<TeamSettingsForm>(before);
   const ttlOk = !form.maxTTL.trim() || isValidTTL(form.maxTTL);
@@ -187,14 +190,18 @@ function GeneralCard({ orgId, team, onSaved }: { orgId: string; team: Team; onSa
         </div>
         <div className="space-y-2">
           <Label>Attachments</Label>
-          <Select value={form.attachments} onValueChange={(v) => setForm({ ...form, attachments: v })}>
+          <Select value={form.attachments} onValueChange={(v) => setForm({ ...form, attachments: v })} disabled={!canEditAttachments}>
             <SelectTrigger aria-label="Attachments"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="inherit">Inherit from org</SelectItem>
+              <SelectItem value="inherit">Inherit from domain</SelectItem>
               <SelectItem value="enabled">Enabled</SelectItem>
               <SelectItem value="disabled">Disabled</SelectItem>
             </SelectContent>
           </Select>
+          <p className="text-xs text-muted-foreground">
+            Applies to the team&apos;s inboxes on every domain. A domain assignment&apos;s own setting takes precedence.
+            {!canEditAttachments && " Set by org admins."}
+          </p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="team-ttl">Max Inbox TTL</Label>

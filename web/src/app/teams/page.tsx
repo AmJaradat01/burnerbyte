@@ -187,6 +187,7 @@ export default function TeamsPage() {
                   orgId={currentOrg.id}
                   team={t}
                   canEdit={can("team.settings.manage")}
+                  canEditAttachments={perms.can("org.domains.manage")}
                   canArchive={perms.can("org.teams.manage")}
                   canDelete={perms.can("org.teams.delete")}
                   canTransfer={perms.isSystemAdmin}

@@ -19,7 +19,7 @@ func TestIntegration_TeamSettings_NullClears(t *testing.T) {
 
 	if _, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{
 		MaxInboxTTL: strp("2h"), DefaultInboxTTL: strp("1h"), MaxInboxesPerDomain: intp(4), AttachmentsEnabled: strp("disabled"),
-	}}); err != nil {
+	}}, true); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
 
@@ -32,7 +32,7 @@ func TestIntegration_TeamSettings_NullClears(t *testing.T) {
 	}
 
 	// Clearing only the max keeps the default (still within the org max).
-	got, err := svc.UpdateTeam(ctx, org, team, decode(`{"settings":{"max_inbox_ttl":null}}`))
+	got, err := svc.UpdateTeam(ctx, org, team, decode(`{"settings":{"max_inbox_ttl":null}}`), true)
 	if err != nil {
 		t.Fatalf("clear max: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestIntegration_TeamSettings_NullClears(t *testing.T) {
 		t.Fatalf("max_inbox_ttl not cleared alone: %+v", got.Settings)
 	}
 
-	got, err = svc.UpdateTeam(ctx, org, team, decode(`{"settings":{"default_inbox_ttl":null,"attachments_enabled":null,"max_inboxes_per_domain":null}}`))
+	got, err = svc.UpdateTeam(ctx, org, team, decode(`{"settings":{"default_inbox_ttl":null,"attachments_enabled":null,"max_inboxes_per_domain":null}}`), true)
 	if err != nil {
 		t.Fatalf("clear rest: %v", err)
 	}

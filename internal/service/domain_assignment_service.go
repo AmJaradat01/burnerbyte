@@ -180,7 +180,7 @@ func (s *DomainAssignmentService) ListByUser(ctx context.Context, userID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.runtimeDefaults())
+	resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.teamRepo, s.runtimeDefaults())
 	allowed := map[uuid.UUID]bool{}
 	teams := map[uuid.UUID]*domain.Team{}
 	out := make([]domain.DomainAssignment, 0, len(rows))
@@ -271,7 +271,7 @@ func (s *DomainAssignmentService) UpdateAssignment(ctx context.Context, orgID, t
 				if d <= 0 {
 					return nil, fmt.Errorf("max_inbox_ttl must be a positive duration")
 				}
-				resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.defaults)
+				resolver := NewSettingsResolver(s.assignmentRepo, s.domainRepo, s.orgRepo, s.teamRepo, s.defaults)
 				if parent := resolver.ResolveDomainMaxInboxTTL(ctx, domainID); d > parent {
 					d = parent
 				}

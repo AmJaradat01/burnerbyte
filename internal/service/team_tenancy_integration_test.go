@@ -194,13 +194,13 @@ func TestIntegration_TeamSettings_TTLValidation(t *testing.T) {
 	}
 	for i, s := range bad {
 		s := s
-		if _, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &s}); err == nil {
+		if _, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &s}, true); err == nil {
 			t.Fatalf("case %d accepted", i)
 		}
 	}
 	got, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{
 		MaxInboxTTL: strp("1h"), DefaultInboxTTL: strp("30m"), AttachmentsEnabled: strp("disabled"),
-	}})
+	}}, true)
 	if err != nil {
 		t.Fatalf("valid update: %v", err)
 	}
@@ -208,11 +208,11 @@ func TestIntegration_TeamSettings_TTLValidation(t *testing.T) {
 		t.Fatalf("settings: %+v", got.Settings)
 	}
 	// Lowering max below the stored default is rejected.
-	if _, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{MaxInboxTTL: strp("10m")}}); err == nil {
+	if _, err := svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{MaxInboxTTL: strp("10m")}}, true); err == nil {
 		t.Fatal("max below stored default accepted")
 	}
 	// Clearing works.
-	got, err = svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{MaxInboxTTL: strp(""), DefaultInboxTTL: strp("")}})
+	got, err = svc.UpdateTeam(ctx, org, team, domain.UpdateTeamInput{Settings: &domain.TeamSettings{MaxInboxTTL: strp(""), DefaultInboxTTL: strp("")}}, true)
 	if err != nil || got.Settings.MaxInboxTTL != nil || got.Settings.DefaultInboxTTL != nil {
 		t.Fatalf("clear: %v %+v", err, got)
 	}

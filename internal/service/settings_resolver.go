@@ -11,11 +11,14 @@ import (
 	"github.com/amjaradat01/burnerbyte/internal/repository/postgres"
 )
 
-// SettingsResolver walks the cascade: assignment → domain → org → system default.
+// SettingsResolver walks the settings cascade. Which levels take part
+// depends on the setting; attachments_enabled uses every level:
+// assignment → team → domain → org → system default.
 type SettingsResolver struct {
 	assignmentRepo *postgres.DomainAssignmentRepo
 	domainRepo     *postgres.DomainRepo
 	orgRepo        *postgres.OrgRepo
+	teamRepo       *postgres.TeamRepo
 	defaults       config.DefaultsConfig
 }
 
@@ -23,45 +26,71 @@ func NewSettingsResolver(
 	assignmentRepo *postgres.DomainAssignmentRepo,
 	domainRepo *postgres.DomainRepo,
 	orgRepo *postgres.OrgRepo,
+	teamRepo *postgres.TeamRepo,
 	defaults config.DefaultsConfig,
 ) *SettingsResolver {
 	return &SettingsResolver{
 		assignmentRepo: assignmentRepo,
 		domainRepo:     domainRepo,
 		orgRepo:        orgRepo,
+		teamRepo:       teamRepo,
 		defaults:       defaults,
 	}
 }
 
-// ResolveAttachmentsEnabled walks the cascade for the attachments_enabled setting.
+// ResolveAttachmentsEnabled reports whether mail delivered to an inbox on the
+// assignment keeps its attachments. Cascade, most specific first: the
+// assignment (one team on one domain), the team, the domain, the org, then
+// the system default. "inherit" or an unset value defers to the next level.
+// Every level is set by the organization (org.domains.manage for the
+// assignment and the team, the domain and org settings for the rest), so a
+// team lead cannot turn on attachments the organization turned off.
 func (r *SettingsResolver) ResolveAttachmentsEnabled(ctx context.Context, assignmentID uuid.UUID) (bool, error) {
 	assignment, err := r.assignmentRepo.GetByID(ctx, assignmentID)
 	if err != nil {
 		return r.defaults.AttachmentsEnabled, err
 	}
-
-	// 1. Assignment level
-	if assignment.Settings.AttachmentsEnabled != nil && *assignment.Settings.AttachmentsEnabled != "inherit" {
-		return *assignment.Settings.AttachmentsEnabled == "enabled", nil
+	var team *domain.TeamSettings
+	if r.teamRepo != nil {
+		t, err := r.teamRepo.GetByID(ctx, assignment.TeamID)
+		if err != nil {
+			return r.defaults.AttachmentsEnabled, err
+		}
+		team = &t.Settings
 	}
-
-	// 2. Domain level
 	dom, err := r.domainRepo.GetByID(ctx, assignment.DomainID)
 	if err != nil {
 		return r.defaults.AttachmentsEnabled, nil
 	}
-	if dom.Settings.AttachmentsEnabled != nil && *dom.Settings.AttachmentsEnabled != "inherit" {
-		return *dom.Settings.AttachmentsEnabled == "enabled", nil
+	var org *domain.OrgSettings
+	if o, err := r.orgRepo.GetByID(ctx, dom.OrgID); err == nil {
+		org = &o.Settings
 	}
+	return attachmentsEnabled(&assignment.Settings, team, &dom.Settings, org, r.defaults.AttachmentsEnabled), nil
+}
 
-	// 3. Org level
-	org, err := r.orgRepo.GetByID(ctx, dom.OrgID)
-	if err == nil && org.Settings.AttachmentsEnabled != nil {
-		return *org.Settings.AttachmentsEnabled, nil
+// attachmentsEnabled applies the attachments_enabled cascade to settings that
+// are already loaded. A nil level is skipped.
+func attachmentsEnabled(assignment *domain.AssignmentSettings, team *domain.TeamSettings, dom *domain.DomainSettings, org *domain.OrgSettings, def bool) bool {
+	levels := make([]*string, 0, 3)
+	if assignment != nil {
+		levels = append(levels, assignment.AttachmentsEnabled)
 	}
-
-	// 4. System default
-	return r.defaults.AttachmentsEnabled, nil
+	if team != nil {
+		levels = append(levels, team.AttachmentsEnabled)
+	}
+	if dom != nil {
+		levels = append(levels, dom.AttachmentsEnabled)
+	}
+	for _, v := range levels {
+		if v != nil && (*v == "enabled" || *v == "disabled") {
+			return *v == "enabled"
+		}
+	}
+	if org != nil && org.AttachmentsEnabled != nil {
+		return *org.AttachmentsEnabled
+	}
+	return def
 }
 
 // ResolveDefaultInboxTTL returns the default TTL for new inboxes.

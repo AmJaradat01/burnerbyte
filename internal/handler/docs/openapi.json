@@ -381,7 +381,13 @@
             "type": "object",
             "properties": {
               "attachments_enabled": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "enabled",
+                  "disabled",
+                  "inherit"
+                ],
+                "description": "Overrides the team, domain and organization setting for this team on this domain. Changing it requires org.domains.manage."
               },
               "max_inbox_ttl": {
                 "type": "string"
@@ -827,12 +833,12 @@
             "type": "string",
             "nullable": true,
             "enum": [
-              "true",
-              "false",
+              "enabled",
+              "disabled",
               "inherit",
               null
             ],
-            "description": "\"inherit\" or null removes the override."
+            "description": "Whether mail to the team's inboxes keeps its attachments, on every domain of the team. Resolved most specific first: the domain assignment, the team, the domain, the organization, then the platform default. \"inherit\" or null removes the override. Changing it requires org.domains.manage (403 otherwise); sending the current value is not a change."
           },
           "max_inbox_ttl": {
             "type": "string",
@@ -7142,9 +7148,12 @@
         "responses": {
           "200": {
             "description": "Team updated"
+          },
+          "403": {
+            "description": "Missing team.settings.manage, or settings.attachments_enabled changed without org.domains.manage"
           }
         },
-        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain.",
+        "description": "In settings, an explicit null removes an override: max_inbox_ttl and default_inbox_ttl (same as \"\" or \"inherit\"), attachments_enabled (same as \"inherit\") and max_inboxes_per_domain. Requires team.settings.manage; changing settings.attachments_enabled also requires org.domains.manage.",
         "requestBody": {
           "required": true,
           "content": {
