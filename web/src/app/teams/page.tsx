@@ -25,7 +25,8 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { TeamGridSkeleton, TeamsPageSkeleton } from "@/components/skeletons/page-skeletons";
+import { Skeleton } from "@/components/ui/skeleton";
+import { PlaceholderRoom, TeamGridSkeleton, TeamsPageSkeleton } from "@/components/skeletons/page-skeletons";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { ErrorState } from "@/components/error-state";
@@ -214,11 +215,16 @@ export default function TeamsPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Teams</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
-              {totalTeams > 0
-                ? `${totalTeams} ${view === "archived" ? "archived " : ""}${totalTeams === 1 ? "team" : "teams"}${filtering ? ` matching "${q}"` : ""}`
-                : "Organize your domains and inboxes by team."}
-            </p>
+            {/* One short line, as in the placeholder: the count once it is known. */}
+            {isLoading ? (
+              <div className="flex h-5 items-center"><Skeleton className="h-3.5 w-24" /></div>
+            ) : (
+              <p className="text-sm text-muted-foreground tabular-nums">
+                {totalTeams > 0
+                  ? `${totalTeams} ${view === "archived" ? "archived " : ""}${totalTeams === 1 ? "team" : "teams"}${filtering ? ` matching "${q}"` : ""}`
+                  : filtering ? "No matching teams" : view === "archived" ? "No archived teams" : "No teams yet"}
+              </p>
+            )}
           </div>
         </div>
         {canCreate && <CreateTeamDialog orgId={currentOrg.id} canAssignDomains={perms.can("org.domains.manage")} />}
@@ -258,19 +264,21 @@ export default function TeamsPage() {
       {isLoading ? <TeamGridSkeleton /> : isError ? (
         <ErrorState message="Failed to load teams" onRetry={() => refetch()} />
       ) : teamList.length === 0 ? (
-        filtering ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">No teams match &quot;{q}&quot;.</p>
-        ) : view === "archived" ? (
-          <EmptyState icon={Archive} title="No archived teams" description="Archived teams appear here and can be restored." />
-        ) : (
-          <EmptyState icon={Users} title="No teams yet" description={canCreate ? "Create a team to organize your domains and inboxes." : "You are not in any team yet. Ask an admin to add you."}>
-            {canCreate && (
-              <div className="mt-5">
-                <CreateTeamDialog orgId={currentOrg.id} canAssignDomains={perms.can("org.domains.manage")} />
-              </div>
-            )}
-          </EmptyState>
-        )
+        <PlaceholderRoom placeholder={<TeamGridSkeleton />}>
+          {filtering ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">No teams match &quot;{q}&quot;.</p>
+          ) : view === "archived" ? (
+            <EmptyState icon={Archive} title="No archived teams" description="Archived teams appear here and can be restored." />
+          ) : (
+            <EmptyState icon={Users} title="No teams yet" description={canCreate ? "Create a team to organize your domains and inboxes." : "You are not in any team yet. Ask an admin to add you."}>
+              {canCreate && (
+                <div className="mt-5">
+                  <CreateTeamDialog orgId={currentOrg.id} canAssignDomains={perms.can("org.domains.manage")} />
+                </div>
+              )}
+            </EmptyState>
+          )}
+        </PlaceholderRoom>
       ) : (
         <>
           <div className="hidden sm:block rounded-xl border overflow-hidden">

@@ -13,7 +13,9 @@ import { NoTeamState } from "@/components/no-team-state";
 import { TeamAccessDenied } from "@/components/team-access-denied";
 import { CreateWebhookDialog } from "@/components/webhooks/create-webhook-dialog";
 import { SignatureHelp } from "@/components/webhooks/signature-help";
-import { WebhookListSkeleton, WebhooksPageSkeleton } from "@/components/skeletons/page-skeletons";
+import {
+  PlaceholderRoom, TWO_LINE_PHONE_DESCRIPTION, WebhookListSkeleton, WebhooksPageSkeleton,
+} from "@/components/skeletons/page-skeletons";
 import { WebhookMobileRow } from "@/components/webhooks/webhook-mobile-row";
 import { WebhookTableRow } from "@/components/webhooks/webhook-table-row";
 import { Link2, Webhook as WebhookIcon } from "lucide-react";
@@ -50,7 +52,7 @@ export default function WebhooksPage() {
           </div>
           <div className="min-w-0">
             <h1 className="text-headline">Webhooks</h1>
-            <p className="text-sm text-muted-foreground tabular-nums">
+            <p className={`text-sm text-muted-foreground tabular-nums ${TWO_LINE_PHONE_DESCRIPTION}`}>
               {total > 0
                 ? `${total} ${total === 1 ? "webhook" : "webhooks"} · ${activeCount} active${failingCount > 0 ? `, ${failingCount} failing` : ""}${autoDisabledCount > 0 ? `, ${autoDisabledCount} auto-disabled` : ""}${unreadableCount > 0 ? `, ${unreadableCount} with an unreadable secret` : ""} · ${team.name}`
                 : `HTTP callbacks for events in ${team.name}.`}
@@ -69,7 +71,9 @@ export default function WebhooksPage() {
       isLoading ? <WebhookListSkeleton /> : (
       <>
         {(!data?.data || data.data.length === 0) ? (
-          <EmptyState icon={WebhookIcon} title="No webhooks" description={canManage ? "Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." : "This team has no webhooks yet. A team lead or org admin can add one."} />
+          <PlaceholderRoom placeholder={<WebhookListSkeleton />}>
+            <EmptyState icon={WebhookIcon} title="No webhooks" description={canManage ? "Add a webhook to receive event notifications via HTTP POST when emails arrive or inboxes change." : "This team has no webhooks yet. A team lead or org admin can add one."} />
+          </PlaceholderRoom>
         ) : (
           <div className="space-y-3">
             {/* Desktop: table */}
