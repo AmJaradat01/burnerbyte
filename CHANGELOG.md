@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
-## Unreleased
+## v1.33.0 (December 2026) — Never indexed by search engines, no SEO metadata, and / goes to sign in
 
 ### Changed
 - **Instances are never indexed by search engines.** The web app sends `X-Robots-Tag: noindex, nofollow, noarchive, nosnippet, noimageindex` on every response (static assets, `/try` and error pages included) and every page carries the matching robots meta tag; the API and the first-run installer send `X-Robots-Tag: noindex, nofollow, noarchive` on every response, including `/api/v1/docs`, `/healthz`, `/readyz`, `/metrics` and signed download links.
