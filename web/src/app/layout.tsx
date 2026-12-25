@@ -26,7 +26,6 @@ export const metadata: Metadata = {
     "burner inbox",
     "privacy",
     "email testing",
-    "source-available",
   ],
   icons: {
     icon: "/favicon.svg",
@@ -49,7 +48,7 @@ export const metadata: Metadata = {
   },
 };
 
-// Structured data for rich results: a free, source-available, self-hosted app.
+// Structured data for rich results: a free, self-hosted app.
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
