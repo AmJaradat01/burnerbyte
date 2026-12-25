@@ -155,23 +155,40 @@ const deleteBatchSize = 1000
 // next parameter. Use it only where the rows' own cascades touch nothing a
 // user-facing transaction locks.
 func deleteSkipLocked(ctx context.Context, db database.DBTX, table, where string, args ...any) (int64, error) {
-	limitArg := fmt.Sprintf("$%d", len(args)+1)
-	sql := `DELETE FROM ` + table + ` WHERE id IN (
-	          SELECT id FROM ` + table + ` WHERE ` + where + `
-	          LIMIT ` + limitArg + ` FOR UPDATE SKIP LOCKED)`
-	args = append(append([]any{}, args...), deleteBatchSize)
 	var total int64
 	for {
-		tag, err := execRetry(ctx, db, sql, args...)
+		n, err := deleteSkipLockedBatch(ctx, db, table, where, deleteBatchSize, args...)
 		if err != nil {
-			return total, fmt.Errorf("delete from %s: %w", table, err)
+			return total, err
 		}
-		total += tag.RowsAffected()
-		if tag.RowsAffected() < deleteBatchSize {
+		total += n
+		if n < deleteBatchSize {
 			return total, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
 	}
+}
+
+// deleteSkipLockedBatch is one batch of deleteSkipLocked: it deletes at most
+// batch rows of table matching where, skipping locked rows.
+//
+// The rows are picked in a MATERIALIZED CTE, evaluated exactly once, and
+// then deleted by id. As a sub-select of the DELETE (`WHERE id IN (SELECT
+// ... LIMIT n FOR UPDATE SKIP LOCKED)`) the limit is not guaranteed:
+// PostgreSQL may run the sub-select again for each outer row, and since it
+// skips the rows the statement has already deleted, every rescan picks new
+// ones, until the whole table matching where is gone in one statement.
+func deleteSkipLockedBatch(ctx context.Context, db database.DBTX, table, where string, batch int, args ...any) (int64, error) {
+	limitArg := fmt.Sprintf("$%d", len(args)+1)
+	sql := `WITH picked AS MATERIALIZED (
+	          SELECT id FROM ` + table + ` WHERE ` + where + `
+	          LIMIT ` + limitArg + ` FOR UPDATE SKIP LOCKED)
+	        DELETE FROM ` + table + ` t USING picked WHERE t.id = picked.id`
+	tag, err := execRetry(ctx, db, sql, append(append([]any{}, args...), batch)...)
+	if err != nil {
+		return 0, fmt.Errorf("delete from %s: %w", table, err)
+	}
+	return tag.RowsAffected(), nil
 }
