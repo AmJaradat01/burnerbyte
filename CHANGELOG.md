@@ -5,6 +5,11 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## Unreleased
+
+### Changed
+- **Breaking: the SSO re-verification return paths `/settings` and `/settings/storage` are removed**, as announced in 1.30.1. `return_to` on `POST /auth/sso/{provider}/reauth` must be exactly `/profile/delete`, `/settings?section=general`, `/settings?section=storage` or `/settings?section=files`; the 1.30.0 values are now refused with `400` like any other unlisted page, and the server no longer rewrites them. The web app has sent only the section form since 1.30.1. A re-verification a 1.30.0 server recorded with one of the old values and this release completes returns to the default, `/profile/delete`. `/settings/storage` remains a web page that forwards old links to the storage section. See UPGRADING.md.
+
 ## v1.30.1 (December 2026) — Ingest throughput back, query time limits, server-side user search and safer file moves
 
 ### Fixed

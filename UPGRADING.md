@@ -4,6 +4,25 @@ Release-specific steps that go beyond `git pull && docker compose up -d --build`
 The [CHANGELOG](CHANGELOG.md) lists every change; this page covers only what an
 operator has to do.
 
+## 1.31.0
+
+### Breaking changes
+
+- **SSO re-verification no longer accepts `/settings` or
+  `/settings/storage` as `return_to`.** 1.30.1 deprecated them; 1.31.0
+  removes them. `POST /auth/sso/{provider}/reauth` now answers `400` for
+  either, like any other unlisted page. The accepted values are exactly
+  `/profile/delete` (the default), `/settings?section=general`,
+  `/settings?section=storage` and `/settings?section=files`. The 1.30.1 web
+  app already sends only these, so nothing changes for users of the
+  bundled web app; an API client that still sends an old value must switch
+  to the section form. Upgrade the web app to 1.30.1 or later before (or
+  with) the API. A re-verification that a 1.30.0 server started with an old
+  value and a 1.31.0 server completes comes back to `/profile/delete`
+  instead of the settings page; the user just starts it again there.
+  `/settings/storage` stays a web page that forwards bookmarks to the
+  storage section.
+
 ## 1.30.1
 
 Run the migrations, then upgrade the API, smtpd and the web app. The new
