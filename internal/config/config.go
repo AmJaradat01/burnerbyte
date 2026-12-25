@@ -99,7 +99,7 @@ type EncryptionConfig struct {
 	Key string `mapstructure:"key"`
 }
 
-// DemoConfig powers the public "try it" inbox on the landing page. Off by
+// DemoConfig powers the public "try it" inbox at /try. Off by
 // default: the public endpoints only activate when Enabled is true and a demo
 // AssignmentID + UserID (provisioned by the operator) are set. Demo inboxes are
 // created under that user/assignment with a short TTL.

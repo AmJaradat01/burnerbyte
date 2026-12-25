@@ -259,8 +259,8 @@ application's own state lives there.
 
 | | |
 |---|---|
-| ![Landing](web/public/screenshots/landing.png) **Landing** | ![Sign in](web/public/screenshots/login.png) **Sign in** |
-| ![Home](web/public/screenshots/home.png) **Home**: generate an inbox | ![Inbox](web/public/screenshots/inbox.png) **Inbox**: live list with TTL countdown |
+| ![Sign in](web/public/screenshots/login.png) **Sign in** | ![Home](web/public/screenshots/home.png) **Home**: generate an inbox |
+| ![Inbox](web/public/screenshots/inbox.png) **Inbox**: live list with TTL countdown | ![Email](web/public/screenshots/email.png) **Email**: reading a message |
 | ![Dashboard](web/public/screenshots/dashboard.png) **Dashboard** | ![Domains](web/public/screenshots/domains.png) **Domains**: DNS verification |
 | ![Teams](web/public/screenshots/teams.png) **Teams** | ![Analytics](web/public/screenshots/analytics.png) **Analytics** |
 | ![Audit log](web/public/screenshots/audit.png) **Audit log** | ![Settings](web/public/screenshots/settings.png) **Settings** |

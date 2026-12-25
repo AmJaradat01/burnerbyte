@@ -518,7 +518,7 @@ export async function getWsTicket(): Promise<string> {
   return ticket;
 }
 
-/* ── Public "try it" demo (landing page, unauthenticated) ──
+/* ── Public "try it" demo (/try, unauthenticated) ──
    Plain fetch, deliberately bypassing the auth interceptor: these run for
    logged-out visitors and must never trigger the 401 refresh/redirect flow.
    They return null when demo mode is disabled or unreachable so the caller

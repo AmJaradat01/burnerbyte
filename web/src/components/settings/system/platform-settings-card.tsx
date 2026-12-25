@@ -264,7 +264,7 @@ export function PlatformSettingsCard() {
             <div className="flex items-center justify-between">
               <div>
                 <Label htmlFor="demo-toggle" className="text-sm font-medium">Enable public demo</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">Shows a live inbox on the landing page and <code className="font-mono text-[11px] bg-muted px-1 rounded">/try</code> route. Visitors can see incoming emails without signing in.</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Offers a live inbox at <code className="font-mono text-[11px] bg-muted px-1 rounded">/try</code>, linked from the sign-in page. Visitors can see incoming emails without signing in.</p>
               </div>
               <Switch id="demo-toggle" checked={form.demo_enabled} onCheckedChange={(v) => set("demo_enabled", v)} />
             </div>

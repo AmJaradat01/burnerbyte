@@ -26,16 +26,18 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { myDomainLabel } from "@/lib/assignments";
 import { pickAssignment, readLastAssignment, rememberLastAssignment } from "@/lib/last-assignment";
 import { useOrgStore } from "@/stores/org-store";
-import { LandingPage } from "@/components/landing/landing-page";
 import { runBulk, summarizeBulk } from "@/lib/bulk";
 import type { BulkResult, Inbox, PaginatedResponse, DomainAssignment } from "@/types";
 
+/**
+ * "/" is the signed-in home: the address generator and the inbox list. There
+ * is no public page here; the app shell sends a signed-out visitor to /login
+ * and an instance that is not set up yet to /setup before this renders.
+ */
 export default function RootPage() {
   const user = useAuthStore((s) => s.user);
-  const loading = useAuthStore((s) => s.loading);
-  if (loading) return null;
-  if (user) return <HomePage />;
-  return <LandingPage />;
+  if (!user) return null;
+  return <HomePage />;
 }
 
 /* ── Helpers ── */
@@ -989,4 +991,3 @@ function InboxGridSkeleton() {
   );
 }
 
-/* Public landing page lives in @/components/landing/landing-page */

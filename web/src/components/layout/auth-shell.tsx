@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { Logo } from "@/components/logo";
-import { LiveInboxDemo } from "@/components/landing/live-inbox-demo";
+import { LiveInboxDemo } from "@/components/demo/live-inbox-demo";
 
 /**
  * Shared frame for the unauthenticated auth funnel (login, register, forgot /
  * reset password, verify email). A split layout: a dark, art-directed brand
- * panel that echoes the landing page's datasheet language and shows a calm,
- * static preview of the product, beside a warm-paper column that holds the
+ * panel that shows a calm, static preview of the product, beside a warm-paper column that holds the
  * form unchanged. The panel is desktop-only; on small screens a compact logo
  * + tagline takes its place.
  *
