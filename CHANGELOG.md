@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html): `feat:` work
 takes a minor bump, `fix:` / `docs:` / `test:` a patch.
 
+## v1.33.1 (January 2027) — Web build fix after dependency updates
+
+### Fixed
+- The web app's pnpm lockfile is regenerated after combining the Vite and Testing Library dependency updates. `pnpm install --frozen-lockfile` had failed on `develop`, so the web build and the CI jobs that install from the lockfile could not run.
+
+### Changed
+- `@testing-library/jest-dom` 6.9.1 → 8.0.0 (test-only dependency).
+- `vite` 8.4.4 → 8.4.6, `@vitejs/plugin-react` 6.3.1 → 6.4.0, `@tanstack/react-query` and `@tanstack/react-query-devtools` 5.108.9 → 5.108.10.
+
 ## v1.33.0 (December 2026) — Never indexed by search engines, no SEO metadata, and / goes to sign in
 
 ### Changed
